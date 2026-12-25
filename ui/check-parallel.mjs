@@ -2,7 +2,8 @@
  * Run two real project builds on an idle, installed manager. Requires the path
  * to its private dashboard.url in GITTERUP_DASHBOARD and one authorized private
  * development project in GITTERUP_PROJECT. With --cancel-local, stop only the
- * new local build after both are running. Fail on a mismatch or timeout.
+ * new local build after both are running. With --either, ask the manager to
+ * place both one-time checks. Fail on a mismatch or timeout.
  */
 import {chromium} from 'playwright'
 import {readFile} from 'node:fs/promises'
@@ -11,7 +12,8 @@ import assert from 'node:assert/strict'
 
 const project=process.env.GITTERUP_PROJECT
 const cancel=process.argv[2]==='--cancel-local'
-assert.ok(process.argv.length===2||(process.argv.length===3&&cancel))
+const either=process.argv[2]==='--either'
+assert.ok(process.argv.length===2||(process.argv.length===3&&(cancel||either)))
 assert.ok(project && !project.includes(',') && process.env.GITTERUP_DASHBOARD)
 const url=new URL((await readFile(process.env.GITTERUP_DASHBOARD,'utf8')).trim())
 assert.ok(url.protocol==='http:' && url.hostname==='127.0.0.1' && /^[a-f0-9]{32}$/.test(url.hash.slice(1)))
@@ -43,23 +45,28 @@ try{
   const start=async(page,path)=>{
     await page.bringToFront()
     const remote=path.includes('/remote/')
-    assert.equal(await page.getByLabel('Run on').inputValue(),remote?'paired':'local')
+    if(either)path='/api/either/'+initial.worker.id+'/project'
+    assert.equal(await page.getByLabel('Run on').inputValue(),!either&&remote?'paired':'local')
     console.log('Starting',remote?'paired':'local')
     const result=page.waitForResponse(res=>new URL(res.url()).pathname===path && res.request().method()==='POST')
-    await page.getByRole('button',{name:/^(Test project|Run again)$/}).click()
+    if(either)await button(page,'Test project on either computer').click()
+    else await page.getByRole('button',{name:/^(Test project|Run again)$/}).click()
     const response=await result
     assert.equal(response.status(),200)
+    await button(page,'Stop check').waitFor()
     const fresh=await status()
+    assert.equal(fresh.watch,null)
     const job=fresh.jobs.find(j=>!initial.jobs.some(old=>old.name===j.name) && (j.worker_id||null)===(remote?initial.worker.id:null))
     assert.ok(job,'Expected a new reservation for this computer')
     console.log('Confirmed',remote?'paired':'local')
+    assert.equal(job.automatic,false)
     assert.equal(job.scenario,'project')
     assert.equal(job.project,project)
     return job
   }
-  const local=await setup('local'),paired=await setup('paired')
-  const a=await start(local,'/api/project-check')
+  const local=await setup('local'),paired=await setup(either?'local':'paired')
   const b=await start(paired,'/api/remote/project')
+  const a=await start(local,'/api/project-check')
   assert.equal(a.worker_id,null)
   assert.equal(b.worker_id,initial.worker.id)
   assert.notEqual(a.name,b.name)

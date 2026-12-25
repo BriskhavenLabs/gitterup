@@ -106,6 +106,16 @@
       update(await (await api('status')).json())
     }catch(e){error=(e as Error).message}finally{pending=false}
   }
+  async function runOnce(workerId:string){
+    if(pending||!online||busy||blocked||!data?.worker||data.worker.id!==workerId)return
+    pending=true;error=''
+    try{
+      const job:Job=await (await api('either/'+workerId+'/'+mode,'POST')).json()
+      chooseComputer(job.worker_id||'local')
+      selected=job.scenario==='project'?'project':'check'
+      update(await (await api('status')).json())
+    }catch(e){error=(e as Error).message}finally{pending=false}
+  }
   async function action(){
     if(pending||!online)return
     pending=true;error=''
@@ -193,6 +203,12 @@
       {#if pending}<LoaderCircle size={19}/>{:else if busy}<CircleStop size={19}/>{:else}<ArrowUp size={21} strokeWidth={2.7}/>{/if}
       {recovering||releasing?'Cleaning up…':blocked?'Retry cleanup':busy?'Stop check':current?'Run again':project?'Test project':'Git it up!'}
     </button>
+    {#if data.worker && !data.managerOnly && !busy && !blocked && !data.checksDisabled}
+      <button class="anywhere" disabled={pending||!online} onclick={()=>runOnce(data!.worker!.id)}>
+        {project?'Test project':'Run check'} on either computer
+      </button>
+      <p class="preference">Try {data.worker.name} first, then this computer. One run only.</p>
+    {/if}
   </div>
   <div class="art"><Machine running={busy} passed={current?.result==='success'}/></div>
 </section>
@@ -293,6 +309,9 @@
   .item {overflow-wrap:anywhere}
   .availability {font-size:14px;margin:0;padding:6px 12px;background:#fff;width:auto;box-shadow:none;border:1px solid #c4ccc5;border-radius:8px}
   .pause-note {font-size:14px;color:#374f42;background:#edf3ea;border-radius:12px;padding:14px}
+  .anywhere{background:none;box-shadow:none;color:#215141;padding:6px 0;margin-top:14px;font-size:15px;text-decoration:underline}
+  .anywhere:hover{background:none;color:#132d25}
+  .content .preference{font-size:14px;margin-top:4px}
   .watch .either{display:flex;align-items:center;gap:8px;margin-top:10px;cursor:pointer}
   .either input{width:16px;height:16px;accent-color:#183e35}
   .watch select {font:inherit;max-width:100%;border-radius:6px;padding:4px;background:white;color:#25231f}

@@ -26,6 +26,12 @@ try {
       if(path==='/api/status')return route.fulfill({json:state})
       if(path==='/api/project-setup')return route.fulfill({json:review})
       calls.push(path)
+      if(path==='/api/either/worker-1/project'){
+        if(state.occupancy?.local)return route.fulfill({status:409,body:'Neither computer is available.'})
+        const placed={...job,automatic:false,name:'placed',stage:'running',finished:null,result:null,cleanup:'pending'}
+        state.jobs.unshift(placed)
+        return route.fulfill({json:placed})
+      }
       if(path==='/api/watch/queue-either-worker-1')state.watch={branch:'main',computer:'Build Mac or this computer',worker:worker.id,queue:true,either:true}
       if(path==='/api/watch/paired')state.watch={branch:'main',computer:worker.name}
       if(path==='/api/watch/queue-paired')state.watch={queue:true,branch:'main',computer:worker.name}
@@ -54,7 +60,7 @@ try {
     const either=page.getByLabel('Use either computer')
     assert.equal(await either.isChecked(),false)
     await either.check()
-    await page.getByText(/Try Build Mac first/).waitFor()
+    await page.getByRole('region',{name:'Automatic checks'}).getByText(/Try Build Mac first/).waitFor()
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
     await button('Turn on').click()
     await page.getByText('GitHub queue on · Build Mac or this computer').waitFor()
@@ -79,6 +85,7 @@ try {
     await button('Turn off').waitFor({state:'detached'})
     assert.deepEqual(calls,['/api/watch/queue-either-worker-1','/api/watch/off','/api/watch/queue-paired','/api/watch/off','/api/watch/paired','/api/watch/off'])
     await button('Stop check').waitFor()
+    assert.equal(await button('Test project on either computer').count(),0)
     const local={...job,name:'local-job',scenario:'check',started:124,worker_id:null,worker_name:null,stage:'running',automatic:false}
     state.jobs.unshift(local)
     state.occupancy={local:project,[worker.id]:project}
@@ -129,6 +136,26 @@ try {
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
     await page.getByLabel('Run on').selectOption('local')
     await button('Test project').waitFor()
+    worker.online=true
+    state.occupancy={local:'example/busy',[worker.id]:'example/other'}
+    update()
+    await page.getByText(/Waiting for example\/busy/).waitFor()
+    const any=button('Test project on either computer')
+    assert.ok(await button('Test project').isDisabled())
+    await any.click()
+    await page.getByText('Neither computer is available.').waitFor()
+    assert.equal(await page.getByLabel('Run on').inputValue(),'local')
+    state.occupancy={}
+    update()
+    await any.click()
+    await page.getByRole('heading',{name:'Running your check'}).waitFor()
+    assert.equal(await page.getByLabel('Run on').inputValue(),'paired')
+    assert.equal(state.watch,null)
+    assert.equal(await any.count(),0)
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+    await button('Stop check').click()
+    await page.waitForFunction(()=>document.querySelector('button.busy:not(:disabled)'))
+    assert.equal(calls.at(-1),'/api/jobs/placed/cancel')
     await page.close()
   }
   console.log('Desktop and phone dashboard checks passed.')

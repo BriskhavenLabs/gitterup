@@ -166,6 +166,20 @@ impl Job {
     }
 }
 
+/// Computers approved for a check. Either pins the paired identity
+/// shown on the dashboard and also permits local execution.
+pub(crate) enum Target {
+    Local,
+    Paired,
+    Either(Uuid),
+}
+
+impl Target {
+    fn fixed(remote: bool) -> Self {
+        if remote { Self::Paired } else { Self::Local }
+    }
+}
+
 struct Reservation {
     project_key: String,
     job: String,
@@ -276,20 +290,56 @@ impl Manager {
             .filter(|w| w.id == id)
             .context("The paired computer has changed")
     }
+    // Prefer the paired worker so the owner's computer stays free. The caller
+    // holds the reservation lock while checking both slots.
+    fn available_target(
+        &self,
+        id: Uuid,
+        local_ready: bool,
+        active: &HashMap<Option<Uuid>, Reservation>,
+    ) -> Result<bool> {
+        ensure!(
+            !self.manager_only,
+            "Review this setting on the dedicated manager."
+        );
+        let paired = self
+            .computers
+            .worker()
+            .filter(|p| p.id == id)
+            .context("Pairing changed. Review the computers before running checks.")?;
+        let occupied = self.occupancy()?;
+        let paused = self.paused()?;
+        let free = |id| {
+            let key = crate::computer_key(id);
+            !active.contains_key(&id) && !occupied.contains_key(&key) && !paused.contains(&key)
+        };
+        if free(Some(id)) && paired.capacity().is_some_and(|info| info.available()) {
+            return Ok(true);
+        }
+        ensure!(
+            free(None) && local_ready,
+            "Neither computer is available. Wait for cleanup or check pauses and disk space."
+        );
+        Ok(false)
+    }
+
     fn start(
         &self,
         scenario: Scenario,
         remote: bool,
     ) -> Result<(Job, tokio::sync::watch::Receiver<bool>)> {
-        self.reserve(scenario, remote, None)
+        self.reserve(scenario, Target::fixed(remote), None)
     }
     fn reserve(
         &self,
         scenario: Scenario,
-        remote: bool,
+        target: Target,
         revision: Option<(Uuid, String, Option<github::queue::Ticket>)>,
     ) -> Result<(Job, tokio::sync::watch::Receiver<bool>)> {
-        ensure!(remote || !self.manager_only, "Choose a paired computer");
+        ensure!(
+            matches!(target, Target::Paired) || !self.manager_only,
+            "Choose a paired computer"
+        );
         // Hold through persistence. The updater takes the exclusive lock before
         // checking for unfinished jobs, so it cannot miss a new reservation.
         let _permit = self
@@ -299,6 +349,13 @@ impl Manager {
             .transpose()?;
         let mut lock = self.active.lock().unwrap();
         self.require_checks()?;
+        let remote = match target {
+            Target::Paired => true,
+            Target::Local => false,
+            Target::Either(id) => {
+                self.available_target(id, link::Capacity::current(false).available(), &lock)?
+            }
+        };
         let mut job = Job::new(&self.project, scenario);
         if remote {
             let worker = self
@@ -949,10 +1006,10 @@ mod tests {
     async fn manager_only_rejects_local_work() {
         let mut m = fixture();
         m.manager_only = true;
-        assert!(m.reserve(Scenario::Check, false, None).is_err());
+        assert!(m.reserve(Scenario::Check, Target::Local, None).is_err());
         assert!(m.set_paused("local", true).is_err());
         assert!(
-            m.enable(watch::Target::Local, false)
+            m.enable(Target::Local, false)
                 .await
                 .unwrap_err()
                 .to_string()

@@ -172,6 +172,12 @@ For development, the older `invite` and `join` commands require a trusted encryp
 
 The optional browser tests `node check-pairing.mjs` and `node check-pairing.mjs --discover` run from `ui/` after a debug build. They require a private network interface and start temporary profiles on the same computer. The first exercises address entry and the second uses broadcast discovery. Both verify a real paired connection and removal. Run `node check-pairing.mjs --manager-only` to verify the dashboard requires a paired computer in that mode. They simulate desktop controls and do not install services, contact GitHub or run a guest.
 
+## Run once on either computer
+
+When a second computer is paired, choose **Run check on either computer** or **Test project on either computer**. This authorizes one run on either of the two named computers. GitterUp tries the paired worker first and uses this computer if needed. The dashboard follows the assigned computer, including when you stop the check. If both computers are unavailable, no job is queued. Try again after one becomes free.
+
+This action leaves automatic checks unchanged. Use the main button to run only on the computer selected under **Run on**. A dashboard-only manager always uses its paired worker.
+
 ## Pause a computer
 
 Select the computer under **Run on** and choose **Pause**. This affects every project using that computer. An active job finishes and cleans up. New checks wait for **Resume** or you can select another available computer for a manual check. Closing the window or restarting the manager keeps the pause in effect. Existing automatic settings stay in place.
@@ -180,7 +186,7 @@ Select the computer under **Run on** and choose **Pause**. This affects every pr
 
 For a trusted private project with the test workflow, choose **Project code**, choose the computer and press **Turn on** under automatic checks. This setting starts off. The current revision becomes the starting point. Press **Test project** or **Run again** to test it immediately.
 
-With a paired worker, you can select **Use either computer** before turning on either automatic mode. This permits both computers to read and run the project. Leave it unchecked to keep checks on the selected computer. Manual runs still use **Run on**.
+With a paired worker, you can select **Use either computer** before turning on either automatic mode. This permits both computers to read and run the project. Leave it unchecked to keep checks on the selected computer. The one-time choice is independent of automatic checks.
 
 GitterUp prefers the paired worker. If it is busy, offline, paused, awaiting cleanup or lacks capacity, the manager can run the check locally. Each computer needs at least four cores and 15 GiB of free space. If neither can run it, the manager waits and checks again. A job already assigned stays on its computer. Replacing or removing the paired worker stops new assignments under this setting until you turn it off and choose again. Dashboard-only managers cannot use this option.
 
@@ -203,7 +209,7 @@ The manager checks once a minute when idle. With **Use either computer** enabled
 
 Use a dedicated idle manager with one authorized private development copy of GitterUp, both Macs connected and automatic checks off. Set `GITTERUP_PROJECT` to the exact owner and project name, and `GITTERUP_DASHBOARD` to the path of the manager’s private `dashboard.url` file. Keep its contents private.
 
-From `ui/`, run `node check-parallel.mjs` to start two real project builds. The test reloads both tabs, verifies the selected computers, checks for two distinct GitHub runs and runners working at the same time, then checks both cleanup results. Repeat with `--cancel-local` to stop the newly started local build while the paired computer finishes. If a test stops early, check the dashboard before retrying. Closing the test browser leaves checks running.
+From `ui/`, run `node check-parallel.mjs` to start two real project builds. The test reloads both tabs, verifies the selected computers, checks for two distinct GitHub runs and runners working at the same time, then checks both cleanup results. Use `--either` to start both builds from the same computer selection and verify that GitterUp chooses the paired worker first and the local computer second. Repeat with `--cancel-local` to stop the newly started local build while the paired computer finishes. If a test stops early, check the dashboard before retrying. Closing the test browser leaves checks running.
 
 
 ## Verify desktop reconnection

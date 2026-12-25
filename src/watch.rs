@@ -1,6 +1,6 @@
 //! Watch one explicitly enabled project's default branch. Collapse multiple updates
 //! into the newest available revision and remember each claim across restarts.
-use crate::{Job, Manager, Scenario};
+use crate::{Job, Manager, Scenario, Target};
 use anyhow::{Context, Result, ensure};
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
@@ -25,14 +25,6 @@ pub(crate) struct Watch {
     sha: String,
     warning: Option<String>,
 }
-/// Computers approved for automatic work. Either pins the paired identity
-/// shown on the dashboard and also permits local execution.
-pub(crate) enum Target {
-    Local,
-    Paired,
-    Either(Uuid),
-}
-
 impl Watch {
     fn allows(&self, worker: Option<Uuid>) -> bool {
         self.worker == worker || (self.either && self.worker.is_some() && worker.is_none())
@@ -211,33 +203,10 @@ impl Manager {
         }
         Ok(())
     }
-    // Prefer the paired worker so the owner's computer stays free. This is
-    // only a candidate. Reservation checks both the identity and slot again.
     fn choose_available(&self, w: &Watch, local_ready: bool) -> Result<bool> {
-        ensure!(
-            !self.manager_only,
-            "Review this setting on the dedicated manager."
-        );
-        let paired = self
-            .computers
-            .worker()
-            .filter(|p| Some(p.id) == w.worker)
-            .context("Pairing changed. Turn off automatic checks and choose computers again.")?;
+        let id = w.worker.context("Choose a paired computer again.")?;
         let active = self.active.lock().unwrap();
-        let occupied = self.occupancy()?;
-        let paused = self.paused()?;
-        let free = |id| {
-            let key = crate::computer_key(id);
-            !active.contains_key(&id) && !occupied.contains_key(&key) && !paused.contains(&key)
-        };
-        if free(w.worker) && paired.capacity().is_some_and(|info| info.available()) {
-            return Ok(true);
-        }
-        ensure!(
-            free(None) && local_ready,
-            "Waiting for a free computer. Check pauses and available disk space."
-        );
-        Ok(false)
+        self.available_target(id, local_ready, &active)
     }
 
     async fn poll(&self, w: Watch, turns: &mut Turns) -> Result<()> {
@@ -301,7 +270,11 @@ impl Manager {
                 Some("Prepare this computer or wait for the paired worker."),
             );
         }
-        let (job, rx) = self.reserve(Scenario::Project, remote, Some((w.version, sha, ticket)))?;
+        let (job, rx) = self.reserve(
+            Scenario::Project,
+            Target::fixed(remote),
+            Some((w.version, sha, ticket)),
+        )?;
         turns.record(&self.project);
         let manager = self.clone();
         tokio::spawn(async move {
@@ -385,6 +358,30 @@ mod tests {
     }
 
     #[test]
+    fn manual_choice_never_creates_a_schedule_or_follows_a_replacement() {
+        let mut m = crate::tests::fixture();
+        let id = Uuid::new_v4();
+        pair(&mut m, id, true, 20, false);
+        let request = |manager: &Manager, approved| {
+            manager.reserve(Scenario::Project, Target::Either(approved), None)
+        };
+        assert!(request(&m, Uuid::new_v4()).is_err());
+        m.manager_only = true;
+        assert!(request(&m, id).is_err());
+        m.manager_only = false;
+        m.set_checks(false).unwrap();
+        assert!(request(&m, id).is_err());
+        m.set_checks(true).unwrap();
+        m.set_paused("local", true).unwrap();
+        let (job, _) = request(&m, id).unwrap();
+        assert_eq!(job.worker_id, Some(id));
+        assert!(!job.automatic);
+        assert!(request(&m, id).is_err());
+        assert!(m.watch().unwrap().is_none());
+        assert_eq!(m.jobs().unwrap().len(), 1);
+    }
+
+    #[test]
     fn either_prefers_the_pair_and_skips_busy_paused_and_unavailable_hosts() {
         let mut m = crate::tests::fixture();
         let id = Uuid::new_v4();
@@ -426,7 +423,7 @@ mod tests {
         let reserve = |m: &Manager, remote, sha: &str| {
             m.reserve(
                 Scenario::Project,
-                remote,
+                Target::fixed(remote),
                 Some((w.version, sha.into(), None)),
             )
         };
@@ -510,8 +507,12 @@ mod tests {
         m.release(&job);
         assert!(m.start(Scenario::Check, false).is_err());
         assert!(
-            m.reserve(Scenario::Project, true, Some((version, "sha".into(), None)))
-                .is_err()
+            m.reserve(
+                Scenario::Project,
+                Target::Paired,
+                Some((version, "sha".into(), None))
+            )
+            .is_err()
         );
         assert_eq!(
             m.enable(Target::Local, false)
@@ -558,7 +559,7 @@ mod tests {
         let take = |m: &Manager, run| {
             m.reserve(
                 Scenario::Project,
-                false,
+                Target::Local,
                 Some((version, "same".into(), Some(Ticket { run, job: run + 1 }))),
             )
         };
@@ -574,7 +575,7 @@ mod tests {
         assert!(
             m.reserve(
                 Scenario::Project,
-                false,
+                Target::Local,
                 Some((version, "other".into(), None))
             )
             .is_err()
@@ -607,7 +608,11 @@ mod tests {
         };
         m.write_watch(&w).unwrap();
         let reserve = |m: &Manager, sha: &str| {
-            m.reserve(Scenario::Project, false, Some((version, sha.into(), None)))
+            m.reserve(
+                Scenario::Project,
+                Target::Local,
+                Some((version, sha.into(), None)),
+            )
         };
         assert!(reserve(&m, "one").is_err());
         let (mut job, _) = reserve(&m, "two").unwrap();

@@ -1,6 +1,6 @@
 //! Loopback dashboard. The local launcher supplies a random secret in a URL fragment.
 mod projects;
-use crate::{Job, Manager, Scenario};
+use crate::{Job, Manager, Scenario, Target};
 use axum::{
     Json, Router,
     extract::{
@@ -122,7 +122,7 @@ fn conflict(e: anyhow::Error) -> Error {
     (StatusCode::CONFLICT, e.to_string())
 }
 async fn launch(axum::Extension(app): axum::Extension<App>) -> Result<Json<Job>, Error> {
-    begin(app, Scenario::Check, false)
+    begin(app, Scenario::Check, Target::Local)
 }
 async fn project_setup(
     axum::Extension(app): axum::Extension<App>,
@@ -135,20 +135,32 @@ async fn project_setup(
         .map_err(conflict)
 }
 async fn project(axum::Extension(app): axum::Extension<App>) -> Result<Json<Job>, Error> {
-    begin(app, Scenario::Project, false)
+    begin(app, Scenario::Project, Target::Local)
 }
 async fn remote(
     axum::Extension(app): axum::Extension<App>,
     Path(kind): Path<String>,
 ) -> Result<Json<Job>, Error> {
-    match kind.as_str() {
-        "check" => begin(app, Scenario::Check, true),
-        "project" => begin(app, Scenario::Project, true),
+    begin(app, manual_kind(&kind)?, Target::Paired)
+}
+async fn either(
+    axum::Extension(app): axum::Extension<App>,
+    Path((id, kind)): Path<(uuid::Uuid, String)>,
+) -> Result<Json<Job>, Error> {
+    begin(app, manual_kind(&kind)?, Target::Either(id))
+}
+fn manual_kind(kind: &str) -> Result<Scenario, Error> {
+    match kind {
+        "check" => Ok(Scenario::Check),
+        "project" => Ok(Scenario::Project),
         _ => Err((StatusCode::BAD_REQUEST, "Unknown check".into())),
     }
 }
-fn begin(app: App, scenario: Scenario, remote: bool) -> Result<Json<Job>, Error> {
-    let (job, rx) = app.manager.start(scenario, remote).map_err(conflict)?;
+fn begin(app: App, scenario: Scenario, target: Target) -> Result<Json<Job>, Error> {
+    let (job, rx) = app
+        .manager
+        .reserve(scenario, target, None)
+        .map_err(conflict)?;
     let j = job.clone();
     tokio::spawn(async move {
         if let Err(e) = app.manager.drive(j, rx).await {
@@ -189,7 +201,6 @@ async fn watch(
     axum::Extension(app): axum::Extension<App>,
     Path(target): Path<String>,
 ) -> Result<StatusCode, Error> {
-    use crate::watch::Target;
     if target == "off" {
         app.manager.disable().map_err(conflict)?;
         return Ok(StatusCode::NO_CONTENT);
@@ -381,6 +392,7 @@ fn routes(app: App) -> Router {
         .route("/api/status", get(state))
         .route("/api/events", get(events))
         .route("/api/remote/{kind}", post(remote))
+        .route("/api/either/{id}/{kind}", post(either))
         .route("/api/jobs", post(launch))
         .route("/api/project-setup", get(project_setup))
         .route("/api/project-check", post(project))
