@@ -39,6 +39,24 @@ cargo build --locked --release
 
 The installer creates a new Lima image named `gitterup-base`. It does not replace an existing template. Image preparation needs network access to download Ubuntu, packages and the pinned GitHub runner. The job account runs without administrator rights. The guest has no host directory mounts or forwarded SSH agent.
 
+## Refresh the build image
+
+Each check starts from a copy of a prepared Ubuntu computer called a build image. On a Mac that runs checks locally, open **Build image on this Mac** and choose **Refresh image**. Review the disk requirement and choose **Download and test**. The setting applies to all projects on that Mac. A dedicated manager runs no builds itself.
+
+GitterUp needs 24 GiB free to start. It downloads a pinned Ubuntu image through Lima, verifies the runner download, and starts an isolated test computer. The new image becomes active only after the test and cleanup succeed. The manager keeps running. Checks already underway keep their original copy. Waiting checks use the image selected when they start. Expand a local check in history to see its image name.
+
+To undo the change, choose **Use previous image** and **Test and switch back**. GitterUp verifies that image before switching. It keeps the displaced image available for another switch. Older templates also remain on disk. This preview does not automatically remove them. Keep the original template and avoid repeated downloads on a low-space computer.
+
+For a paired worker, run these commands on that worker using its installed executable and data folder. They also work on a local manager that runs checks. The first command shows the image history. The second prepares a fresh copy. The third switches back if needed.
+
+```sh
+gitterup image status
+gitterup image update
+gitterup image rollback
+```
+
+Use the same login account as the service. If the service uses a separate data folder, add `--data PATH` before `image`. An explicit custom image name takes precedence and is managed separately. Update the worker software before using these commands. Refreshing rebuilds the image from that version's setup instructions. It does not update the GitterUp application.
+
 ## Try the check
 
 Use a dedicated, trusted private test repository under your control. Install the exact [machine check](.github/workflows/gitterup-check.yml) on its default branch and enable Actions. The manager verifies its contents before dispatch.

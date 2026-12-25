@@ -204,7 +204,7 @@ struct State {
 #[derive(Clone, Default)]
 pub(crate) struct Computers {
     pub(crate) published: Option<SocketAddrV4>,
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     state: Arc<Mutex<State>>,
 }
 

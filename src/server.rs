@@ -34,6 +34,7 @@ struct App {
     projects: Arc<RwLock<Vec<Manager>>>,
     connections: Option<PathBuf>,
     pending: PendingSetup,
+    image_task: Arc<std::sync::Mutex<ImageTask>>,
     revision: Arc<AtomicU64>,
     desktop: bool,
     host: String,
@@ -363,6 +364,64 @@ async fn organization(
     Ok(Json(json!({"url":url})))
 }
 
+#[derive(Default, serde::Serialize)]
+struct ImageTask {
+    busy: bool,
+    error: Option<String>,
+}
+fn local_image(app: &App) -> bool {
+    app.desktop && !app.manager.manager_only && app.manager.image == "gitterup-base"
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImageRequest {
+    current: String,
+    previous: Option<String>,
+}
+async fn change_image(
+    axum::Extension(app): axum::Extension<App>,
+    Path(action): Path<String>,
+    Json(request): Json<ImageRequest>,
+) -> Result<StatusCode, Error> {
+    if !local_image(&app) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Manage images on the worker computer.".into(),
+        ));
+    }
+    let op = match action.as_str() {
+        "update" => crate::images::Action::Update,
+        "rollback" => crate::images::Action::Rollback,
+        _ => return Err((StatusCode::BAD_REQUEST, "Unknown image operation.".into())),
+    };
+    {
+        let mut task = app.image_task.lock().unwrap();
+        if task.busy {
+            return Err((
+                StatusCode::CONFLICT,
+                "Another image change is running.".into(),
+            ));
+        }
+        task.busy = true;
+        task.error = None;
+    }
+    tokio::spawn(async move {
+        let result = crate::images::run(
+            &app.manager.computers.root,
+            &app.manager.image,
+            op,
+            Some((&request.current, request.previous.as_deref())),
+        )
+        .await;
+        let mut task = app.image_task.lock().unwrap();
+        task.busy = false;
+        task.error = result.err().map(|e| e.to_string());
+        app.revision.fetch_add(1, Ordering::Release);
+    });
+    Ok(StatusCode::ACCEPTED)
+}
+
 fn snapshot(app: &App) -> anyhow::Result<serde_json::Value> {
     let revision = app.revision.load(Ordering::Acquire);
     let m = &app.manager;
@@ -374,10 +433,19 @@ fn snapshot(app: &App) -> anyhow::Result<serde_json::Value> {
         .filter(|r| r.stop.is_none() && r.project_key == m.storage_key())
         .map(|r| r.job.clone())
         .collect::<Vec<_>>();
+    let image = if local_image(app) {
+        let task = app.image_task.lock().unwrap();
+        match crate::images::summary(&m.computers.root) {
+            Ok(info) => json!({"info":info,"task":&*task}),
+            Err(e) => json!({"error":e.to_string()}),
+        }
+    } else {
+        serde_json::Value::Null
+    };
     let catalog = app.projects.read().unwrap();
     let projects = catalog.iter().map(|m| &m.project).collect::<Vec<_>>();
     Ok(
-        json!({"revision":revision,"checksDisabled":m.checks_disabled()?,"managerOnly":m.manager_only,"container":m.computers.published.is_some(),"recovering":recovering,"addOrganization":app.connections.is_some(),"desktop":app.desktop,"paused":m.paused()?,"projects":projects,"waiting":m.waiting()?,"occupancy":m.occupancy()?,"watch":m.watch()?,"pairing":m.computers.status(),"worker":m.computers.worker().map(|w|json!({"id":w.id,"name":w.name,"online":w.online(),"capacity":w.capacity()})),"project":m.project,"jobs":m.jobs()?,"platform":"Ubuntu"}),
+        json!({"image":image,"revision":revision,"checksDisabled":m.checks_disabled()?,"managerOnly":m.manager_only,"container":m.computers.published.is_some(),"recovering":recovering,"addOrganization":app.connections.is_some(),"desktop":app.desktop,"paused":m.paused()?,"projects":projects,"waiting":m.waiting()?,"occupancy":m.occupancy()?,"watch":m.watch()?,"pairing":m.computers.status(),"worker":m.computers.worker().map(|w|json!({"id":w.id,"name":w.name,"online":w.online(),"capacity":w.capacity()})),"project":m.project,"jobs":m.jobs()?,"platform":"Ubuntu"}),
     )
 }
 async fn state(
@@ -413,6 +481,7 @@ fn routes(app: App) -> Router {
         .route("/api/computers", get(networks).post(change))
         .route("/api/computers/{computer}/{action}", post(availability))
         .route("/api/watch/{target}", post(watch))
+        .route("/api/image/{action}", post(change_image))
         .route("/api/status", get(state))
         .route("/api/events", get(events))
         .route("/api/remote/{kind}", post(remote))
@@ -447,6 +516,7 @@ pub(crate) async fn serve(
         desktop: launcher.is_some() && !container,
         connections,
         pending: Default::default(),
+        image_task: Default::default(),
         revision: Default::default(),
         host: format!("127.0.0.1:{}", listener.local_addr()?.port()),
         secret: uuid::Uuid::new_v4().simple().to_string(),
@@ -499,6 +569,7 @@ mod tests {
             manager,
             connections: Some(root.clone()),
             pending: Default::default(),
+            image_task: Default::default(),
             revision: Default::default(),
             desktop: false,
             host: "localhost".into(),

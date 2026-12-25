@@ -17,3 +17,9 @@ assigned-guest
 manager.lock
 upgrade.lock
 service.ready
+
+# Local worker image selection
+worker-images.json
+images.lock
+image-probe
+image-*.tmp

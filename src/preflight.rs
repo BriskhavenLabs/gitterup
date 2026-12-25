@@ -198,16 +198,17 @@ pub(crate) async fn run(root: &Path, prepare: bool) -> Result<()> {
     }
     if !machine::has_base().await? {
         let staging = reserve(&marker).await?;
-        let result = machine::stage_image(&staging).await;
+        let result = machine::stage_image(&staging, "gitterup-base").await;
         machine::dispose(&staging)
             .await
             .context("Couldn’t clean up the download. Retry preparation.")?;
         std::fs::remove_file(&marker)?;
         result?;
     }
-    machine::ready("gitterup-base").await?;
+    let image = crate::images::selected(root, "gitterup-base")?;
+    machine::ready(&image).await?;
     let name = reserve(&marker).await?;
-    let result = machine::prepare("gitterup-base", &name).await;
+    let result = machine::prepare(&image, &name).await;
     machine::dispose(&name)
         .await
         .context("Could not remove the temporary test computer. Retry preparation.")?;
@@ -216,7 +217,9 @@ pub(crate) async fn run(root: &Path, prepare: bool) -> Result<()> {
     Ok(())
 }
 
-async fn reserve(marker: &Path) -> Result<String> {
+/// Create a temporary guest identifier and persist it at marker. Return the
+/// name or an error if the guest exists or the marker cannot be saved.
+pub(crate) async fn reserve(marker: &Path) -> Result<String> {
     let name = machine::guest_name();
     machine::available(&name).await?;
     use std::io::Write;

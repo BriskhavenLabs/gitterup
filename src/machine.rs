@@ -106,6 +106,37 @@ pub(crate) async fn prepare(image: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Run the listener version command as the unprivileged job account on a
+/// verified probe. Return its version or fail on a timeout or invalid output.
+pub(crate) async fn runner_version(name: &str) -> Result<String> {
+    let output = timeout(
+        Duration::from_secs(30),
+        lima()
+            .args([
+                "shell",
+                "--workdir=/",
+                name,
+                "sudo",
+                "-u",
+                "job",
+                "-H",
+                "/home/job/actions/bin/Runner.Listener",
+                "--version",
+            ])
+            .stdout(Stdio::piped())
+            .output(),
+    )
+    .await??;
+    let version = String::from_utf8(output.stdout)?.trim().to_owned();
+    ensure!(
+        output.status.success()
+            && version.split('.').count() == 3
+            && version.split('.').all(|n| n.parse::<u32>().is_ok()),
+        "Cannot verify the build runner version"
+    );
+    Ok(version)
+}
+
 /// Start the non-admin listener and deliver its one-job credential through standard input.
 pub(crate) async fn listen(name: &str, credential: String) -> Result<Child> {
     ensure!(valid(name), "Invalid guest");
@@ -160,17 +191,17 @@ pub(crate) async fn init() -> Result<()> {
 }
 
 /// Provision an isolated staging guest with a unique name. If installation succeeds,
-/// clone it into the unused default image slot. The caller owns staging cleanup.
-pub(crate) async fn stage_image(name: &str) -> Result<()> {
+/// clone it into the supplied unused image slot. The caller owns staging cleanup.
+pub(crate) async fn stage_image(name: &str, destination: &str) -> Result<()> {
     available(name).await?;
     create_image(name).await?;
     ensure!(
-        !has_base().await?,
+        !exists(destination).await?,
         "Another setup already prepared an image."
     );
     let result = timeout(
         Duration::from_secs(120),
-        lima().args(["clone", name, "gitterup-base"]).status(),
+        lima().args(["clone", name, destination]).status(),
     )
     .await??;
     ensure!(result.success(), "Could not save the prepared image.");
@@ -216,7 +247,10 @@ async fn create_image(image: &str) -> Result<()> {
                     "--vm-type=vz"
                 },
                 "--set",
-                ".ssh.loadDotSSHPubKeys = false | .ssh.forwardAgent = false",
+                &format!(
+                    ".ssh.loadDotSSHPubKeys = false | .ssh.forwardAgent = false | .images = [{}]",
+                    crate::images::source()
+                ),
                 "template:ubuntu-24.04",
             ])
             .stderr(Stdio::inherit())

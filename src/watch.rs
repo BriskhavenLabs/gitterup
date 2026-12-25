@@ -278,7 +278,7 @@ impl Manager {
         if !w.queue && sha == w.sha {
             return Ok(());
         }
-        if w.either && !remote && crate::machine::ready(&self.image).await.is_err() {
+        if w.either && !remote && crate::machine::ready(&self.current_image()?).await.is_err() {
             return self.warn(
                 w.version,
                 Some("Prepare this computer or wait for the paired worker."),

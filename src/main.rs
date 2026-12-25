@@ -1,6 +1,7 @@
 //! GitterUp manager. The database records ownership before external side effects.
 mod connection;
 mod github;
+mod images;
 mod link;
 mod machine;
 mod organizations;
@@ -66,6 +67,11 @@ enum Action {
         #[arg(long)]
         desktop: bool,
     },
+    /// Manage this computer's reusable image without stopping its service.
+    Image {
+        #[command(subcommand)]
+        action: images::Action,
+    },
     /// Prepare a clean Linux image for this Mac.
     Init,
     /// Accept one registration over a trusted pipe. No management credential required.
@@ -116,6 +122,8 @@ fn now() -> u64 {
 struct Job {
     #[serde(default)]
     arch: link::Architecture,
+    #[serde(default)]
+    template: Option<String>,
     name: String,
     project: String,
     scenario: Scenario,
@@ -151,6 +159,7 @@ impl Job {
     fn new(project: &str, scenario: Scenario) -> Self {
         Self {
             arch: link::Architecture::native(),
+            template: None,
             name: machine::guest_name(),
             project: project.into(),
             scenario,
@@ -275,6 +284,9 @@ impl Manager {
         };
         self.db.lock().unwrap().execute(sql, [key])?;
         Ok(())
+    }
+    fn current_image(&self) -> Result<String> {
+        images::selected(&self.computers.root, &self.image)
     }
     fn storage_key(&self) -> String {
         self.gh.storage_key(&self.project)
@@ -465,7 +477,9 @@ impl Manager {
         mut stop: tokio::sync::watch::Receiver<bool>,
     ) -> Result<()> {
         if j.worker_id.is_none() {
-            machine::ready(&self.image).await?;
+            let image = self.current_image()?;
+            machine::ready(&image).await?;
+            j.template = Some(image);
         }
         let (branch, sha, repo) = self.gh.inspect(j.scenario).await?;
         ensure!(
@@ -495,7 +509,11 @@ impl Manager {
         if let Some(worker) = &remote {
             worker.request(j.arch.prepare(j.name.clone())).await?;
         } else {
-            machine::prepare(&self.image, &j.name).await?;
+            machine::prepare(
+                j.template.as_deref().context("Missing worker image")?,
+                &j.name,
+            )
+            .await?;
         }
         if *stop.borrow() {
             if j.queued_job.is_some()
@@ -882,14 +900,17 @@ async fn main() -> Result<()> {
     if matches!(opts.command, Action::Init) {
         return machine::init().await;
     }
-    if matches!(opts.command, Action::Worker) {
-        return machine::one_job(&opts.image).await;
-    }
     let root = opts
         .data
         .or_else(|| dirs::data_local_dir().map(|p| p.join("gitterup")))
         .context("Choose a data directory")?;
     std::fs::create_dir_all(&root)?;
+    if let Action::Image { action } = opts.command {
+        return images::run(&root, &opts.image, action, None).await;
+    }
+    if matches!(opts.command, Action::Worker) {
+        return machine::one_job(&images::selected(&root, &opts.image)?).await;
+    }
     if matches!(opts.command, Action::Preflight { prepare: false }) {
         return preflight::run(&root, false).await;
     }
@@ -1017,6 +1038,7 @@ async fn main() -> Result<()> {
         | Action::Enroll
         | Action::Agent
         | Action::Connect { .. }
+        | Action::Image { .. }
         | Action::Init
         | Action::Worker => unreachable!(),
         Action::Recover => {
@@ -1026,7 +1048,7 @@ async fn main() -> Result<()> {
         }
         Action::Status => println!("{}", serde_json::to_string_pretty(&m.jobs()?)?),
         Action::Doctor => {
-            machine::ready(&m.image).await?;
+            machine::ready(&m.current_image()?).await?;
             m.gh.inspect(Scenario::Check).await?;
             println!("Ready for a private Linux machine check.");
         }

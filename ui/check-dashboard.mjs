@@ -15,14 +15,20 @@ try {
     const page = await browser.newPage({viewport:{width,height:844}})
     page.setDefaultTimeout(5000)
     const project='example/sample'
+    const image={info:{current:'gitterup-base',previous:null,verified:null,previousVerified:null},task:{busy:false,error:null}}
     const worker={id:'worker-1',name:'Build Mac',online:true}
-    const state={worker,project,platform:'Linux',jobs:[],watch:null}
+    const state={image,worker,project,platform:'Linux',jobs:[],watch:null}
     const job={worker_id:worker.id,name:'test',worker_name:worker.name,project,scenario:'project',stage:'queued',started:123,finished:null,automatic:true,cleanup:'pending'}
     let review={state:'missing',source:'sample file',file:'.github/workflows/gitterup-project.yml',editor:'https://github.com/example/sample/new/main'}
     const calls=[]
     let socket
     await page.route('**/api/**',async route=>{
       const path=new URL(route.request().url()).pathname
+      if(path==='/api/image/update'){
+        assert.deepEqual(route.request().postDataJSON(),{current:'gitterup-base',previous:null})
+        image.task.busy=true
+        return route.fulfill({status:202})
+      }
       if(path==='/api/status')return route.fulfill({json:state})
       if(path==='/api/project-setup')return route.fulfill({json:review})
       if(path==='/api/waiting/project'){
@@ -51,6 +57,22 @@ try {
     await page.goto(server.resolvedUrls.local[0]+'#sample')
     await page.getByText('Manager connected').waitFor()
     const button=name=>page.getByRole('button',{name,exact:true})
+    await button('Build image on this Mac').click()
+    await button('Refresh image').click()
+    await page.getByText(/24 GiB of free space/).waitFor()
+    await button('Cancel').click()
+    assert.equal(image.task.busy,false)
+    await button('Refresh image').click()
+    await button('Download and test').click()
+    await page.getByText(/Testing a separate copy/).waitFor()
+    image.task.busy=false
+    image.info={current:'gitterup-0123456789abcd',previous:'gitterup-base',verified:1700000000,previousVerified:null}
+    socket.send(JSON.stringify(state))
+    await button('Use previous image').click()
+    await button('Test and switch back').waitFor()
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+    await button('Cancel').click()
+    await button('Build image on this Mac').click()
     await page.getByLabel('Run on').selectOption('paired')
     await button('Project code').click()
     await page.getByRole('heading',{name:'Add tests to example/sample'}).waitFor()

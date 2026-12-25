@@ -3,12 +3,13 @@
   import {ArrowUpRight, ArrowUp, Check, ChevronDown, Clock3, CircleAlert, CircleStop, LoaderCircle, Monitor, ShieldCheck} from '@lucide/svelte'
   import Organizations from './Organizations.svelte'
   import Computers from './Computers.svelte'
+  import BuildImage from './BuildImage.svelte'
   import ProjectAccess from './ProjectAccess.svelte'
   import ProjectSetup from './ProjectSetup.svelte'
   import Machine from './Machine.svelte'
 
-  type Job = {failed_job?:number|null;waiting_id?:string|null;queued_job?:number|null;worker_id:string|null;automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
-  type Snapshot={waiting?:{id:string;worker:string|null;local:boolean;sha:string;scenario:string}|null;revision?:number;checksDisabled?:boolean;managerOnly?:boolean;container?:boolean;recovering?:string[];addOrganization?:boolean;desktop?:boolean;paused?:string[];projects?:string[];occupancy?:Record<string,string>;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];watch:{either?:boolean;worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
+  type Job = {template?:string|null;failed_job?:number|null;waiting_id?:string|null;queued_job?:number|null;worker_id:string|null;automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
+  type Snapshot={image?:import('svelte').ComponentProps<typeof BuildImage>['image']|null;waiting?:{id:string;worker:string|null;local:boolean;sha:string;scenario:string}|null;revision?:number;checksDisabled?:boolean;managerOnly?:boolean;container?:boolean;recovering?:string[];addOrganization?:boolean;desktop?:boolean;paused?:string[];projects?:string[];occupancy?:Record<string,string>;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];watch:{either?:boolean;worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
   const token=location.hash.slice(1)||sessionStorage.getItem('session')||''
   if(location.hash){sessionStorage.removeItem('project');sessionStorage.setItem('session',token);history.replaceState(null,'',location.pathname)}
   let scope=locationScope()
@@ -317,6 +318,12 @@
   </section>
 {/if}
 {#if data.pairing}<Computers managerOnly={!!data.managerOnly} container={!!data.container} pairing={data.pairing} worker={data.worker} busy={!!(data.worker && data.occupancy?.[data.worker.id])} {token}/>{/if}
+{#if data.image}
+  <BuildImage image={data.image} {online} change={async ({action,info})=>{
+    await api('image/'+action,'POST',{current:info.current,previous:info.previous})
+    update(await (await api('status')).json())
+  }}/>
+{/if}
 <ProjectAccess project={data.project} disabled={!!data.checksDisabled} {online} canAdd={!!data.addOrganization}
   setEnabled={async enabled=>{
     await api('projects/checks/'+(enabled?'enable':'disable'),'POST')
@@ -375,6 +382,7 @@
         <span>{j.worker_name || "This computer"}</span>
         {#if j.automatic}<span>{j.queued_job?'Requested on GitHub':'Automatic check'}</span>{/if}
         <span>Cleanup · {j.cleanup==='clean'?'Verified':j.stage==='reconnect'?'Waiting to reconnect':j.cleanup==='blocked'?'Needs attention':'Pending'}</span>
+        {#if j.template}<span>Image · {j.template}</span>{/if}
         {#if j.sha}<span>Commit · {j.sha.slice(0,8)}</span>{/if}
         {#if j.run_id}<a href={runUrl(j)} target="_blank" rel="noreferrer">{j.failed_job?'View failed job':'View GitHub run'} <ArrowUpRight size={14}/></a>{/if}
         {#if j.result==='failure'}<span>{failureHelp(j)}</span>{/if}

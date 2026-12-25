@@ -476,7 +476,11 @@ async fn work(
                     ensure!(active.is_none(), "Already busy");
                     let drain = marker.with_file_name("disconnecting");
                     ensure!(!drain.try_exists()?, "Worker is disconnecting");
-                    machine::ready(image).await?;
+                    let image = crate::images::selected(
+                        marker.parent().context("Missing worker folder")?,
+                        image,
+                    )?;
+                    machine::ready(&image).await?;
                     machine::available(&name).await?;
                     {
                         let _permit = crate::service_permit(
@@ -489,7 +493,7 @@ async fn work(
                         anyhow::bail!("Worker is disconnecting");
                     }
                     active = Some(name.clone());
-                    machine::prepare(image, &name).await?;
+                    machine::prepare(&image, &name).await?;
                 }
                 Command::Start(name, config) => {
                     ensure!(
