@@ -8,3 +8,10 @@
 .DS_Store
 /desktop/target/
 /desktop/gen/
+
+# Private manager and worker state
+manager-link.json
+worker-link.json
+dashboard.url
+assigned-guest
+manager.lock

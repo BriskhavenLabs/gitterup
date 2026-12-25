@@ -48,3 +48,5 @@ header{height:68px}.hero{grid-template-columns:1fr;padding:20px 0 25px}.art{grid
 .trail .done{border-color:#138657}
 .trail [aria-current=step]{border-color:#fa5927;color:#1d2824;font-weight:800}
 @media(max-width:660px){.mode{margin:20px auto 0}.mode button{width:auto}.mode+.hero{padding:12px 0 24px}.trail{justify-content:center}}
+.host select{max-width:170px;font:inherit;font-weight:700;padding:6px 8px;border:1px solid #c2ccc5;border-radius:8px;background:white;color:#193326}
+@media(max-width:660px){.host>div{flex-wrap:wrap}.host select{max-width:155px}}

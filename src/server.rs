@@ -71,13 +71,20 @@ fn conflict(e: anyhow::Error) -> Error {
     (StatusCode::CONFLICT, e.to_string())
 }
 async fn launch(State(app): State<App>) -> Result<Json<Job>, Error> {
-    begin(app, Scenario::Check)
+    begin(app, Scenario::Check, false)
 }
 async fn project(State(app): State<App>) -> Result<Json<Job>, Error> {
-    begin(app, Scenario::Project)
+    begin(app, Scenario::Project, false)
 }
-fn begin(app: App, scenario: Scenario) -> Result<Json<Job>, Error> {
-    let (job, rx) = app.manager.start(scenario).map_err(conflict)?;
+async fn remote(State(app): State<App>, Path(kind): Path<String>) -> Result<Json<Job>, Error> {
+    match kind.as_str() {
+        "check" => begin(app, Scenario::Check, true),
+        "project" => begin(app, Scenario::Project, true),
+        _ => Err((StatusCode::BAD_REQUEST, "Unknown check".into())),
+    }
+}
+fn begin(app: App, scenario: Scenario, remote: bool) -> Result<Json<Job>, Error> {
+    let (job, rx) = app.manager.start(scenario, remote).map_err(conflict)?;
     let j = job.clone();
     tokio::spawn(async move {
         if let Err(e) = app.manager.drive(j, rx).await {
@@ -91,7 +98,9 @@ async fn cancel(State(app): State<App>, Path(id): Path<String>) -> Result<Status
     Ok(StatusCode::ACCEPTED)
 }
 fn snapshot(m: &Manager) -> anyhow::Result<serde_json::Value> {
-    Ok(json!({"project":m.project,"jobs":m.jobs()?,"platform":"Ubuntu · ARM64"}))
+    Ok(
+        json!({"worker":m.worker.as_ref().map(|w|json!({"name":w.name,"online":w.online()})),"project":m.project,"jobs":m.jobs()?,"platform":"Ubuntu · ARM64"}),
+    )
 }
 async fn state(State(app): State<App>) -> Result<Json<serde_json::Value>, Error> {
     Ok(Json(snapshot(&app.manager).map_err(conflict)?))
@@ -119,6 +128,7 @@ fn routes(app: App) -> Router {
     Router::new()
         .route("/api/status", get(state))
         .route("/api/events", get(events))
+        .route("/api/remote/{kind}", post(remote))
         .route("/api/jobs", post(launch))
         .route("/api/project-check", post(project))
         .route("/api/jobs/{name}/cancel", post(cancel))

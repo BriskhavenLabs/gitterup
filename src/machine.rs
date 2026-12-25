@@ -62,6 +62,15 @@ pub(crate) async fn ready(image: &str) -> Result<()> {
     Ok(())
 }
 
+/// Verify a new guest name is safe and unused. Return an error on any collision.
+pub(crate) async fn available(name: &str) -> Result<()> {
+    ensure!(
+        valid(name) && !exists(name).await?,
+        "Machine name unavailable"
+    );
+    Ok(())
+}
+
 /// Start a fresh guest from a trusted, prepared template and verify isolation before registration.
 pub(crate) async fn prepare(image: &str, name: &str) -> Result<()> {
     ensure!(

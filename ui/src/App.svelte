@@ -3,8 +3,8 @@
   import {ArrowUpRight, ArrowUp, Check, ChevronDown, Clock3, CircleAlert, CircleStop, LoaderCircle, Monitor, ShieldCheck} from '@lucide/svelte'
   import Machine from './Machine.svelte'
 
-  type Job = {step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
-  type Snapshot={project:string;platform:string;jobs:Job[]}
+  type Job = {worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
+  type Snapshot={worker:{name:string;online:boolean}|null;project:string;platform:string;jobs:Job[]}
   const token=location.hash.slice(1)||sessionStorage.getItem('session')||''
   if(location.hash){sessionStorage.setItem('session',token);history.replaceState(null,'',location.pathname)}
   let data=$state<Snapshot|null>(null)
@@ -13,18 +13,22 @@
   let pending=$state(false)
   let newest=$derived(data?.jobs[0])
   let selected=$state<'check'|'project'|null>(null)
+  let target=$state<'local'|'paired'|null>(null)
+  let remote=$derived(target ? target==='paired' : !!newest?.worker_name && newest.worker_name===data?.worker?.name)
   let mode=$derived(selected??(newest?.scenario==='project'?'project':'check'))
-  let current=$derived(newest && (!newest.finished || newest.cleanup==='blocked') ? newest : data?.jobs.find(job=>job.scenario===mode))
+  let current=$derived(newest && (!newest.finished || newest.cleanup==='blocked') ? newest : data?.jobs.find(job=>job.scenario===mode && (remote?job.worker_name===data?.worker?.name:!job.worker_name)))
   let project=$derived(current ? current.scenario==='project' : mode==='project')
   let busy=$derived(!!current&&!current.finished)
+  let machine=$derived(busy?current?.worker_name:remote?data?.worker?.name:null)
+  let offline=$derived(remote&&!data?.worker?.online)
   let blocked=$derived(current?.cleanup==='blocked')
   const stages:Record<string,string>={checking:'Checking access',preparing:'Preparing a clean computer',dispatching:'Sending the check to GitHub',connecting:'Connecting to GitHub',queued:'Waiting for GitHub',running:'Running your check',cleaning:'Removing the temporary computer',cancelling:'Stopping the check'}
   const results:Record<string,string>={success:'Passed',failure:'Failed',cancelled:'Stopped',interrupted:'Interrupted',error:'Could not run'}
   let title=$derived(busy?stages[current!.stage]:blocked?'Cleanup needs attention':current?.result==='success'?'Your check passed':current?.result==='failure'?'The check failed':current?.result==='cancelled'?'Check stopped':current?'Check interrupted':'Ready to run?')
   const phaseNames=['Prepare', 'Connect', 'Run', 'Clean up']
   const phaseIndex:Record<string,number>={checking:0,preparing:0,dispatching:1,connecting:1,queued:1,running:2,cleaning:3}
-  const description=$derived(project?'Build the interface and test the latest code on GitHub. Nothing will be published or deployed.':'Build and run a small test program on this computer. Your project stays unchanged.')
-  let caption=$derived(blocked?'The check ended, but cleanup is incomplete. Check the machine before starting again.':busy&&current?.stage==='running'&&current.step_name?current.step_name+'…':busy?'You can close this window. The check will continue on this computer.':current?.detail || (current?.result==='success'?(project?'The interface built and the project tests passed. Cleanup is complete.':'The test program ran successfully. The temporary computer was removed.'):current?.result==='failure'?'Open the run below to see which step failed. The temporary computer was removed.':current?.result==='cancelled'?'The check was stopped. You can start a fresh check when you’re ready.':description))
+  const description=$derived(offline?'The selected computer is offline. Choose this computer or wait for it to reconnect.':project?'Build the interface and test the latest code on GitHub. Nothing will be published or deployed.':'Build and run a small test program on '+(machine||'this computer')+'. Your project stays unchanged.')
+  let caption=$derived(blocked?'The check ended, but cleanup is incomplete. Check the machine before starting again.':busy&&current?.stage==='running'&&current.step_name?current.step_name+'…':busy?'You can close this window. The check will continue on '+(machine||'this computer')+'.':offline?description:current?.detail || (current?.result==='success'?(project?'The interface built and the project tests passed. Cleanup is complete.':'The test program ran successfully. The temporary computer was removed.'):current?.result==='failure'?'Open the run below to see which step failed. The temporary computer was removed.':current?.result==='cancelled'?'The check was stopped. You can start a fresh check when you’re ready.':description))
   function duration(job:Job){
     if(!job.finished)return 'In progress'
     const seconds=job.finished-job.started
@@ -40,7 +44,7 @@
     if(pending||!online)return
     pending=true;error=''
     try {
-      await api(busy?'jobs/'+current!.name+'/cancel':mode==='project'?'project-check':'jobs','POST')
+      await api(busy?'jobs/'+current!.name+'/cancel':remote?'remote/'+mode:mode==='project'?'project-check':'jobs','POST')
       data=await (await api('status')).json()
     }catch(e){error=(e as Error).message}finally{pending=false}
   }
@@ -69,7 +73,7 @@
 {#if error}<p class="alert" role="alert">{error}</p>{/if}
 {#if data}
 <div class="mode" role="group" aria-label="What to check">
-  <button aria-pressed={!project} disabled={busy||blocked} onclick={()=>selected='check'}>This computer</button>
+  <button aria-pressed={!project} disabled={busy||blocked} onclick={()=>selected='check'}>{data.worker?'Machine check':'This computer'}</button>
   <button aria-pressed={project} disabled={busy||blocked} onclick={()=>selected='project'}>Project code</button>
 </div>
 <section class="hero">
@@ -84,7 +88,7 @@
         {/each}
       </ol>
     {/if}
-    <button class={{busy}} onclick={action} disabled={pending||!online||blocked||current?.stage==='cleaning'||current?.stage==='cancelling'}>
+    <button class={{busy}} onclick={action} disabled={pending||!online||(!busy&&offline)||blocked||current?.stage==='cleaning'||current?.stage==='cancelling'}>
       {#if pending}<LoaderCircle size={19}/>{:else if busy}<CircleStop size={19}/>{:else}<ArrowUp size={21} strokeWidth={2.7}/>{/if}
       {busy?'Stop check':current?'Run again':project?'Test project':'Git it up!'}
     </button>
@@ -92,7 +96,14 @@
   <div class="art"><Machine running={busy} passed={current?.result==='success'}/></div>
 </section>
 <div class="host flex flex-wrap items-center justify-between gap-3">
-  <div class="flex items-center gap-2"><Monitor size={17}/>This computer <span>· {data.platform}</span></div>
+  <div class="flex items-center gap-2"><Monitor size={17}/>
+    {#if data.worker && !busy && !blocked}
+      <select aria-label="Run on" value={remote?'paired':'local'} disabled={pending} onchange={e=>target=e.currentTarget.value==='paired'?'paired':'local'}>
+        <option value="local">This computer</option>
+        <option value="paired">{data.worker.name}{data.worker.online?'':' · Offline'}</option>
+      </select>
+    {:else}{current?.worker_name || 'This computer'}{/if}
+    <span>· {data.platform}</span></div>
   <div class="flex items-center gap-2"><ShieldCheck size={17}/>{busy?'Temporary environment':blocked?'Check cleanup':'One clean computer per check'}</div>
 </div>
 <section class="history">
@@ -109,6 +120,7 @@
         <span class="duration">{duration(j)}</span><ChevronDown size={16}/>
       </summary>
       <div class="detail">
+        <span>{j.worker_name || "This computer"}</span>
         <span>Cleanup · {j.cleanup==='clean'?'Verified':j.cleanup==='blocked'?'Needs attention':'Pending'}</span>
         {#if j.sha}<span>Commit · {j.sha.slice(0,8)}</span>{/if}
         {#if j.run_id}<a href={'https://github.com/'+j.project+'/actions/runs/'+j.run_id} target="_blank" rel="noreferrer">View GitHub run <ArrowUpRight size={14}/></a>{/if}

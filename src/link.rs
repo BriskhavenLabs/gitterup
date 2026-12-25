@@ -1,0 +1,466 @@
+//! A single paired computer initiates a mutually authenticated TLS connection.
+//! This port accepts only worker replies. It never serves dashboard requests.
+use crate::machine;
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::{
+    io::{IsTerminal, Write},
+    net::SocketAddrV4,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    sync::{mpsc, oneshot},
+    time::{sleep, timeout},
+};
+use tokio_rustls::{
+    TlsAcceptor, TlsConnector,
+    rustls::{
+        ClientConfig, RootCertStore, ServerConfig,
+        pki_types::{CertificateDer, PrivatePkcs8KeyDer},
+        server::WebPkiClientVerifier,
+    },
+};
+use uuid::Uuid;
+
+#[derive(Serialize, Deserialize)]
+struct Identity {
+    id: Uuid,
+    name: String,
+    address: SocketAddrV4,
+    certificate: Vec<u8>,
+    private: Vec<u8>,
+    peer: Vec<u8>,
+}
+impl Identity {
+    fn roots(&self) -> Result<RootCertStore> {
+        let mut roots = RootCertStore::empty();
+        roots.add(CertificateDer::from(self.peer.clone()))?;
+        Ok(roots)
+    }
+    fn server(&self) -> Result<TlsAcceptor> {
+        let verifier = WebPkiClientVerifier::builder_with_provider(
+            Arc::new(self.roots()?),
+            Arc::new(tokio_rustls::rustls::crypto::aws_lc_rs::default_provider()),
+        )
+        .build()?;
+        let cfg = ServerConfig::builder_with_provider(Arc::new(
+            tokio_rustls::rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()?
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(
+            vec![self.certificate.clone().into()],
+            PrivatePkcs8KeyDer::from(self.private.clone()).into(),
+        )?;
+        Ok(Arc::new(cfg).into())
+    }
+    fn client(&self) -> Result<TlsConnector> {
+        validate(self.address)?;
+        let cfg = ClientConfig::builder_with_provider(Arc::new(
+            tokio_rustls::rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(self.roots()?)
+        .with_client_auth_cert(
+            vec![self.certificate.clone().into()],
+            PrivatePkcs8KeyDer::from(self.private.clone()).into(),
+        )?;
+        Ok(Arc::new(cfg).into())
+    }
+}
+fn validate(address: SocketAddrV4) -> Result<()> {
+    ensure!(
+        (address.ip().is_private()
+            || address.ip().is_loopback()
+            || matches!(address.ip().octets(), [100, 64..=127, _, _]))
+            && address.port() > 1023,
+        "Choose a local network address and a port above 1023"
+    );
+    Ok(())
+}
+fn pair(address: SocketAddrV4, name: String) -> Result<(Identity, Identity)> {
+    validate(address)?;
+    ensure!(
+        !name.trim().is_empty() && name.len() <= 48 && !name.chars().any(char::is_control),
+        "Choose a short computer name"
+    );
+    let manager = rcgen::generate_simple_self_signed(vec!["manager.invalid".into()])?;
+    let worker = rcgen::generate_simple_self_signed(vec!["worker.invalid".into()])?;
+    let id = Uuid::new_v4();
+    let make = |own: &rcgen::CertifiedKey<rcgen::KeyPair>,
+                peer: &rcgen::CertifiedKey<rcgen::KeyPair>| Identity {
+        id,
+        address,
+        name: name.clone(),
+        certificate: own.cert.der().to_vec(),
+        private: own.signing_key.serialize_der(),
+        peer: peer.cert.der().to_vec(),
+    };
+    Ok((make(&manager, &worker), make(&worker, &manager)))
+}
+fn create(path: &Path, data: &[u8]) -> Result<()> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(path)?;
+    file.write_all(data)?;
+    file.sync_all()?;
+    Ok(())
+}
+/// Save a manager identity in root and send the matching worker identity to a trusted pipe.
+/// Refuse terminal output, invalid addresses and any existing pairing.
+pub(crate) fn invite(root: &Path, address: SocketAddrV4, name: String) -> Result<()> {
+    ensure!(
+        !std::io::stdout().is_terminal(),
+        "Use a trusted private pipe to the other computer"
+    );
+    let (server, client) = pair(address, name)?;
+    create(
+        &root.join("manager-link.json"),
+        &serde_json::to_vec(&server)?,
+    )?;
+    std::io::stdout().write_all(&serde_json::to_vec(&client)?)?;
+    Ok(())
+}
+/// Import a worker identity from a trusted pipe into root. Reject invalid or existing credentials.
+pub(crate) async fn join(root: &Path) -> Result<()> {
+    let mut bytes = vec![];
+    timeout(
+        Duration::from_secs(30),
+        tokio::io::stdin().take(32768).read_to_end(&mut bytes),
+    )
+    .await??;
+    let identity: Identity = serde_json::from_slice(&bytes)?;
+    identity.client()?;
+    create(
+        &root.join("worker-link.json"),
+        &serde_json::to_vec(&identity)?,
+    )
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) enum Command {
+    Ping,
+    Prepare(String),
+    Start(String, String),
+    Dispose(String),
+}
+#[derive(Serialize, Deserialize, PartialEq)]
+enum Reply {
+    Ok,
+    Failed,
+}
+async fn send<T: Serialize>(stream: &mut (impl AsyncWrite + Unpin), msg: &T) -> Result<()> {
+    let bytes = serde_json::to_vec(msg)?;
+    ensure!(bytes.len() <= 300000, "Message too large");
+    stream.write_u32(bytes.len() as u32).await?;
+    stream.write_all(&bytes).await?;
+    stream.flush().await?;
+    Ok(())
+}
+async fn receive<T: DeserializeOwned>(stream: &mut (impl AsyncRead + Unpin)) -> Result<T> {
+    let size = stream.read_u32().await? as usize;
+    ensure!(size <= 300000, "Message too large");
+    let mut bytes = vec![0; size];
+    stream.read_exact(&mut bytes).await?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+type Request = (Command, oneshot::Sender<bool>);
+#[derive(Clone)]
+pub(crate) struct Link {
+    pub(crate) id: Uuid,
+    pub(crate) name: String,
+    channel: Arc<Mutex<Option<mpsc::Sender<Request>>>>,
+}
+impl Link {
+    /// Report whether the authenticated computer has an active session.
+    pub(crate) fn online(&self) -> bool {
+        self.channel.lock().unwrap().is_some()
+    }
+    /// Capture this connection for one assignment. Fail when the worker is offline.
+    pub(crate) fn assignment(&self) -> Result<Assignment> {
+        Ok(Assignment(
+            self.channel
+                .lock()
+                .unwrap()
+                .clone()
+                .context("The paired computer is offline")?,
+        ))
+    }
+}
+pub(crate) struct Assignment(mpsc::Sender<Request>);
+impl Assignment {
+    /// Return whether the original connection is still active, even if the worker reconnected.
+    pub(crate) fn connected(&self) -> bool {
+        !self.0.is_closed()
+    }
+    /// Send one command on this connection. Fail on disconnect or worker rejection.
+    pub(crate) async fn request(&self, cmd: Command) -> Result<()> {
+        let tx = &self.0;
+        let (answer, rx) = oneshot::channel();
+        tx.try_send((cmd, answer))
+            .map_err(|_| anyhow::anyhow!("The paired computer is busy"))?;
+        ensure!(
+            rx.await.context("Lost connection to the paired computer")?,
+            "The paired computer could not complete this step"
+        );
+        Ok(())
+    }
+}
+impl Link {
+    async fn session(&self, mut stream: impl AsyncRead + AsyncWrite + Unpin) -> Result<()> {
+        let (tx, mut rx) = mpsc::channel::<Request>(1);
+        let mut interval = tokio::time::interval(Duration::from_secs(4));
+        loop {
+            let (command, answer) = tokio::select! {
+                _=interval.tick()=>(Command::Ping,None),
+                Some((cmd,res))=rx.recv()=>(cmd,Some(res)),
+            };
+            let seconds = match command {
+                Command::Prepare(_) => 240,
+                Command::Dispose(_) => 130,
+                _ => 12,
+            };
+            let reply: Reply = timeout(Duration::from_secs(seconds), async {
+                send(&mut stream, &command).await?;
+                receive(&mut stream).await
+            })
+            .await??;
+            if let Some(answer) = answer {
+                let _ = answer.send(reply == Reply::Ok);
+            } else {
+                ensure!(reply == Reply::Ok, "Worker unavailable");
+                *self.channel.lock().unwrap() = Some(tx.clone());
+            }
+        }
+    }
+    /// Start the dedicated listener if configured in root. Return the paired computer handle
+    /// or an error if credentials or the local listening address are invalid.
+    pub(crate) async fn open(root: &Path) -> Result<Option<Self>> {
+        let path = root.join("manager-link.json");
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        let identity: Identity = serde_json::from_slice(&std::fs::read(path)?)?;
+        validate(identity.address)?;
+        let initial = match TcpListener::bind(identity.address).await {
+            Ok(listener) => Some(listener),
+            Err(e) if e.kind() == std::io::ErrorKind::AddrNotAvailable => None,
+            Err(e) => return Err(e.into()),
+        };
+        let acceptor = identity.server()?;
+        let link = Self {
+            id: identity.id,
+            name: identity.name,
+            channel: Default::default(),
+        };
+        let active = link.clone();
+        tokio::spawn(async move {
+            let listener = if let Some(listener) = initial {
+                listener
+            } else {
+                loop {
+                    sleep(Duration::from_secs(5)).await;
+                    if let Ok(listener) = TcpListener::bind(identity.address).await {
+                        break listener;
+                    }
+                }
+            };
+            loop {
+                let Ok((socket, _)) = listener.accept().await else {
+                    sleep(Duration::from_secs(1)).await;
+                    continue;
+                };
+                if let Ok(Ok(stream)) =
+                    timeout(Duration::from_secs(5), acceptor.accept(socket)).await
+                    && stream
+                        .get_ref()
+                        .1
+                        .peer_certificates()
+                        .and_then(|c| c.first())
+                        .is_some_and(|c| c.as_ref() == identity.peer)
+                {
+                    let _ = active.session(stream).await;
+                    *active.channel.lock().unwrap() = None;
+                }
+            }
+        });
+        Ok(Some(link))
+    }
+}
+
+async fn cleanup(marker: &Path) -> Result<()> {
+    if marker.try_exists()? {
+        let name = std::fs::read_to_string(marker)?;
+        machine::dispose(&name).await?;
+        std::fs::remove_file(marker)?;
+    }
+    Ok(())
+}
+async fn work(
+    stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    image: &str,
+    marker: &Path,
+) -> Result<()> {
+    let mut active: Option<String> = None;
+    let mut child = None;
+    loop {
+        let cmd: Command = timeout(Duration::from_secs(25), receive(stream)).await??;
+        let result: Result<()> = async {
+            match cmd {
+                Command::Ping => (),
+                Command::Prepare(name) => {
+                    ensure!(active.is_none(), "Already busy");
+                    machine::ready(image).await?;
+                    machine::available(&name).await?;
+                    create(marker, name.as_bytes())?;
+                    active = Some(name.clone());
+                    machine::prepare(image, &name).await?;
+                }
+                Command::Start(name, config) => {
+                    ensure!(
+                        active.as_ref() == Some(&name) && child.is_none(),
+                        "No matching assignment"
+                    );
+                    child = Some(machine::listen(&name, config).await?);
+                }
+                Command::Dispose(name) => {
+                    ensure!(
+                        active.as_ref().is_none_or(|id| *id == name),
+                        "Different assignment"
+                    );
+                    drop(child.take());
+                    cleanup(marker).await?;
+                    active = None;
+                }
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(e) = &result {
+            eprintln!("Worker step failed: {e}")
+        }
+        let reply = if result.is_ok() {
+            Reply::Ok
+        } else {
+            Reply::Failed
+        };
+        timeout(Duration::from_secs(8), send(stream, &reply)).await??;
+    }
+}
+/// Reconnect to the pinned manager and supervise one guest at a time using the given image.
+/// Recover local cleanup before connecting. Return configuration or cleanup errors.
+pub(crate) async fn agent(root: &Path, image: &str) -> Result<()> {
+    let identity: Identity =
+        serde_json::from_slice(&std::fs::read(root.join("worker-link.json"))?)?;
+    let connector = identity.client()?;
+    let marker = root.join("assigned-guest");
+    let mut reported = false;
+    loop {
+        cleanup(&marker).await?;
+        let connect = async {
+            let socket = TcpStream::connect(identity.address).await?;
+            let stream = connector
+                .connect("manager.invalid".try_into()?, socket)
+                .await?;
+            ensure!(
+                stream
+                    .get_ref()
+                    .1
+                    .peer_certificates()
+                    .and_then(|c| c.first())
+                    .is_some_and(|c| c.as_ref() == identity.peer),
+                "Unexpected manager"
+            );
+            Ok::<_, anyhow::Error>(stream)
+        };
+        match timeout(Duration::from_secs(10), connect).await {
+            Ok(Ok(mut stream)) => {
+                reported = false;
+                let _ = work(&mut stream, image, &marker).await;
+                cleanup(&marker).await?;
+            }
+            Ok(Err(e)) if !reported => {
+                eprintln!("Cannot reach the manager: {e}");
+                reported = true;
+            }
+            Err(_) if !reported => {
+                eprintln!("Manager connection timed out");
+                reported = true;
+            }
+            _ => (),
+        }
+        sleep(Duration::from_secs(3)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn identities() -> (Identity, Identity) {
+        pair("127.0.0.1:34567".parse().unwrap(), "Example".into()).unwrap()
+    }
+    async fn authenticated(manager: &Identity, worker: &Identity) -> bool {
+        let (a, b) = tokio::io::duplex(16384);
+        let server = manager.server().unwrap();
+        let client = worker.client().unwrap();
+        let (left, right) = tokio::join!(
+            server.accept(a),
+            client.connect("manager.invalid".try_into().unwrap(), b)
+        );
+        left.is_ok() && right.is_ok()
+    }
+    #[tokio::test]
+    async fn both_peers_must_be_known() {
+        let (m, w) = identities();
+        assert!(authenticated(&m, &w).await);
+        let (_, mut wrong) = identities();
+        wrong.peer = m.certificate.clone();
+        assert!(!authenticated(&m, &wrong).await);
+        let (mut other, _) = identities();
+        other.peer = w.certificate.clone();
+        assert!(!authenticated(&other, &w).await);
+    }
+    #[tokio::test]
+    async fn no_start_without_matching_guest() {
+        let (mut m, mut w) = tokio::io::duplex(4096);
+        let file = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let task = tokio::spawn(async move { work(&mut w, "dummy", &file).await });
+        send(&mut m, &Command::Start("wrong".into(), "unused".into()))
+            .await
+            .unwrap();
+        assert!(receive::<Reply>(&mut m).await.unwrap() == Reply::Failed);
+        drop(m);
+        assert!(task.await.unwrap().is_err());
+    }
+    #[tokio::test]
+    async fn reconnect_does_not_inherit_an_assignment() {
+        let (tx, rx) = mpsc::channel(1);
+        let link = Link {
+            id: Uuid::new_v4(),
+            name: "Example".into(),
+            channel: Arc::new(Mutex::new(Some(tx))),
+        };
+        let previous = link.assignment().unwrap();
+        drop(rx);
+        let (next, mut receiver) = mpsc::channel(1);
+        *link.channel.lock().unwrap() = Some(next);
+        assert!(link.assignment().unwrap().connected());
+        assert!(!previous.connected());
+        assert!(previous.request(Command::Ping).await.is_err());
+        assert!(receiver.try_recv().is_err());
+    }
+    #[test]
+    fn no_public_listener() {
+        assert!(pair("0.0.0.0:34567".parse().unwrap(), "Example".into()).is_err());
+    }
+}

@@ -82,3 +82,20 @@ The experimental `worker` command consumes exactly one registration from a trust
 For this application's own private development repository, **Project code** runs the reviewed [project workflow](.github/workflows/gitterup-project.yml) against the default branch. It reads the source, builds the interface and runs the Rust tests and manager build without publishing or deploying. It requires trusted source and trusted dependencies. **This computer** runs the smaller machine check without reading your project files.
 
 Run `gitterup run --scenario project` for the terminal equivalent. The manager verifies the workflow file, dispatched revision, job count, runner name and registration ID before reporting success. These are result checks. Restrict access to trusted repositories and collaborators before execution.
+
+## Try a second Mac
+
+This developer preview supports one additional Apple Silicon Mac and one active job across both machines. The dashboard stays on the manager. The second Mac connects to a separate port over mutually authenticated Transport Layer Security (TLS). Both computers check the other computer’s certificate. Only the manager needs GitHub access.
+
+1. Prepare the image on both Macs with `gitterup init`. Choose two trusted computers and a private network or private virtual network (VPN) between them. Keep the manager address stable. Never forward the worker port to the internet.
+2. Stop the idle manager. For this preview, use an existing trusted encrypted pipe between the computers. The example below assumes you already have secure shell (SSH) access and have verified the other computer’s identity. Set `MANAGER_IP` to the manager’s private IPv4 address and `WORKER_HOST` to the second Mac's SSH alias. The pipe carries the worker’s permanent private key. Never print, record, paste or save its contents.
+
+   ```sh
+   gitterup invite --listen "$MANAGER_IP:45973" --name "Build Mac" | ssh -T "$WORKER_HOST" gitterup join
+   ```
+
+3. Start `gitterup serve` on the manager and `gitterup agent` on the second Mac. Use the same data directories as in step 2. Keep both processes running. The agent connects automatically, including after a network interruption.
+4. In the dashboard choose **Build Mac** in the computer selector, choose **Machine check** and press **Git it up!**. Open the completed check to confirm the computer and cleanup status. Each job receives a single-use runner registration. A disconnected worker removes its guest before reconnecting. If cleanup needs attention, reconnect the worker and restart the idle manager to reconcile the job.
+5. To remove access, let any active job finish and verify cleanup. Stop both services. Move `manager-link.json` and `worker-link.json` out of the respective data directories into protected offline storage. Restart the manager. The worker port stays closed without the manager identity. Create a fresh pair to replace a lost or compromised identity.
+
+Treat both link files as private keys. They are created with owner-only permissions on macOS. The default data directory on each Mac is `~/Library/Application Support/gitterup`. Guided pairing without a terminal remains in development.

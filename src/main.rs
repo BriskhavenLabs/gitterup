@@ -1,6 +1,7 @@
-//! GitterUp single-machine manager. The database records ownership before external side effects.
+//! GitterUp manager. The database records ownership before external side effects.
 mod connection;
 mod github;
+mod link;
 mod machine;
 mod server;
 mod setup;
@@ -32,6 +33,17 @@ struct Options {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Send a new worker identity through a trusted pipe.
+    Invite {
+        #[arg(long)]
+        listen: std::net::SocketAddrV4,
+        #[arg(long)]
+        name: String,
+    },
+    /// Accept a worker identity from a trusted pipe.
+    Join,
+    /// Connect to the manager as an unattended worker.
+    Agent,
     /// Connect a private GitHub App to this Mac.
     Connect {
         #[arg(long)]
@@ -92,6 +104,10 @@ struct Job {
     detail: Option<String>,
     #[serde(default)]
     step_name: Option<String>,
+    #[serde(default)]
+    worker_id: Option<Uuid>,
+    #[serde(default)]
+    worker_name: Option<String>,
     cleanup: String,
 }
 impl Job {
@@ -109,6 +125,8 @@ impl Job {
             result: None,
             detail: None,
             step_name: None,
+            worker_id: None,
+            worker_name: None,
             cleanup: "pending".into(),
         }
     }
@@ -123,6 +141,7 @@ struct Manager {
     project: String,
     image: String,
     active: Active,
+    worker: Option<link::Link>,
 }
 impl Manager {
     fn save(&self, job: &Job) -> Result<()> {
@@ -137,14 +156,33 @@ impl Manager {
         let rows = stmt.query_map([&self.project], |r| r.get::<_, String>(0))?;
         rows.map(|s| Ok(serde_json::from_str(&s?)?)).collect()
     }
-    fn start(&self, scenario: Scenario) -> Result<(Job, tokio::sync::watch::Receiver<bool>)> {
+    fn paired(&self, id: Uuid) -> Result<&link::Link> {
+        self.worker
+            .as_ref()
+            .filter(|w| w.id == id)
+            .context("The paired computer has changed")
+    }
+    fn start(
+        &self,
+        scenario: Scenario,
+        remote: bool,
+    ) -> Result<(Job, tokio::sync::watch::Receiver<bool>)> {
         let mut lock = self.active.lock().unwrap();
         ensure!(lock.is_none(), "A check is already running");
         ensure!(
             self.jobs()?.iter().all(|j| j.cleanup == "clean"),
             "Cleanup needs attention first"
         );
-        let job = Job::new(&self.project, scenario);
+        let mut job = Job::new(&self.project, scenario);
+        if remote {
+            let worker = self
+                .worker
+                .as_ref()
+                .filter(|w| w.online())
+                .context("The paired computer is offline")?;
+            job.worker_id = Some(worker.id);
+            job.worker_name = Some(worker.name.clone());
+        }
         let (tx, rx) = tokio::sync::watch::channel(false);
         self.save(&job)?;
         *lock = Some((job.name.clone(), tx));
@@ -171,7 +209,9 @@ impl Manager {
         j: &mut Job,
         mut stop: tokio::sync::watch::Receiver<bool>,
     ) -> Result<()> {
-        machine::ready(&self.image).await?;
+        if j.worker_id.is_none() {
+            machine::ready(&self.image).await?;
+        }
         let (branch, sha) = self.gh.inspect(j.scenario).await?;
         j.sha = sha;
         if *stop.borrow() {
@@ -179,7 +219,17 @@ impl Manager {
             return Ok(());
         }
         self.step(j, "preparing")?;
-        machine::prepare(&self.image, &j.name).await?;
+        let remote = j
+            .worker_id
+            .map(|id| self.paired(id)?.assignment())
+            .transpose()?;
+        if let Some(worker) = &remote {
+            worker
+                .request(link::Command::Prepare(j.name.clone()))
+                .await?;
+        } else {
+            machine::prepare(&self.image, &j.name).await?;
+        }
         if *stop.borrow() {
             j.result = Some("cancelled".into());
             return Ok(());
@@ -203,6 +253,9 @@ impl Manager {
                     }),
                 "Check timed out"
             );
+            if let Some(worker) = &remote {
+                ensure!(worker.connected(), "Lost connection to the paired computer")
+            }
             let run = match self.gh.run(j).await {
                 Ok(Some(r)) => {
                     failures = 0;
@@ -244,12 +297,18 @@ impl Manager {
                 self.gh.cancel(id).await?;
                 cancelled = true;
             }
-            if !cancelled && listener.is_none() {
+            if !cancelled && j.runner_id.is_none() {
                 self.step(j, "connecting")?;
                 let (runner, config) = self.gh.registration(&j.name).await?;
                 j.runner_id = Some(runner);
                 self.save(j)?;
-                listener = Some(machine::listen(&j.name, config).await?);
+                if let Some(worker) = &remote {
+                    worker
+                        .request(link::Command::Start(j.name.clone(), config))
+                        .await?;
+                } else {
+                    listener = Some(machine::listen(&j.name, config).await?);
+                }
             }
             if !cancelled {
                 if run["status"] == "in_progress"
@@ -283,7 +342,22 @@ impl Manager {
     }
     async fn finish(&self, job: &mut Job) -> Result<()> {
         self.step(job, "cleaning")?;
-        let (guest, runner) = tokio::join!(machine::dispose(&job.name), self.gh.remove(job));
+        let dispose = async {
+            if let Some(id) = job.worker_id {
+                let worker = self.paired(id)?;
+                for _ in 0..45 {
+                    if let Ok(current) = worker.assignment() {
+                        return current
+                            .request(link::Command::Dispose(job.name.clone()))
+                            .await;
+                    }
+                    sleep(Duration::from_secs(1)).await;
+                }
+                bail!("Reconnect the paired computer to verify cleanup")
+            }
+            machine::dispose(&job.name).await
+        };
+        let (guest, runner) = tokio::join!(dispose, self.gh.remove(job));
         if let Err(e) = guest.and(runner) {
             eprintln!("Cleanup failed: {e}");
             job.cleanup = "blocked".into();
@@ -377,6 +451,12 @@ async fn main() -> Result<()> {
     if !status {
         fs2::FileExt::try_lock_exclusive(&lock).context("Another manager is already running")?;
     }
+    match opts.command {
+        Action::Invite { listen, name } => return link::invite(&root, listen, name),
+        Action::Join => return link::join(&root).await,
+        Action::Agent => return link::agent(&root, &opts.image).await,
+        _ => (),
+    }
     if let Action::Connect { org } = opts.command {
         return setup::connect(root, org).await;
     }
@@ -406,7 +486,16 @@ async fn main() -> Result<()> {
         let gh = Github::new(&opts.project, token)?;
         (opts.project, gh)
     };
+    let worker = if matches!(
+        opts.command,
+        Action::Serve { .. } | Action::Recover | Action::Run { .. }
+    ) {
+        link::Link::open(&root).await?
+    } else {
+        None
+    };
     let m = Manager {
+        worker,
         db: database(&root.join("jobs.sqlite"))?,
         gh,
         project,
@@ -414,7 +503,12 @@ async fn main() -> Result<()> {
         active: Default::default(),
     };
     match opts.command {
-        Action::Connect { .. } | Action::Init | Action::Worker => unreachable!(),
+        Action::Invite { .. }
+        | Action::Join
+        | Action::Agent
+        | Action::Connect { .. }
+        | Action::Init
+        | Action::Worker => unreachable!(),
         Action::Recover => m.recover().await?,
         Action::Status => println!("{}", serde_json::to_string_pretty(&m.jobs()?)?),
         Action::Doctor => {
@@ -424,7 +518,7 @@ async fn main() -> Result<()> {
         }
         Action::Run { scenario } => {
             m.recover().await?;
-            let (j, s) = m.start(scenario)?;
+            let (j, s) = m.start(scenario, false)?;
             let name = j.name.clone();
             let cancel = m.clone();
             tokio::spawn(async move {
@@ -451,6 +545,7 @@ mod tests {
 
     fn fixture() -> Manager {
         Manager {
+            worker: None,
             db: database(std::path::Path::new(":memory:")).unwrap(),
             gh: Github::new("example/project", "unused".to_owned()).unwrap(),
             project: "example/project".into(),
@@ -462,8 +557,8 @@ mod tests {
     #[test]
     fn ownership_and_exclusion() {
         let m = fixture();
-        let (j, rx) = m.start(Scenario::Check).unwrap();
-        assert!(m.start(Scenario::Check).is_err());
+        let (j, rx) = m.start(Scenario::Check, false).unwrap();
+        assert!(m.start(Scenario::Check, false).is_err());
         assert!(m.cancel("other").is_err());
         assert!(!*rx.borrow());
         m.cancel(&j.name).unwrap();
@@ -478,10 +573,10 @@ mod tests {
         j.result = Some("success".into());
         j.cleanup = "blocked".into();
         m.save(&j).unwrap();
-        assert!(m.start(Scenario::Check).is_err());
+        assert!(m.start(Scenario::Check, false).is_err());
         j.cleanup = "clean".into();
         m.save(&j).unwrap();
-        assert!(m.start(Scenario::Check).is_ok());
+        assert!(m.start(Scenario::Check, false).is_ok());
         assert_eq!(m.jobs().unwrap().len(), 2);
     }
 
