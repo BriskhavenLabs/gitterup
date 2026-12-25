@@ -1,0 +1,353 @@
+//! Temporary local setup pages. Only GitHub receives the registration form.
+use crate::{
+    Scenario,
+    connection::{Registration, Selection, client, save_key},
+    github::Github,
+};
+use anyhow::{Result, ensure};
+use axum::{
+    Form, Router,
+    extract::{Query, Request, State},
+    http::{StatusCode, header},
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Redirect, Response},
+    routing::{get, post},
+};
+use serde::Deserialize;
+use serde_json::json;
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use uuid::Uuid;
+
+#[derive(Clone)]
+struct Setup {
+    host: String,
+    root: PathBuf,
+    path: String,
+    state: String,
+    org: Option<String>,
+    used: Arc<AtomicBool>,
+    expires: tokio::time::Instant,
+    done: Arc<tokio::sync::Notify>,
+}
+fn safe(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+fn page(title: &str, body: &str) -> Response {
+    Html(format!(r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GitterUp · {title}</title>
+<style>body{{margin:12vh auto;padding:0 24px;max-width:520px;font:17px/1.55 system-ui;color:#25231f;background:#faf9f5}}strong{{color:#a6360b}}h1{{line-height:1.15}}button,a,select{{display:block;width:100%;box-sizing:border-box;border:1px solid #cbc4bd;border-radius:12px;padding:14px;margin:16px 0;font:inherit;color:inherit;cursor:pointer;text-align:center}}button,a{{background:#ff762f;border:0;font-weight:700;text-decoration:none}}a+form button{{background:#e7e4df}}</style>
+<strong>GitterUp</strong><h1>{title}</h1>{body}</html>"#)).into_response()
+}
+async fn protect(State(s): State<Setup>, req: Request, next: Next) -> Response {
+    if tokio::time::Instant::now() >= s.expires {
+        return StatusCode::GONE.into_response();
+    }
+    if req.headers().get(header::HOST).is_none_or(|v| v != &s.host)
+        || (req.method() == "POST"
+            && req
+                .headers()
+                .get(header::ORIGIN)
+                .is_none_or(|v| v != &format!("http://{}", s.host)))
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    h.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
+    h.insert(header::CONTENT_SECURITY_POLICY,"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://github.com".parse().unwrap());
+    res
+}
+impl Setup {
+    fn registration(&self) -> Result<Registration> {
+        let app: Registration =
+            serde_json::from_slice(&std::fs::read(self.root.join("app.json"))?)?;
+        ensure!(
+            safe(&app.slug) && safe(&app.owner.login),
+            "Invalid registration"
+        );
+        Ok(app)
+    }
+    fn manifest(&self) -> serde_json::Value {
+        json!({"name":format!("GitterUp-{}",&Uuid::new_v4().simple().to_string()[..10]),"url":"https://github.com",
+            "redirect_url":format!("http://{}/callback",self.host),"public":false,
+            "hook_attributes":{"active":false},
+            "default_permissions":{"contents":"read","actions":"write","administration":"write"}})
+    }
+    fn claim(&self, callback: &Callback) -> bool {
+        tokio::time::Instant::now() < self.expires
+            && !self.root.join("app.json").exists()
+            && callback.state == self.state
+            && safe(&callback.code)
+            && !self.used.swap(true, Ordering::SeqCst)
+    }
+    async fn convert(&self, code: &str) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Created {
+            pem: String,
+            #[serde(flatten)]
+            app: Registration,
+        }
+        let created: Created = client()?
+            .post(format!(
+                "https://api.github.com/app-manifests/{code}/conversions"
+            ))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let app = created.app;
+        ensure!(
+            safe(&app.slug)
+                && safe(&app.owner.login)
+                && self
+                    .org
+                    .as_ref()
+                    .is_none_or(|org| org.eq_ignore_ascii_case(&app.owner.login)),
+            "Unexpected owner"
+        );
+        save_key(app.id, &created.pem)?;
+        self.write("app.json", &app)
+    }
+    fn write(&self, name: &str, value: &impl serde::Serialize) -> Result<()> {
+        let temp = self.root.join(Uuid::new_v4().to_string());
+        std::fs::write(&temp, serde_json::to_vec(value)?)?;
+        std::fs::rename(temp, self.root.join(name))?;
+        Ok(())
+    }
+}
+async fn start(State(s): State<Setup>) -> Response {
+    if s.root.join("app.json").exists() {
+        let Ok(app) = s.registration() else {
+            return page(
+                "Can’t read the connection",
+                "Check the saved registration before continuing.",
+            );
+        };
+        return page(
+            "Choose what to share",
+            &format!(
+                r#"<p>Install the private app on <b>{}</b>. Choose <b>Only select repositories</b> and pick a trusted private test project. If GitHub needs approval, ask an organization owner to approve the installation. You can resume later.</p>
+<a href="https://github.com/apps/{}/installations/new" target="_blank" rel="noopener noreferrer">Install on GitHub ↗</a>
+<form method="post" action="{}/projects"><button>Find my projects</button></form>"#,
+                app.owner.login, app.slug, s.path
+            ),
+        );
+    }
+    let owner = s.org.as_deref().unwrap_or("your personal account");
+    let prefix = s
+        .org
+        .as_ref()
+        .map(|org| format!("/organizations/{org}"))
+        .unwrap_or_default();
+    let manifest = s
+        .manifest()
+        .to_string()
+        .replace('&', "&amp;")
+        .replace(char::from(39), "&#39;")
+        .replace('<', "&lt;");
+    page(
+        "Connect GitHub",
+        &format!(
+            r#"<p>Create a private GitHub App for <b>{owner}</b>. On the next screen, confirm the name. Then choose which projects it can reach.</p>
+<p>GitterUp reads code, starts and stops checks, and registers temporary machines. GitHub groups machine registration under broad repository administration access. Only share trusted test projects.</p>
+<p>The app key stays in this Mac’s Keychain.</p><form action="https://github.com{prefix}/settings/apps/new?state={}" method="post"><input type="hidden" name="manifest" value='{manifest}'><button>Continue to GitHub ↗</button></form>"#,
+            s.state
+        ),
+    )
+}
+#[derive(Deserialize)]
+struct Callback {
+    state: String,
+    code: String,
+}
+async fn callback(State(s): State<Setup>, Query(c): Query<Callback>) -> Response {
+    if !s.claim(&c) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if s.convert(&c.code).await.is_err() {
+        return page(
+            "Connection incomplete",
+            "Check GitHub for a newly created app and remove the unused registration before restarting setup. Check that your login Keychain is unlocked.",
+        );
+    }
+    Redirect::to(&s.path).into_response()
+}
+async fn projects(State(s): State<Setup>) -> Response {
+    let Ok(app) = s.registration() else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let retry = format!(
+        r#"<p>Check the app installation and project access on GitHub.</p><a href="{}">Try again</a>"#,
+        s.path
+    );
+    let Ok((_, names)) = app.projects().await else {
+        return page("Can’t reach your projects", &retry);
+    };
+    if names.is_empty() {
+        return page("No active private projects yet", &retry);
+    }
+    let options: String = names
+        .iter()
+        .map(|n| format!("<option>{n}</option>"))
+        .collect();
+    page(
+        "Choose a project",
+        &format!(
+            r#"<p>We’ll check for the GitterUp machine check file. No jobs will run.</p><form method="post" action="{}/choose"><select aria-label="Project" name="project">{options}</select><button>Use this project</button></form>"#,
+            s.path
+        ),
+    )
+}
+#[derive(Deserialize)]
+struct Choice {
+    project: String,
+}
+async fn choose(State(s): State<Setup>, Form(choice): Form<Choice>) -> Response {
+    let Ok(app) = s.registration() else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let Ok((installation, names)) = app.projects().await else {
+        return page("Access changed", "Go back and refresh your projects.");
+    };
+    if !names.contains(&choice.project) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let selected = Selection {
+        app,
+        installation,
+        project: choice.project,
+    };
+    let Ok(gh) = Github::installed(selected.clone()) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if gh.inspect(Scenario::Check).await.is_err() {
+        return page(
+            "This project isn’t ready",
+            "Verify access and the exact .github/workflows/gitterup-check.yml file on the default branch. Go back to try again.",
+        );
+    }
+    if s.write("project.json", &selected).is_err() {
+        return page(
+            "Couldn’t save your choice",
+            "Check available storage and try again.",
+        );
+    }
+    s.done.notify_one();
+    page(
+        "Project connected",
+        &format!(
+            "{} is ready. Close this tab and start the dashboard with gitterup serve.",
+            selected.project
+        ),
+    )
+}
+
+/// Serve local onboarding for a personal account or organization for ten minutes.
+/// Return startup, storage or networking errors. No browser is opened automatically.
+pub(crate) async fn connect(root: PathBuf, org: Option<String>) -> Result<()> {
+    ensure!(
+        cfg!(target_os = "macos"),
+        "Guided setup requires macOS Keychain"
+    );
+    ensure!(org.as_deref().is_none_or(safe), "Invalid organization");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let s = Setup {
+        host: listener.local_addr()?.to_string(),
+        path: format!("/{}", Uuid::new_v4().simple()),
+        state: Uuid::new_v4().simple().to_string(),
+        root,
+        org,
+        used: Default::default(),
+        expires: tokio::time::Instant::now() + Duration::from_secs(600),
+        done: Default::default(),
+    };
+    if s.root.join("app.json").exists() {
+        let app = s.registration()?;
+        ensure!(
+            s.org
+                .as_ref()
+                .is_none_or(|org| org.eq_ignore_ascii_case(&app.owner.login)),
+            "This data folder is connected to another account"
+        );
+    }
+    println!(
+        "Open this private link on this computer within ten minutes\nhttp://{}{}",
+        s.host, s.path
+    );
+    let expires = s.expires;
+    let done = s.done.clone();
+    let router = Router::new()
+        .route(&s.path, get(start))
+        .route("/callback", get(callback))
+        .route(&format!("{}/projects", s.path), post(projects))
+        .route(&format!("{}/choose", s.path), post(choose))
+        .layer(middleware::from_fn_with_state(s.clone(), protect))
+        .with_state(s);
+    axum::serve(listener, router)
+        .with_graceful_shutdown(async move {
+            tokio::select! { _=tokio::time::sleep_until(expires)=>(), _=done.notified()=>() }
+        })
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn setup() -> Setup {
+        Setup {
+            host: "127.0.0.1:45678".into(),
+            path: "/setup".into(),
+            root: std::env::temp_dir().join(Uuid::new_v4().to_string()),
+            state: Uuid::new_v4().simple().to_string(),
+            org: None,
+            used: Default::default(),
+            expires: tokio::time::Instant::now() + Duration::from_secs(600),
+            done: Default::default(),
+        }
+    }
+    #[test]
+    fn one_conversion_only() {
+        let s = setup();
+        let mut c = Callback {
+            state: "wrong".into(),
+            code: "abc".into(),
+        };
+        assert!(!s.claim(&c));
+        c.state = s.state.clone();
+        c.code = "../".into();
+        assert!(!s.claim(&c));
+        c.code = "valid".into();
+        assert!(s.claim(&c));
+        assert!(!s.clone().claim(&c));
+    }
+    #[test]
+    fn expired_callback_is_rejected() {
+        let mut s = setup();
+        s.expires = tokio::time::Instant::now();
+        assert!(!s.claim(&Callback {
+            state: s.state.clone(),
+            code: "valid".into()
+        }));
+    }
+    #[test]
+    fn private_manifest_no_webhook_or_code_writes() {
+        let manifest = setup().manifest();
+        assert_eq!(manifest["public"], false);
+        assert_eq!(manifest["hook_attributes"]["active"], false);
+        assert_eq!(manifest["default_permissions"]["contents"], "read");
+        assert_eq!(manifest["redirect_url"], "http://127.0.0.1:45678/callback");
+    }
+}

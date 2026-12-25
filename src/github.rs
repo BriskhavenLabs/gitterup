@@ -3,7 +3,6 @@ use crate::{Job, Scenario};
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{Value, json};
-use std::time::Duration;
 
 const WORKFLOW: &str = "gitterup-check.yml";
 const SOURCE: &str = include_str!("../.github/workflows/gitterup-check.yml");
@@ -22,10 +21,12 @@ fn workflow(scenario: Scenario) -> (&'static str, &'static str) {
 pub(crate) struct Github {
     client: Client,
     token: String,
+    access: Option<crate::connection::Access>,
     base: String,
 }
 
-fn valid_repo(repo: &str) -> bool {
+/// Check whether a string has a safe owner and repository path.
+pub(crate) fn valid_repo(repo: &str) -> bool {
     let parts: Vec<_> = repo.split('/').collect();
     parts.len() == 2
         && parts.iter().all(|s| {
@@ -41,18 +42,21 @@ impl Github {
     pub(crate) fn new(repo: &str, token: String) -> Result<Self> {
         ensure!(valid_repo(repo), "Expected owner/project");
         ensure!(!token.trim().is_empty(), "Connect GitHub first");
-        let client = Client::builder()
-            .user_agent("gitterup-local")
-            .timeout(Duration::from_secs(20))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
+        let client = crate::connection::client()?;
         Ok(Self {
             client,
             token,
+            access: None,
             base: format!("https://api.github.com/repos/{repo}"),
         })
     }
 
+    /// Bind an app installation to its selected repository. Reject invalid project names.
+    pub(crate) fn installed(selection: crate::connection::Selection) -> Result<Self> {
+        let mut client = Self::new(&selection.project, "app".into())?;
+        client.access = Some(selection.access());
+        Ok(client)
+    }
     async fn request(
         &self,
         method: Method,
@@ -63,7 +67,10 @@ impl Github {
         let mut req = self
             .client
             .request(method.clone(), format!("{}{path}", self.base))
-            .bearer_auth(&self.token)
+            .bearer_auth(match &self.access {
+                Some(access) => access.token(&self.client).await?,
+                None => self.token.clone(),
+            })
             .header(
                 "Accept",
                 if raw {

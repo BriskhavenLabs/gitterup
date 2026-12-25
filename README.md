@@ -26,7 +26,19 @@ The installer creates a new Lima image named `gitterup-base`. It does not replac
 
 ## Try the check
 
-Use a dedicated, trusted private test repository under your control. Install the exact [machine check](.github/workflows/gitterup-check.yml) on its default branch and enable Actions. The manager verifies its contents before dispatch. Supply `GH_TOKEN` from your credential manager for this developer build. It needs repository metadata and contents read access, Actions write access and repository administration permission for one-job runner registration. Never commit credentials or paste them into the dashboard.
+Use a dedicated, trusted private test repository under your control. Install the exact [machine check](.github/workflows/gitterup-check.yml) on its default branch and enable Actions. The manager verifies its contents before dispatch.
+
+### Connect a private GitHub App on macOS
+
+With the manager stopped, run `./target/release/gitterup connect` for a personal account or add `--org example` for an organization. Open the private link on the same Mac. The link expires in ten minutes. Review the requested permissions before continuing. GitHub groups temporary runner registration under broad administration access. Install the app on **only the selected test repository**.
+
+Return to the setup tab and choose **Find my projects**. Choose a project that has the machine check file. Setup verifies the file without starting a job. If installation approval takes longer, run the same command to resume. Use one account per data directory. The private key stays in macOS Keychain. To revoke access, uninstall the app on GitHub.
+
+Start `./target/release/gitterup serve` without setting `GITTERUP_PROJECT` or passing `--project`. An explicit project selects the developer credential path below. This preview has local setup tests. Registration and a live check through a new GitHub App still need verification.
+
+### Use an existing developer credential
+
+Supply `GH_TOKEN` from your credential manager for this developer build. It needs repository metadata and contents read access, Actions write access and repository administration permission for one-job runner registration. Never commit credentials or paste them into the dashboard.
 
 ```sh
 export GITTERUP_PROJECT=example/my-private-check

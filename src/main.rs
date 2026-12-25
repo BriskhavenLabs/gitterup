@@ -1,7 +1,9 @@
 //! GitterUp single-machine manager. The database records ownership before external side effects.
+mod connection;
 mod github;
 mod machine;
 mod server;
+mod setup;
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -30,6 +32,11 @@ struct Options {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Connect a private GitHub App to this Mac.
+    Connect {
+        #[arg(long)]
+        org: Option<String>,
+    },
     /// Prepare a clean Linux image for this Mac.
     Init,
     /// Accept one registration over a trusted pipe. No management credential required.
@@ -370,34 +377,44 @@ async fn main() -> Result<()> {
     if !status {
         fs2::FileExt::try_lock_exclusive(&lock).context("Another manager is already running")?;
     }
-    let token = if status {
-        "offline".to_owned()
+    if let Action::Connect { org } = opts.command {
+        return setup::connect(root, org).await;
+    }
+    let (project, gh) = if opts.project.is_empty() {
+        let selected = connection::Selection::load(&root)?;
+        (selected.project.clone(), Github::installed(selected)?)
     } else {
-        match std::env::var("GITTERUP_GH_USER") {
-            Ok(user) => {
-                let out = std::process::Command::new("gh")
-                    .args(["auth", "token", "--user", &user])
-                    .env_remove("GH_TOKEN")
-                    .env_remove("GITHUB_TOKEN")
-                    .output()?;
-                ensure!(
-                    out.status.success(),
-                    "Sign in to the selected GitHub account first"
-                );
-                String::from_utf8(out.stdout)?.trim().into()
+        let token = if status {
+            "offline".to_owned()
+        } else {
+            match std::env::var("GITTERUP_GH_USER") {
+                Ok(user) => {
+                    let out = std::process::Command::new("gh")
+                        .args(["auth", "token", "--user", &user])
+                        .env_remove("GH_TOKEN")
+                        .env_remove("GITHUB_TOKEN")
+                        .output()?;
+                    ensure!(
+                        out.status.success(),
+                        "Sign in to the selected GitHub account first"
+                    );
+                    String::from_utf8(out.stdout)?.trim().into()
+                }
+                Err(_) => std::env::var("GH_TOKEN").context("A GitHub credential is required")?,
             }
-            Err(_) => std::env::var("GH_TOKEN").context("A GitHub credential is required")?,
-        }
+        };
+        let gh = Github::new(&opts.project, token)?;
+        (opts.project, gh)
     };
     let m = Manager {
         db: database(&root.join("jobs.sqlite"))?,
-        gh: Github::new(&opts.project, token)?,
-        project: opts.project,
+        gh,
+        project,
         image: opts.image,
         active: Default::default(),
     };
     match opts.command {
-        Action::Init | Action::Worker => unreachable!(),
+        Action::Connect { .. } | Action::Init | Action::Worker => unreachable!(),
         Action::Recover => m.recover().await?,
         Action::Status => println!("{}", serde_json::to_string_pretty(&m.jobs()?)?),
         Action::Doctor => {
