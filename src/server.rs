@@ -111,6 +111,16 @@ fn conflict(e: anyhow::Error) -> Error {
 async fn launch(axum::Extension(app): axum::Extension<App>) -> Result<Json<Job>, Error> {
     begin(app, Scenario::Check, false)
 }
+async fn project_setup(
+    axum::Extension(app): axum::Extension<App>,
+) -> Result<Json<serde_json::Value>, Error> {
+    app.manager
+        .gh
+        .project_setup(&app.manager.project)
+        .await
+        .map(Json)
+        .map_err(conflict)
+}
 async fn project(axum::Extension(app): axum::Extension<App>) -> Result<Json<Job>, Error> {
     begin(app, Scenario::Project, false)
 }
@@ -343,6 +353,7 @@ fn routes(app: App) -> Router {
         .route("/api/events", get(events))
         .route("/api/remote/{kind}", post(remote))
         .route("/api/jobs", post(launch))
+        .route("/api/project-setup", get(project_setup))
         .route("/api/project-check", post(project))
         .route("/api/jobs/{name}/cleanup", post(retry_cleanup))
         .route("/api/jobs/{name}/cancel", post(cancel))

@@ -1,0 +1,46 @@
+/**
+ * Exercise the exact shell step shipped to other projects with local fixtures.
+ * Run with Node, npm and Bash. No network, GitHub access or guest is required.
+ * Fail if a project takes the wrong path or a failed test is reported as passing.
+ */
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+const workflow = readFileSync(new URL('../.github/workflows/gitterup-project.yml', import.meta.url),'utf8')
+const step = workflow.split('      - name: Run project tests\n        shell: bash\n        run: |\n')[1]
+assert.ok(step, 'Missing test step')
+const script = step.replace(/^          /gm,'')
+const cwd = mkdtempSync(join(tmpdir(),'gu-project-'))
+const env = {PATH: process.env.PATH, HOME: cwd, npm_config_offline: 'true'}
+function run(expected) {
+  const result = spawnSync('bash',['-eo','pipefail','-c',script],{cwd,env,encoding:'utf8'})
+  assert.equal(result.status,expected,result.stdout+result.stderr)
+}
+function file(name,contents) {
+  writeFileSync(join(cwd,name),contents)
+}
+try {
+  run(1)
+  file('package.json',JSON.stringify({name:'sample',version:'1.0.0',scripts:{test:'node test.cjs'}}))
+  file('test.cjs',"require('node:fs').writeFileSync('ran','yes')")
+  run(1)
+  file('package-lock.json',JSON.stringify({name:'sample',version:'1.0.0',lockfileVersion:3,packages:{'':{name:'sample',version:'1.0.0'}}}))
+  run(0)
+  assert.equal(readFileSync(join(cwd,'ran'),'utf8'),'yes')
+  file('test.cjs','process.exit(1)')
+  run(1)
+  mkdirSync(join(cwd,'.gitterup'))
+  file('.gitterup/check.sh','')
+  run(1)
+  file('.gitterup/check.sh','false | true\necho unreachable\n')
+  run(1)
+  file('.gitterup/check.sh','echo custom > ran\n')
+  run(0)
+  assert.equal(readFileSync(join(cwd,'ran'),'utf8').trim(),'custom')
+  console.log('Project workflow passed missing, npm, failure and custom script checks.')
+} finally {
+  rmSync(cwd,{recursive:true,force:true})
+}

@@ -3,6 +3,7 @@
   import {ArrowUpRight, ArrowUp, Check, ChevronDown, Clock3, CircleAlert, CircleStop, LoaderCircle, Monitor, ShieldCheck} from '@lucide/svelte'
   import Organizations from './Organizations.svelte'
   import Computers from './Computers.svelte'
+  import ProjectSetup from './ProjectSetup.svelte'
   import Machine from './Machine.svelte'
 
   type Job = {queued_job?:number|null;worker_id:string|null;automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
@@ -25,6 +26,15 @@
   let trigger=$state('changes')
   let pending=$state(false)
   let selected=$state<'check'|'project'|null>(null)
+  let setup=$state<import('svelte').ComponentProps<typeof ProjectSetup>['info']|null>(null)
+  async function inspectProject(){
+    selected='project'
+    setup={state:'loading'}
+    try{
+      const result=await (await api('project-setup')).json()
+      setup=result.state==='ready'?null:result
+    }catch(e){setup={state:'error',message:(e as Error).message}}
+  }
   let target=$state<string|null>(null)
   function chooseComputer(id:string){
     target=id
@@ -37,6 +47,7 @@
   let mode=$derived(selected??(onComputer[0]?.scenario==='project'?'project':'check'))
   let current=$derived(activeJob??onComputer.find(j=>j.scenario===mode))
   let project=$derived(current ? current.scenario==='project' : mode==='project')
+  let reviewing=$derived(project && !activeJob && !!setup)
   let recovering=$derived(!!current&&!!data?.recovering?.includes(current.name))
   let busy=$derived(recovering || (!!current&&!current.finished))
   let occupied=$derived(data?.occupancy?.[computerId])
@@ -55,8 +66,8 @@
   let title=$derived(releasing?'Waiting for GitHub':recovering?'Verifying cleanup':busy?stages[current!.stage]:blocked?'Cleanup needs attention':offline?'Computer offline':current?.result==='success'?'Your check passed':current?.result==='failure'?'The check failed':current?.result==='cancelled'?'Check stopped':current?'Check interrupted':'Ready to run?')
   const phaseNames=['Prepare', 'Connect', 'Run', 'Clean up']
   const phaseIndex:Record<string,number>={checking:0,preparing:0,dispatching:1,connecting:1,queued:1,running:2,cleaning:3,releasing:3}
-  const description=$derived(offline?'The selected computer is offline. Wait for it to reconnect.':project?'Build the interface and test the latest code on GitHub. Nothing will be published or deployed.':'Build and run a small test program on '+(machine||'this computer')+'. Your project stays unchanged.')
-  let caption=$derived(releasing?'The temporary computer is gone. GitHub can take a few minutes to release it. We’ll keep checking automatically.':recovering?'Checking the previous run and removing its temporary computer.':blocked?(offline?'Reconnect this computer before retrying cleanup.':'Retry cleanup to release this computer. This won’t start another check.'):busy&&current?.stage==='running'&&current.step_name?current.step_name+'…':busy?'You can close this window. The check will continue on '+(machine||'this computer')+'.':offline?description:current?.detail || (current?.result==='success'?(project?'The interface built and the project tests passed. Cleanup is complete.':'The test program ran successfully. The temporary computer was removed.'):current?.result==='failure'?'Open the run below to see which step failed. The temporary computer was removed.':current?.result==='interrupted'?'The manager restarted before the check finished. Cleanup is complete. Choose Run again to start a new check.':current?.result==='cancelled'?'The check was stopped. You can start a fresh check when you’re ready.':description))
+  const description=$derived(offline?'The selected computer is offline. Wait for it to reconnect.':project?'Run the latest code from GitHub on a temporary computer. Only test projects and dependencies you trust.':'Build and run a small test program on '+(machine||'this computer')+'. Your project stays unchanged.')
+  let caption=$derived(releasing?'The temporary computer is gone. GitHub can take a few minutes to release it. We’ll keep checking automatically.':recovering?'Checking the previous run and removing its temporary computer.':blocked?(offline?'Reconnect this computer before retrying cleanup.':'Retry cleanup to release this computer. This won’t start another check.'):busy&&current?.stage==='running'&&current.step_name?current.step_name+'…':busy?'You can close this window. The check will continue on '+(machine||'this computer')+'.':offline?description:current?.detail || (current?.result==='success'?(project?'The project tests passed. Cleanup is complete.':'The test program ran successfully. The temporary computer was removed.'):current?.result==='failure'?'Open the run below to see which step failed. The temporary computer was removed.':current?.result==='interrupted'?'The manager restarted before the check finished. Cleanup is complete. Choose Run again to start a new check.':current?.result==='cancelled'?'The check was stopped. You can start a fresh check when you’re ready.':description))
   function duration(job:Job){
     if(!job.finished)return 'In progress'
     const seconds=job.finished-job.started
@@ -142,8 +153,11 @@
 {:else}
 <div class="mode" role="group" aria-label="What to check">
   <button aria-pressed={!project} disabled={busy||blocked} onclick={()=>selected='check'}>{data.worker?'Machine check':'This computer'}</button>
-  <button aria-pressed={project} disabled={busy||blocked} onclick={()=>selected='project'}>Project code</button>
+  <button aria-pressed={project} disabled={busy||blocked} onclick={inspectProject}>Project code</button>
 </div>
+{#if reviewing && setup}
+  <ProjectSetup info={setup} project={data.project} retry={inspectProject} {online}/>
+{:else}
 <section class="hero">
   <div class="content">
     <div class="eyebrow">{data.project.split('/')[0]} / <b>{data.project.split('/')[1]}</b></div>
@@ -163,6 +177,7 @@
   </div>
   <div class="art"><Machine running={busy} passed={current?.result==='success'}/></div>
 </section>
+{/if}
 <div class="host flex flex-wrap items-center justify-between gap-3">
   <div class="flex items-center gap-2"><Monitor size={17}/>
     {#if data.managerOnly && data.worker}{data.worker.name}
@@ -189,7 +204,7 @@
     connect={async name=>(await api('organizations/'+encodeURIComponent(name),'POST')).json()}
     choose={switchProject}/>
 {/if}
-{#if data.watch || (project && !busy && !blocked && (!data.managerOnly||data.worker))}
+{#if data.watch || (project && !reviewing && !busy && !blocked && (!data.managerOnly||data.worker))}
   <section class="watch" aria-label="Automatic checks">
     <div>
       {#if data.watch}
@@ -203,7 +218,7 @@
             <option value="queue">When requested on GitHub</option>
           </select>
         </label>
-        <p>{trigger==='queue'?'Pick up waiting and future Verify GitterUp requests for the latest default branch revision. Leave the ticket blank on GitHub.':'Every minute, look for new code on the default branch.'} Run on {machine || 'this computer'}. Only enable this for a project you trust.</p>
+        <p>{trigger==='queue'?'Pick up waiting and future Test project requests for the latest default branch revision. Leave the ticket blank on GitHub.':'Every minute, look for new code on the default branch.'} Run on {machine || 'this computer'}. Only enable this for a project you trust.</p>
       {/if}
     </div>
     <button disabled={pending||!online||(!data.watch&&(offline||paused))} onclick={toggleWatch}>{data.watch?'Turn off':'Turn on'}</button>

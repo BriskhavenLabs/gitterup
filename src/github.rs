@@ -53,6 +53,19 @@ pub(crate) fn valid_repo(repo: &str) -> bool {
         })
 }
 
+/// Return a GitHub editor URL for the exact starter file, without saving anything.
+/// Reject invalid projects and propagate URL parsing errors.
+pub(crate) fn editor(project: &str, branch: &str, scenario: Scenario) -> Result<String> {
+    ensure!(valid_repo(project), "Invalid project");
+    let (file, source) = workflow(scenario);
+    let mut url = reqwest::Url::parse(&format!("https://github.com/{project}/new/"))?;
+    url.path_segments_mut().unwrap().pop_if_empty().push(branch);
+    url.query_pairs_mut()
+        .append_pair("filename", &format!(".github/workflows/{file}"))
+        .append_pair("value", source);
+    Ok(url.into())
+}
+
 impl Github {
     /// Point test requests at a loopback listener on the supplied port. Infallible.
     #[cfg(test)]
@@ -188,6 +201,25 @@ impl Github {
             sha,
             repo["id"].as_u64().context("Missing repository identity")?,
         ))
+    }
+
+    /// Read the selected project's workflow. Return readiness or a preview for manual review.
+    /// Offer creation only for a missing file. Propagate access and network failures.
+    pub(crate) async fn project_setup(&self, project: &str) -> Result<Value> {
+        let (file, source) = workflow(Scenario::Project);
+        match self.inspect(Scenario::Project).await {
+            Ok(_) => Ok(json!({"state":"ready"})),
+            Err(error) => match error.downcast_ref::<WorkflowIssue>() {
+                Some(WorkflowIssue::Missing(branch)) => Ok(json!({
+                    "state":"missing","file":format!(".github/workflows/{file}"),"source":source,
+                    "editor":editor(project,branch,Scenario::Project)?
+                })),
+                Some(WorkflowIssue::Changed) => Ok(json!({
+                    "state":"changed","file":format!(".github/workflows/{file}"),"source":source
+                })),
+                None => Err(error),
+            },
+        }
     }
 
     /// Dispatch the validated check and return its ID when GitHub includes it in the reply.
@@ -438,4 +470,48 @@ async fn busy_registration_is_rechecked_before_removal() {
     assert!(gh.wait_for_release(&job, delay, 1).await.is_err());
     assert_eq!(removed.load(Ordering::SeqCst), 1);
     server.abort();
+}
+
+#[tokio::test]
+async fn preview_project_tests_without_writing_or_dispatching() {
+    use axum::{Json, Router, routing::get};
+    let (file, source) = workflow(Scenario::Project);
+    for (status, contents, expected) in [
+        (StatusCode::NOT_FOUND, "", "missing"),
+        (StatusCode::OK, "different", "changed"),
+        (StatusCode::OK, source, "ready"),
+        (StatusCode::FORBIDDEN, "", "error"),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut gh = Github::new("example/site", "test".into()).unwrap();
+        gh.use_test_server(listener.local_addr().unwrap().port());
+        let routes=Router::new()
+            .route("/",get(||async {Json(json!({"private":true,"fork":false,"archived":false,"default_branch":"release/test","id":12}))}))
+            .route("/commits/HEAD",get(||async {Json(json!({"sha":"abc"}))}))
+            .route(&format!("/contents/.github/workflows/{file}"),get(move |uri:axum::http::Uri| async move {
+                assert_eq!(uri.query(),Some("ref=abc"));
+                (status,contents)
+            }));
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        let result = gh.project_setup("example/site").await;
+        server.abort();
+        if expected == "error" {
+            assert!(result.is_err());
+            continue;
+        }
+        let preview = result.unwrap();
+        assert_eq!(preview["state"], expected);
+        if expected == "missing" {
+            let editor = reqwest::Url::parse(preview["editor"].as_str().unwrap()).unwrap();
+            assert_eq!(editor.host_str(), Some("github.com"));
+            assert_eq!(editor.path(), "/example/site/new/release%2Ftest");
+            let fields = editor
+                .query_pairs()
+                .collect::<std::collections::HashMap<_, _>>();
+            assert_eq!(fields["filename"], format!(".github/workflows/{file}"));
+            assert_eq!(fields["value"], source);
+        } else {
+            assert!(preview.get("editor").is_none());
+        }
+    }
 }

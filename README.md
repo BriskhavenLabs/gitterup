@@ -78,6 +78,7 @@ For terminal use, stop the idle dashboard service and run `gitterup run` from th
 ## Test
 
 ```sh
+node tests/project-workflow.mjs
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 cd ui
@@ -89,7 +90,7 @@ node check-setup.mjs
 node check-live.mjs
 ```
 
-`node check-projects.mjs` uses the debug manager and the sqlite3 command to verify three projects across two organizations in separate tabs with fictional local data. `check-welcome.mjs` simulates the first-run screens without installing anything. `check-dashboard.mjs` exercises a phone and desktop view with simulated job events. It needs no credentials or virtual machines. `check-setup.mjs` tests local forms on macOS without connecting to GitHub. `check-live.mjs` dispatches a real check using the configured private repository. It verifies request authentication, mode switching, duplicate prevention, dashboard reconnection, a narrow screen and completed cleanup. To run the same browser test against the project workflow in a trusted development copy of GitterUp, use `node check-live.mjs --project`. To exercise failure and cancellation reporting, use `gitterup run --scenario failure` or `gitterup run --scenario cancellation`. These deliberately produce unsuccessful checks and a nonzero exit status.
+`node check-projects.mjs` uses the debug manager and the sqlite3 command to verify three projects across two organizations in separate tabs with fictional local data. `check-welcome.mjs` simulates the first-run screens without installing anything. `check-dashboard.mjs` exercises a phone and desktop view with simulated job events. It needs no credentials or virtual machines. `check-setup.mjs` tests local forms on macOS without connecting to GitHub. `check-live.mjs` dispatches a real check using the configured private repository. It verifies request authentication, mode switching, duplicate prevention, dashboard reconnection, a narrow screen and completed cleanup. To run the same browser test against the project workflow in a trusted private project, use `node check-live.mjs --project`. To exercise failure and cancellation reporting, use `gitterup run --scenario failure` or `gitterup run --scenario cancellation`. These deliberately produce unsuccessful checks and a nonzero exit status.
 
 ## Limits
 
@@ -109,13 +110,27 @@ The experimental `worker` command consumes exactly one registration from a trust
 
 ## Check the project itself
 
-For this application's own private development repository, **Project code** runs the reviewed [project workflow](.github/workflows/gitterup-project.yml) against the default branch. It reads the source, builds the interface and runs the Rust tests and manager build without publishing or deploying. It requires trusted source and trusted dependencies. **This computer** runs the smaller machine check without reading your project files.
+Choose **Project code** to check the latest code on the default branch. GitterUp checks for a small [workflow file](.github/workflows/gitterup-project.yml) that tells GitHub how to start the tests.
+
+1. If the file is missing, choose **Review on GitHub**. Review the contents and save the proposed file using your usual review process. If the editor is empty, copy the file from **Preview the test file**. If a different file exists, compare it first. GitterUp cannot write or replace files on GitHub.
+2. Once the file is on the default branch, choose **Check again**.
+3. Choose **Test project**. A new Ubuntu ARM64 computer downloads the source and runs the tests. The dashboard shows the result and a link to GitHub.
+
+For an npm project with `package.json`, `package-lock.json` and a test script in the root, the workflow runs `npm ci` and `npm test` with Node.js 26. For other projects, add a Bash script at `.gitterup/check.sh`. That script takes priority and runs from the root. Install any additional tools it needs and return a nonzero exit code on failure. For example, a project with its npm package under `web/` can use this script.
+
+```bash
+cd web
+npm ci
+npm test
+```
+
+Only use trusted code, dependencies and contributors. The test script can run arbitrary commands in the disposable guest. Keep credentials and deployment steps out of tests. **Machine check** tests the computer without checking out your source. GitterUp uses its own [test script](.gitterup/check.sh) to build the interface and test the manager.
 
 Run `gitterup run --scenario project` for the terminal equivalent. The manager verifies the workflow file, dispatched revision, job count, runner name and registration ID before reporting success. These are result checks. Restrict access to trusted repositories and collaborators before execution.
 
 ## Try a second Mac
 
-This developer preview supports one additional Apple Silicon Mac and one active job across both machines. The dashboard stays on the manager. The second Mac connects to a separate port over mutually authenticated Transport Layer Security (TLS). Both computers check the other computer’s certificate. Only the manager needs GitHub access.
+This developer preview supports one additional Apple Silicon Mac and one active job per computer. The dashboard stays on the manager. The second Mac connects to a separate port over mutually authenticated Transport Layer Security (TLS). Both computers check the other computer’s certificate. Only the manager needs GitHub access.
 
 1. Open GitterUp on the second Mac. Choose **Join an existing installation** and finish preparing the computer. No GitHub login is needed there.
 2. On your main Mac choose **Add computer**. Enter a name you recognize and choose **Create code**. Keep the eight digits private. The code works once, expires after five minutes and closes after five failed attempts.
@@ -138,7 +153,7 @@ Select the computer under **Run on** and choose **Pause**. This affects every pr
 
 ## Automatically test new changes
 
-For a trusted, private development copy of GitterUp, choose **Project code**, choose the computer and press **Turn on** under automatic checks. This setting starts off. The current revision becomes the starting point. Press **Test project** or **Run again** to test it immediately.
+For a trusted private project with the test workflow, choose **Project code**, choose the computer and press **Turn on** under automatic checks. This setting starts off. The current revision becomes the starting point. Press **Test project** or **Run again** to test it immediately.
 
 While the manager is running it checks the default branch once a minute when idle. Several changes between polls produce one build of the latest revision. The manager remembers the project identity, branch, computer and last claimed revision across restarts. It waits for the chosen computer to reconnect and verifies the project workflow before running. It never automatically retries a failed or interrupted build. Open the check details to see the revision and whether it started automatically.
 
@@ -146,11 +161,11 @@ Choose **Turn off** to stop future checks. An active check can finish or you can
 
 ## Pick up requests from GitHub
 
-Use this option for a trusted private copy of GitterUp with the matching [project workflow](.github/workflows/gitterup-project.yml). Update the manager and workflow together. Earlier builds check the exact file and will refuse a changed workflow.
+Use this option for a trusted private project with the matching [project workflow](.github/workflows/gitterup-project.yml). Update the manager and workflow together. Earlier builds check the exact file and will refuse a changed workflow.
 
 1. Choose **Project code** and the computer. If automatic checks are on, turn them off before changing the trigger.
 2. Under **Run automatically**, choose **When requested on GitHub** and press **Turn on**. This includes eligible requests already waiting. Anyone allowed to start this workflow can request a build on the selected computer.
-3. On GitHub, open **Actions**, choose **Verify GitterUp** and select **Run workflow**. Use the default branch and leave the ticket blank.
+3. On GitHub, open **Actions**, choose **Test project** and select **Run workflow**. Use the default branch and leave the ticket blank.
 4. Look for **GitHub request** in the dashboard history. **Turn off** stops new pickups. **Stop check** requests cancellation of an active check.
 
 The manager checks once a minute when idle. It accepts only first attempts for the latest default branch revision, with one waiting verification job and the expected repository, workflow and labels. It records the run and job IDs before preparing a guest. Each run can be picked up once on this installation. If a request becomes stale or a build is interrupted, cancel any remaining request on GitHub and start a fresh one. Use only one manager per project. Repository runners can receive other matching jobs, so keep all workflows and collaborators trusted.

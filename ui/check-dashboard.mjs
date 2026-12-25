@@ -18,11 +18,13 @@ try {
     const worker={id:'worker-1',name:'Build Mac',online:true}
     const state={worker,project,platform:'Linux',jobs:[],watch:null}
     const job={worker_id:worker.id,name:'test',worker_name:worker.name,project,scenario:'project',stage:'queued',started:123,finished:null,automatic:true,cleanup:'pending'}
+    let review={state:'missing',source:'sample file',file:'.github/workflows/gitterup-project.yml',editor:'https://github.com/example/sample/new/main'}
     const calls=[]
     let socket
     await page.route('**/api/**',async route=>{
       const path=new URL(route.request().url()).pathname
       if(path==='/api/status')return route.fulfill({json:state})
+      if(path==='/api/project-setup')return route.fulfill({json:review})
       calls.push(path)
       if(path==='/api/watch/paired')state.watch={branch:'main',computer:worker.name}
       if(path==='/api/watch/queue-paired')state.watch={queue:true,branch:'main',computer:worker.name}
@@ -35,6 +37,18 @@ try {
     const button=name=>page.getByRole('button',{name,exact:true})
     await page.getByLabel('Run on').selectOption('paired')
     await button('Project code').click()
+    await page.getByRole('heading',{name:'Add tests to example/sample'}).waitFor()
+    await page.getByText('Preview the test file').click()
+    assert.equal(await page.getByLabel('Test file').inputValue(),'sample file')
+    assert.equal(await page.getByRole('link',{name:'Review on GitHub'}).getAttribute('href'),review.editor)
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+    assert.equal(await button('Test project').count(),0)
+    review={state:'changed',source:'sample file',file:review.file}
+    await button('Check again').click()
+    await page.getByRole('heading',{name:'Review your test setup'}).waitFor()
+    assert.equal(await page.getByRole('link',{name:'Review on GitHub'}).count(),0)
+    review={state:'ready'}
+    await button('Check again').click()
     await page.getByLabel('Run automatically').selectOption('queue')
     await button('Turn on').click()
     await page.getByText('GitHub queue on · Build Mac').waitFor()

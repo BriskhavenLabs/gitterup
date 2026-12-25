@@ -254,14 +254,8 @@ fn hidden(names: &[(String, u64)]) -> String {
         .collect()
 }
 fn starter(project: &str, branch: &str, path: &str, choices: &[(String, u64)]) -> Result<String> {
-    ensure!(crate::github::valid_repo(project), "Invalid project");
-    let filename = format!(".github/workflows/{WORKFLOW}");
-    let mut url = reqwest::Url::parse(&format!("https://github.com/{project}/new/"))?;
-    url.path_segments_mut().unwrap().pop_if_empty().push(branch);
-    url.query_pairs_mut()
-        .append_pair("filename", &filename)
-        .append_pair("value", SOURCE);
-    let editor = url.as_str().replace('&', "&amp;");
+    let editor =
+        crate::github::editor(project, branch, crate::Scenario::Check)?.replace('&', "&amp;");
     let fields = hidden(choices);
     let preview = preview();
     Ok(format!(

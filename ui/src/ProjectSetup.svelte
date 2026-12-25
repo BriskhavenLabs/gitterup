@@ -1,0 +1,49 @@
+<script lang="ts">
+  import {ArrowUpRight} from '@lucide/svelte'
+  let {info,project,retry,online}:{
+    info:{state:string;source?:string;file?:string;editor?:string;message?:string}
+    project:string
+    retry:()=>void
+    online:boolean
+  }=$props()
+</script>
+
+<section aria-label="Project setup" aria-live="polite">
+  {#if info.state==='loading'}
+    <h1>Checking {project}…</h1>
+  {:else}
+    {#if info.state==='error'}
+      <h1>Couldn’t check the test setup</h1>
+      <p>{info.message}</p>
+    {:else}
+      <h1>{info.state==='missing'?'Add tests to '+project:'Review your test setup'}</h1>
+      {#if info.state==='missing'}
+        <p>GitHub needs one file to run tests on your computer. Review it on GitHub and save it to the project’s default branch. If it already exists, check your access first.</p>
+      {:else}
+        <p>The test file in {project} differs from the one this version expects. Compare it with the preview before making changes. Your file is untouched.</p>
+      {/if}
+      <p>Only connect code you trust. The check runs <code>.gitterup/check.sh</code> if present. Otherwise it installs dependencies and runs <code>npm test</code> using your project’s lockfile.</p>
+      <details>
+        <summary>Preview the test file</summary>
+        <p>If GitHub’s editor is empty, copy this into <code>{info.file}</code>.</p>
+        <textarea aria-label="Test file" readonly rows="9" value={info.source}></textarea>
+      </details>
+      {#if info.editor}
+        <a href={info.editor} rel="noopener noreferrer" target="_blank">Review on GitHub <ArrowUpRight size={16}/></a>
+      {/if}
+    {/if}
+    <button disabled={!online} onclick={retry}>Check again</button>
+  {/if}
+</section>
+
+<style>
+  section{margin:18px 0;padding:clamp(16px,4vw,32px);border:1px solid #ccd9ce;border-radius:22px;background:white;overflow-wrap:anywhere}
+  h1{font-size:clamp(22px,4vw,32px);font-weight:650;letter-spacing:-.04em}
+  p{margin:10px 0;max-width:64ch;line-height:1.5;color:#42534b}
+  details{margin:16px 0}
+  summary{cursor:pointer;font-weight:600}
+  textarea{width:100%;font:13px/1.5 monospace;border:1px solid #ccd9ce;border-radius:12px;padding:10px}
+  a,button{display:inline-flex;align-items:center;gap:6px;font-weight:600;padding:11px 14px;border-radius:12px;margin:5px 10px 0 0}
+  a{background:#183e35;color:white}
+  button{background:#e3eee7;color:#193d32;cursor:pointer}
+</style>
