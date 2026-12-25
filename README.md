@@ -117,6 +117,19 @@ node check-live.mjs
 
 `node check-projects.mjs` uses the debug manager and the sqlite3 command to verify three projects across two organizations in separate tabs with fictional local data. `check-welcome.mjs` simulates the first-run screens without installing anything. `check-dashboard.mjs` exercises a phone and desktop view with simulated job events. It needs no credentials or virtual machines. `check-setup.mjs` tests local forms on macOS without connecting to GitHub. `check-selection.mjs` renders the actual setup pages with fictional projects and verifies the two choices for a partially ready group. `check-live.mjs` dispatches a real check using the configured private repository. It verifies request authentication, mode switching, duplicate prevention, dashboard reconnection, a narrow screen and completed cleanup. To run the same browser test against the project workflow in a trusted private project, use `node check-live.mjs --project`. To exercise failure and cancellation reporting, use `gitterup run --scenario failure` or `gitterup run --scenario cancellation`. These deliberately produce unsuccessful checks and a nonzero exit status.
 
+### Test a network interruption
+
+Use a spare prepared computer, a single trusted private test project with the machine check, and the developer credential described above. Set `GITTERUP_PROJECT` and `GH_TOKEN` in your environment. Choose a time when no other checks will use this computer. From the repository root run
+
+```sh
+cargo build --release --locked
+node tests/network-loss.mjs --live
+```
+
+This starts a temporary manager and worker on the same host. A local relay drops traffic after the first guest starts. Both services stay running. Expect one interrupted GitHub check and one successful check. The test verifies that the worker removes its guest while isolated, the manager holds its slot until reconnection, and the same worker can take a new job. It checks both results and looks for leftover test runners on GitHub. It leaves your network settings and normal pairing unchanged.
+
+On success the test removes its temporary profiles. On failure it prints the location of the private profiles. Keep these files private. Check for unfinished cleanup and review the test project's runs and runners before trying again.
+
 ## Limits
 
 - Use only a project with trusted collaborators and trusted workflows. Runner labels select compatible machines and do not authorize jobs. The guest is for a single low-risk check. Keep production secrets, publishing and signing off this worker.
