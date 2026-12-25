@@ -132,9 +132,9 @@ async fn watch(
 ) -> Result<StatusCode, Error> {
     match target.as_str() {
         "off" => app.manager.disable().map_err(conflict)?,
-        "local" | "paired" => app
+        "local" | "paired" | "queue-local" | "queue-paired" => app
             .manager
-            .enable(target == "paired")
+            .enable(target.ends_with("paired"), target.starts_with("queue-"))
             .await
             .map_err(conflict)?,
         _ => return Err((StatusCode::BAD_REQUEST, "Unknown computer".into())),

@@ -113,6 +113,8 @@ struct Job {
     finished: Option<u64>,
     sha: String,
     run_id: Option<u64>,
+    #[serde(default)]
+    queued_job: Option<u64>,
     runner_id: Option<u64>,
     result: Option<String>,
     detail: Option<String>,
@@ -141,6 +143,7 @@ impl Job {
             finished: None,
             sha: String::new(),
             run_id: None,
+            queued_job: None,
             runner_id: None,
             result: None,
             detail: None,
@@ -196,7 +199,7 @@ impl Manager {
         &self,
         scenario: Scenario,
         remote: bool,
-        revision: Option<(Uuid, String)>,
+        revision: Option<(Uuid, String, Option<github::queue::Ticket>)>,
     ) -> Result<(Job, tokio::sync::watch::Receiver<bool>)> {
         let mut lock = self.active.lock().unwrap();
         ensure!(lock.is_none(), "A check is already running");
@@ -215,7 +218,11 @@ impl Manager {
             job.worker_name = Some(worker.name.clone());
         }
         let (tx, rx) = tokio::sync::watch::channel(false);
-        if let Some((version, sha)) = revision {
+        if let Some((version, sha, ticket)) = revision {
+            if let Some(ticket) = ticket {
+                job.run_id = Some(ticket.run);
+                job.queued_job = Some(ticket.job);
+            }
             self.claim(version, sha, &mut job)?
         } else {
             self.save(&job)?
@@ -264,7 +271,16 @@ impl Manager {
             "The project changed before the check started"
         );
         j.sha = sha;
+        if j.queued_job.is_some() {
+            self.gh.verify_waiting(j).await?;
+        }
         if *stop.borrow() {
+            if j.queued_job.is_some()
+                && let Some(id) = j.run_id
+            {
+                self.gh.verify_waiting(j).await?;
+                self.gh.cancel(id).await?;
+            }
             j.result = Some("cancelled".into());
             return Ok(());
         }
@@ -281,11 +297,19 @@ impl Manager {
             machine::prepare(&self.image, &j.name).await?;
         }
         if *stop.borrow() {
+            if j.queued_job.is_some()
+                && let Some(id) = j.run_id
+            {
+                self.gh.verify_waiting(j).await?;
+                self.gh.cancel(id).await?;
+            }
             j.result = Some("cancelled".into());
             return Ok(());
         }
-        self.step(j, "dispatching")?;
-        j.run_id = self.gh.dispatch(j, &branch).await?;
+        if j.queued_job.is_none() {
+            self.step(j, "dispatching")?;
+            j.run_id = self.gh.dispatch(j, &branch).await?;
+        }
         self.save(j)?;
         let start = Instant::now();
         let mut listener: Option<tokio::process::Child> = None;
@@ -349,7 +373,10 @@ impl Manager {
             }
             if !cancelled && j.runner_id.is_none() {
                 self.step(j, "connecting")?;
-                let (runner, config) = self.gh.registration(&j.name).await?;
+                if j.queued_job.is_some() {
+                    self.gh.verify_waiting(j).await?;
+                }
+                let (runner, config) = self.gh.registration(j).await?;
                 j.runner_id = Some(runner);
                 self.save(j)?;
                 if let Some(worker) = &remote {
@@ -425,7 +452,9 @@ impl Manager {
             eprintln!("Check stopped: {e}");
             j.detail = Some(e.to_string());
             j.result = Some("error".into());
-            if let Some(id) = j.run_id {
+            if j.queued_job.is_none()
+                && let Some(id) = j.run_id
+            {
                 let _ = self.gh.cancel(id).await;
             }
         }
@@ -450,7 +479,9 @@ impl Manager {
                     let id = run["id"].as_u64().context("Missing recovery ID")?;
                     j.run_id = Some(id);
                     if run["status"] != "completed" {
-                        self.gh.cancel(id).await?
+                        if j.queued_job.is_none() {
+                            self.gh.cancel(id).await?
+                        }
                     } else {
                         j.result = run["conclusion"].as_str().map(String::from);
                         if j.result.as_deref() == Some("success")

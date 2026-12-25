@@ -129,3 +129,14 @@ For a trusted, private development copy of GitterUp, choose **Project code**, ch
 While the manager is running it checks the default branch once a minute when idle. Several changes between polls produce one build of the latest revision. The manager remembers the project identity, branch, computer and last claimed revision across restarts. It waits for the chosen computer to reconnect and verifies the project workflow before running. It never automatically retries a failed or interrupted build. Open the check details to see the revision and whether it started automatically.
 
 Choose **Turn off** to stop future checks. An active check can finish or you can stop it separately. If the project or default branch changes, review the new target before turning checks back on.
+
+## Pick up requests from GitHub
+
+Use this option for a trusted private copy of GitterUp with the matching [project workflow](.github/workflows/gitterup-project.yml). Update the manager and workflow together. Earlier builds check the exact file and will refuse a changed workflow.
+
+1. Choose **Project code** and the computer. If automatic checks are on, turn them off before changing the trigger.
+2. Under **Run automatically**, choose **When requested on GitHub** and press **Turn on**. This includes eligible requests already waiting. Anyone allowed to start this workflow can request a build on the selected computer.
+3. On GitHub, open **Actions**, choose **Verify GitterUp** and select **Run workflow**. Use the default branch and leave the ticket blank.
+4. Look for **GitHub request** in the dashboard history. **Turn off** stops new pickups. **Stop check** requests cancellation of an active check.
+
+The manager checks once a minute when idle. It accepts only first attempts for the latest default branch revision, with one waiting verification job and the expected repository, workflow and labels. It records the run and job IDs before preparing a guest. Each run can be picked up once on this installation. If a request becomes stale or a build is interrupted, cancel any remaining request on GitHub and start a fresh one. Use only one manager per project. Repository runners can receive other matching jobs, so keep all workflows and collaborators trusted.

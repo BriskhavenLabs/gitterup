@@ -1,4 +1,5 @@
 //! The manager owns GitHub credentials. Only a single-use registration goes to a guest.
+pub(crate) mod queue;
 use crate::{Job, Scenario};
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::{Client, Method, StatusCode};
@@ -200,6 +201,10 @@ impl Github {
             };
             row.clone()
         };
+        if job.queued_job.is_some() {
+            ensure!(queue::matches(job, &run), "The queued build changed");
+            return Ok(Some(run));
+        }
         ensure!(
             run["display_title"] == title
                 && run["event"] == "workflow_dispatch"
@@ -218,9 +223,15 @@ impl Github {
     }
 
     /// Register a one-job worker. Return its numeric ID and private registration or an API error.
-    pub(crate) async fn registration(&self, name: &str) -> Result<(u64, String)> {
+    pub(crate) async fn registration(&self, job: &Job) -> Result<(u64, String)> {
+        let name = &job.name;
+        let label = if job.queued_job.is_some() {
+            format!("gitterup-{}", job.run_id.context("Missing queue ID")?)
+        } else {
+            name.clone()
+        };
         let v=self.request(Method::POST,"/actions/runners/generate-jitconfig",
-            Some(json!({"name":name,"runner_group_id":1,"labels":["self-hosted","Linux","ARM64",name],"work_folder":"_work"})),false).await?;
+            Some(json!({"name":name,"runner_group_id":1,"labels":["self-hosted","Linux","ARM64",label],"work_folder":"_work"})),false).await?;
         Ok((
             v["runner"]["id"].as_u64().context("Missing runner ID")?,
             v["encoded_jit_config"]
@@ -297,6 +308,7 @@ fn assignment(job: &Job, reply: &Value) -> Result<Option<String>> {
     let actual = &jobs[0];
     ensure!(
         job.runner_id.is_some()
+            && job.queued_job.is_none_or(|id| actual["id"] == id)
             && actual["runner_id"].as_u64() == job.runner_id
             && actual["runner_name"] == job.name,
         "Could not verify which computer ran the check"

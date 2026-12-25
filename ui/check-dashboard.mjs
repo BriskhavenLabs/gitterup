@@ -25,6 +25,7 @@ try {
       if(path==='/api/status')return route.fulfill({json:state})
       calls.push(path)
       if(path==='/api/watch/paired')state.watch={branch:'main',computer:worker.name}
+      if(path==='/api/watch/queue-paired')state.watch={queue:true,branch:'main',computer:worker.name}
       if(path==='/api/watch/off')state.watch=null
       await route.fulfill({status:204})
     })
@@ -34,6 +35,11 @@ try {
     const button=name=>page.getByRole('button',{name,exact:true})
     await page.getByLabel('Run on').selectOption('paired')
     await button('Project code').click()
+    await page.getByLabel('Run automatically').selectOption('queue')
+    await button('Turn on').click()
+    await page.getByText('GitHub queue on · Build Mac').waitFor()
+    await button('Turn off').click()
+    await page.getByLabel('Run automatically').selectOption('changes')
     await button('Turn on').click()
     await page.getByText('Automatic checks on · Build Mac').waitFor()
     state.jobs.push(job)
@@ -46,7 +52,7 @@ try {
     assert.ok(await button('Machine check').isDisabled())
     await button('Turn off').click()
     await button('Turn off').waitFor({state:'detached'})
-    assert.deepEqual(calls,['/api/watch/paired','/api/watch/off'])
+    assert.deepEqual(calls,['/api/watch/queue-paired','/api/watch/off','/api/watch/paired','/api/watch/off'])
     await button('Stop check').waitFor()
     job.stage='cleaning'
     update()

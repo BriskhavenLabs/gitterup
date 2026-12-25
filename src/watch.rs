@@ -9,6 +9,8 @@ use uuid::Uuid;
 
 #[derive(Serialize, Deserialize, Clone)]
 pub(crate) struct Watch {
+    #[serde(default)]
+    queue: bool,
     version: Uuid,
     repo: u64,
     branch: String,
@@ -41,7 +43,7 @@ impl Manager {
     }
     /// Set the current tip as a baseline for future project checks. Reject an unavailable
     /// target, changed workflow, existing watch or concurrent job.
-    pub(crate) async fn enable(&self, remote: bool) -> Result<()> {
+    pub(crate) async fn enable(&self, remote: bool, queue: bool) -> Result<()> {
         let (branch, sha, repo) = self.gh.inspect(Scenario::Project).await?;
         let lock = self.active.lock().unwrap();
         ensure!(
@@ -59,6 +61,7 @@ impl Manager {
             (None, "This computer".into())
         };
         self.write_watch(&Watch {
+            queue,
             version: Uuid::new_v4(),
             repo,
             branch,
@@ -115,14 +118,32 @@ impl Manager {
         if repo != w.repo || branch != w.branch {
             return self.warn(w.version,Some("The project or its main branch changed. Review it before enabling checks again."));
         }
+        let ticket = if w.queue {
+            let Ok(next) = self
+                .gh
+                .queued(repo, &branch, &sha, |id| self.claimed(id))
+                .await
+            else {
+                return self.warn(
+                    w.version,
+                    Some("Couldn’t check the GitHub queue. We’ll try again in a minute."),
+                );
+            };
+            if next.is_none() {
+                return self.warn(w.version, None);
+            }
+            next
+        } else {
+            None
+        };
         self.warn(w.version, None)?;
-        if sha == w.sha {
+        if !w.queue && sha == w.sha {
             return Ok(());
         }
         let (job, rx) = self.reserve(
             Scenario::Project,
             w.worker.is_some(),
-            Some((w.version, sha)),
+            Some((w.version, sha, ticket)),
         )?;
         self.drive(job, rx).await?;
         Ok(())
@@ -137,14 +158,22 @@ impl Manager {
             tokio::time::sleep(Duration::from_secs(60)).await;
         }
     }
+    fn claimed(&self, run: u64) -> Result<bool> {
+        Ok(self.db.lock().unwrap().query_row("SELECT EXISTS(SELECT 1 FROM jobs WHERE project=?1 AND json_extract(body,'$.run_id')=?2)",rusqlite::params![self.project,run],|row|row.get(0))?)
+    }
     /// Record a new automatic job and advance the matching setting in one transaction.
     /// The caller holds the job lock. Fail if the setting changed during polling.
     pub(crate) fn claim(&self, version: Uuid, sha: String, job: &mut Job) -> Result<()> {
         let mut w = self
             .watch()?
             .context("Automatic checks have been turned off")?;
+        let pending = match (w.queue, job.run_id, job.queued_job) {
+            (true, Some(id), Some(_)) => !self.claimed(id)?,
+            (false, None, None) => w.sha != sha,
+            _ => false,
+        };
         ensure!(
-            w.version == version && w.sha != sha && w.worker == job.worker_id,
+            w.version == version && pending && w.worker == job.worker_id,
             "This change is no longer pending"
         );
         job.automatic = true;
@@ -170,11 +199,64 @@ impl Manager {
 mod tests {
     use super::*;
     #[test]
+    fn queue_claim_survives_restart_and_rejects_an_old_setting() {
+        use crate::github::queue::Ticket;
+        let path = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let mut m = crate::tests::fixture();
+        m.db = crate::database(&path).unwrap();
+        let version = Uuid::new_v4();
+        let mut w = Watch {
+            version,
+            queue: true,
+            repo: 5,
+            branch: "main".into(),
+            worker: None,
+            computer: "Local".into(),
+            sha: "same".into(),
+            warning: None,
+        };
+        m.write_watch(&w).unwrap();
+        let take = |m: &Manager, run| {
+            m.reserve(
+                Scenario::Project,
+                false,
+                Some((version, "same".into(), Some(Ticket { run, job: run + 1 }))),
+            )
+        };
+        let (mut job, _) = take(&m, 10).unwrap();
+        assert_eq!(job.run_id, Some(10));
+        assert_eq!(job.queued_job, Some(11));
+        job.cleanup = "clean".into();
+        m.save(&job).unwrap();
+        drop(m);
+        let mut m = crate::tests::fixture();
+        m.db = crate::database(&path).unwrap();
+        assert!(take(&m, 10).is_err());
+        assert!(
+            m.reserve(
+                Scenario::Project,
+                false,
+                Some((version, "other".into(), None))
+            )
+            .is_err()
+        );
+        w.version = Uuid::new_v4();
+        m.write_watch(&w).unwrap();
+        assert!(take(&m, 20).is_err());
+        w.version = version;
+        m.write_watch(&w).unwrap();
+        assert!(take(&m, 20).is_ok());
+        drop(m);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn opt_in_claim_and_disable_are_scoped() {
         let mut m = crate::tests::fixture();
         assert!(m.watch().unwrap().is_none());
         let version = Uuid::new_v4();
         let w = Watch {
+            queue: false,
             version,
             repo: 1,
             branch: "main".into(),
@@ -185,7 +267,7 @@ mod tests {
         };
         m.write_watch(&w).unwrap();
         let reserve = |m: &Manager, sha: &str| {
-            m.reserve(Scenario::Project, false, Some((version, sha.into())))
+            m.reserve(Scenario::Project, false, Some((version, sha.into(), None)))
         };
         assert!(reserve(&m, "one").is_err());
         let (mut job, _) = reserve(&m, "two").unwrap();

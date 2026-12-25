@@ -4,8 +4,8 @@
   import Computers from './Computers.svelte'
   import Machine from './Machine.svelte'
 
-  type Job = {worker_id:string|null;automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
-  type Snapshot={projects?:string[];occupied?:string|null;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];watch:{branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
+  type Job = {queued_job?:number|null;worker_id:string|null;automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
+  type Snapshot={projects?:string[];occupied?:string|null;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];watch:{queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
   const token=location.hash.slice(1)||sessionStorage.getItem('session')||''
   if(location.hash){sessionStorage.removeItem('project');sessionStorage.setItem('session',token);history.replaceState(null,'',location.pathname)}
   let scope=locationScope()
@@ -20,6 +20,7 @@
   let data=$state<Snapshot|null>(null)
   let error=$state('')
   let online=$state(false)
+  let trigger=$state('changes')
   let pending=$state(false)
   let newest=$derived(data?.jobs[0])
   let selected=$state<'check'|'project'|null>(null)
@@ -55,7 +56,7 @@
     if(pending||!online)return
     pending=true;error=''
     try {
-      await api('watch/'+(data?.watch?'off':remote?'paired':'local'),'POST')
+      await api('watch/'+(data?.watch?'off':(trigger==='queue'?'queue-':'')+(remote?'paired':'local')),'POST')
       data=await (await api('status')).json()
     }catch(e){error=(e as Error).message}finally{pending=false}
   }
@@ -141,11 +142,16 @@
   <section class="watch" aria-label="Automatic checks">
     <div>
       {#if data.watch}
-        <b>Automatic checks on · {data.watch.computer}</b>
-        <p>{data.watch.warning || 'Checking for changes to '+data.watch.branch+' every minute. Turning this off keeps active jobs running.'}</p>
+        <b>{data.watch.queue?'GitHub queue on':'Automatic checks on'} · {data.watch.computer}</b>
+        <p>{data.watch.warning || (data.watch.queue?'Looking for requests from GitHub on ':'Checking for changes to ')+data.watch.branch+' every minute. Turning this off keeps active jobs running.'}</p>
       {:else}
-        <b>Test new changes automatically?</b>
-        <p>Every minute, look for new code on the default branch. Run the latest version on {machine || 'this computer'}. Only enable this for a project you trust.</p>
+        <label>Run automatically
+          <select bind:value={trigger} disabled={pending} aria-label="Run automatically">
+            <option value="changes">When code changes</option>
+            <option value="queue">When requested on GitHub</option>
+          </select>
+        </label>
+        <p>{trigger==='queue'?'Pick up waiting and future Verify GitterUp requests for the latest default branch revision. Leave the ticket blank on GitHub.':'Every minute, look for new code on the default branch.'} Run on {machine || 'this computer'}. Only enable this for a project you trust.</p>
       {/if}
     </div>
     <button disabled={pending||!online||(!data.watch&&offline)} onclick={toggleWatch}>{data.watch?'Turn off':'Turn on'}</button>
@@ -160,13 +166,13 @@
         <span class={['icon',{bad:!!j.result&&!['success','cancelled'].includes(j.result),neutral:!j.finished||j.result==='cancelled'}]}>
           {#if !j.finished}<LoaderCircle class="motion-safe:animate-spin" size={16}/>{:else if j.result==='success'}<Check size={17}/>{:else if j.result==='cancelled'}<CircleStop size={16}/>{:else}<CircleAlert size={17}/>{/if}
         </span>
-        <span class="item">{j.scenario==='project'?'Project tests':j.scenario==='check'?'Machine check':j.scenario==='failure'?'Failure test':'Cancellation test'}<small>{j.automatic?'Automatic · ':''}{new Date(j.started*1000).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</small></span>
+        <span class="item">{j.scenario==='project'?'Project tests':j.scenario==='check'?'Machine check':j.scenario==='failure'?'Failure test':'Cancellation test'}<small>{j.queued_job?'GitHub request · ':j.automatic?'Automatic · ':''}{new Date(j.started*1000).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</small></span>
         <span>{j.finished?(results[j.result||'']||j.result):progress[j.stage]||'In progress'}</span>
         <span class="duration">{duration(j)}</span><ChevronDown size={16}/>
       </summary>
       <div class="detail">
         <span>{j.worker_name || "This computer"}</span>
-        {#if j.automatic}<span>Automatic check</span>{/if}
+        {#if j.automatic}<span>{j.queued_job?'Requested on GitHub':'Automatic check'}</span>{/if}
         <span>Cleanup · {j.cleanup==='clean'?'Verified':j.cleanup==='blocked'?'Needs attention':'Pending'}</span>
         {#if j.sha}<span>Commit · {j.sha.slice(0,8)}</span>{/if}
         {#if j.run_id}<a href={'https://github.com/'+j.project+'/actions/runs/'+j.run_id} target="_blank" rel="noreferrer">View GitHub run <ArrowUpRight size={14}/></a>{/if}
@@ -180,6 +186,7 @@
 </div>
 
 <style>
+  .watch select {font:inherit;max-width:100%;border-radius:6px;padding:4px;background:white;color:#25231f}
   .chooser {display:flex;align-items:center;gap:1rem;margin:1rem 0;font-weight:600}
   .chooser select {min-width:0;flex:1;border:1px solid #cbc4bd;border-radius:12px;padding:.65rem;background:white;color:#25231f;font:inherit}
 </style>
