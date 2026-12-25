@@ -51,14 +51,53 @@ fn dashboard(root: &Path) -> Result<tauri::Url> {
     std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300))?;
     Ok(url)
 }
-fn show(app: &tauri::AppHandle, url: tauri::Url) -> Result<()> {
-    let origin = url.origin();
-    WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+// A restart rotates both the port and the private launcher link. Ignore
+// incomplete writes, unchanged links and managers that are not listening yet.
+fn replacement(dir: &Path, current: &tauri::Url) -> Option<tauri::Url> {
+    let text = fs::read_to_string(dir.join("dashboard.url")).ok()?;
+    if text.trim() == current.as_str() {
+        return None;
+    }
+    let next = dashboard(dir).ok()?;
+    (next != *current).then_some(next)
+}
+
+fn show(app: &tauri::AppHandle, mut url: tauri::Url) -> Result<()> {
+    let dir = root()?;
+    let allowed = Arc::new(Mutex::new(url.origin()));
+    let origin = allowed.clone();
+    WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.clone()))
         .title("GitterUp")
         .inner_size(1000., 770.)
         .min_inner_size(380., 560.)
-        .on_navigation(move |target| target.origin() == origin)
+        .on_navigation(move |target| {
+            origin
+                .lock()
+                .is_ok_and(|current| target.origin() == *current)
+        })
         .build()?;
+    let app = app.clone();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_secs(2));
+            let Some(window) = app.get_webview_window("main") else {
+                break;
+            };
+            let Some(next) = replacement(&dir, &url) else {
+                continue;
+            };
+            *allowed.lock().unwrap() = next.origin();
+            if window.navigate(next.clone()).is_ok() {
+                if next.origin() == url.origin() {
+                    // A fragment-only navigation does not reload the dashboard.
+                    let _ = window.reload();
+                }
+                url = next;
+            } else {
+                *allowed.lock().unwrap() = url.origin();
+            }
+        }
+    });
     Ok(())
 }
 fn manager(file: &Path, dir: &Path) -> Command {
@@ -506,6 +545,27 @@ mod tests {
         assert!(local(&format!("http://example.org:8765/#{key}"), false).is_err());
         assert!(local("http://127.0.0.1:8765/#short", false).is_err());
     }
+    #[test]
+    fn reconnect_only_to_a_changed_listening_dashboard() {
+        let dir = std::env::temp_dir().join(format!("gu-reconnect-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("dashboard.url");
+        let socket = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = socket.local_addr().unwrap();
+        let first = local(&format!("http://{addr}/#{}", "a".repeat(32)), false).unwrap();
+        assert!(replacement(&dir, &first).is_none());
+        fs::write(&path, first.as_str()).unwrap();
+        assert!(replacement(&dir, &first).is_none());
+        fs::write(&path, "https://example.org/").unwrap();
+        assert!(replacement(&dir, &first).is_none());
+        let new = format!("http://{addr}/#{}", "b".repeat(32));
+        fs::write(&path, &new).unwrap();
+        assert_eq!(replacement(&dir, &first).unwrap().as_str(), new);
+        drop(socket);
+        assert!(replacement(&dir, &first).is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn launch_agent_uses_separate_arguments() {
         let dir = Path::new("/Example/Folder with spaces");

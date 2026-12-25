@@ -71,7 +71,7 @@ export GITTERUP_PROJECT=example/my-private-check
 
 Open the private address printed by the service on this computer. Keep the entire address private. Choose **Git it up!** to start a check. Expand a completed check for its cleanup result and GitHub link. You can run checks on the main Mac and a paired Mac at the same time. Choose another computer while a check runs to see its status or start a second check. Each tab remembers your selection. **Stop check** applies only to the selected check. Keep the manager running until cleanup finishes.
 
-After a restart the manager checks unfinished jobs on each computer. If GitHub still reports a busy runner, the manager waits and checks again every ten seconds for up to seven minutes. The computer stays reserved until cleanup is verified. If a computer needs attention, reconnect it and choose **Retry cleanup**. This checks the original job without starting a new build. The other computer remains available.
+The Mac window reconnects automatically when the manager restarts. If you opened the dashboard in a browser, use the new private address. After a restart the manager checks unfinished jobs on each computer. If GitHub still reports a busy runner, the manager waits and checks again every ten seconds for up to seven minutes. The computer stays reserved until cleanup is verified. If a computer needs attention, reconnect it and choose **Retry cleanup**. This checks the original job without starting a new build. The other computer remains available.
 
 For terminal use, stop the idle dashboard service and run `gitterup run` from the build directory. Use `status` to inspect recent runs or `recover` after an interrupted check. Recovery reconciles the existing job without dispatching it again. Restarting the manager also runs recovery for the configured project.
 
@@ -160,3 +160,8 @@ The manager checks once a minute when idle. It accepts only first attempts for t
 Use a dedicated idle manager with one authorized private development copy of GitterUp, both Macs connected and automatic checks off. Set `GITTERUP_PROJECT` to the exact owner and project name, and `GITTERUP_DASHBOARD` to the path of the manager’s private `dashboard.url` file. Keep its contents private.
 
 From `ui/`, run `node check-parallel.mjs` to start two real project builds. The test reloads both tabs, verifies the selected computers, checks for two distinct GitHub runs and runners working at the same time, then checks both cleanup results. Repeat with `--cancel-local` to stop the newly started local build while the paired computer finishes. If a test stops early, check the dashboard before retrying. Closing the test browser leaves checks running.
+
+
+## Verify desktop reconnection
+
+After building the Mac app, run `node check-reconnect.mjs` in `desktop/`. A temporary app window opens with a test home folder. The test changes the local port and then rotates the private session on the same port. It verifies that the same window loads each new session and closes the test app afterward. The test uses local pages and leaves installed services alone.
