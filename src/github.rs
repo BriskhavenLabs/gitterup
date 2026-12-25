@@ -298,8 +298,8 @@ impl Github {
         Ok(Some(run))
     }
     /// Check that the single job for this run belongs to our registration.
-    /// Returns the active or failed step name. Rejects mismatched worker IDs and names.
-    pub(crate) async fn progress(&self, job: &Job) -> Result<Option<String>> {
+    /// Return live and failed steps separately. Rejects mismatched worker IDs and names.
+    pub(crate) async fn progress(&self, job: &Job) -> Result<Progress> {
         let id = job.run_id.context("Missing workflow run")?;
         let jobs = self.get(&format!("/actions/runs/{id}/jobs")).await?;
         assignment(job, &jobs)
@@ -409,7 +409,13 @@ fn repository_paths() {
     }
 }
 
-fn assignment(job: &Job, reply: &Value) -> Result<Option<String>> {
+pub(crate) struct Progress {
+    pub(crate) id: Option<u64>,
+    pub(crate) active: Option<String>,
+    pub(crate) failed: Option<String>,
+}
+
+fn assignment(job: &Job, reply: &Value) -> Result<Progress> {
     let jobs = reply["jobs"].as_array().context("Missing workflow jobs")?;
     ensure!(
         jobs.len() == 1 && reply["total_count"] == 1,
@@ -423,15 +429,19 @@ fn assignment(job: &Job, reply: &Value) -> Result<Option<String>> {
             && actual["runner_name"] == job.name,
         "Could not verify which computer ran the check"
     );
-    Ok(actual["steps"]
-        .as_array()
-        .and_then(|items| {
-            items
-                .iter()
-                .find(|step| step["conclusion"] == "failure" || step["status"] == "in_progress")
-        })
-        .and_then(|step| step["name"].as_str())
-        .map(str::to_owned))
+    let step = |field: &str, value: &str| {
+        actual["steps"]
+            .as_array()?
+            .iter()
+            .find(|item| item[field] == value)?["name"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    Ok(Progress {
+        id: actual["id"].as_u64(),
+        active: step("status", "in_progress"),
+        failed: step("conclusion", "failure"),
+    })
 }
 
 #[test]
@@ -439,7 +449,18 @@ fn verify_assignment() {
     let mut job = Job::new("demo/project", Scenario::Project);
     job.runner_id = Some(18);
     let mut v = json!({"total_count":1,"jobs":[{"runner_name":job.name,"runner_id":18,"steps":[{"name":"Build","status":"in_progress"}]}]});
-    assert_eq!(assignment(&job, &v).unwrap().as_deref(), Some("Build"));
+    let live = assignment(&job, &v).unwrap();
+    assert_eq!(live.active.as_deref(), Some("Build"));
+    assert!(live.failed.is_none());
+    v["jobs"][0]["id"] = json!(121);
+    v["jobs"][0]["steps"] = json!([
+        {"name":"Still running","status":"in_progress"},
+        {"name":"Read this revision","conclusion":"failure"},
+        {"name":"Cleanup","conclusion":"failure"}
+    ]);
+    let report = assignment(&job, &v).unwrap();
+    assert_eq!(report.id, Some(121));
+    assert_eq!(report.failed.as_deref(), Some("Read this revision"));
     v["jobs"][0]["runner_id"] = json!(19);
     assert!(assignment(&job, &v).is_err());
     assert!(assignment(&job, &json!({"total_count":0,"jobs":[]})).is_err());

@@ -134,6 +134,8 @@ struct Job {
     #[serde(default)]
     step_name: Option<String>,
     #[serde(default)]
+    failed_job: Option<u64>,
+    #[serde(default)]
     worker_id: Option<Uuid>,
     #[serde(default)]
     worker_name: Option<String>,
@@ -163,6 +165,7 @@ impl Job {
             result: None,
             detail: None,
             step_name: None,
+            failed_job: None,
             worker_id: None,
             worker_name: None,
             automatic: false,
@@ -553,10 +556,7 @@ impl Manager {
             j.run_id = Some(id);
             self.save(j)?;
             if run["status"] == "completed" {
-                if run["conclusion"] == "success" || run["conclusion"] == "failure" {
-                    j.step_name = self.gh.progress(j).await?;
-                }
-                j.result = Some(run["conclusion"].as_str().unwrap_or("unknown").into());
+                self.record_result(j, run["conclusion"].as_str()).await;
                 if let Some(mut process) = listener.take() {
                     let _ = tokio::time::timeout(Duration::from_secs(8), process.wait()).await;
                 }
@@ -591,7 +591,7 @@ impl Manager {
                         .is_none_or(|last: Instant| last.elapsed() >= Duration::from_secs(8))
                 {
                     if let Ok(step) = self.gh.progress(j).await {
-                        j.step_name = step;
+                        j.step_name = step.active;
                     }
                     refreshed = Some(Instant::now());
                 }
@@ -676,6 +676,29 @@ impl Manager {
         );
         Ok(j)
     }
+    // A step observed during execution may have succeeded before a later failure.
+    // Use only the final verified assignment for the result, including after restart.
+    async fn record_result(&self, job: &mut Job, conclusion: Option<&str>) {
+        job.step_name = None;
+        job.failed_job = None;
+        job.result = Some(conclusion.unwrap_or("unknown").into());
+        if matches!(conclusion, Some("success" | "failure")) {
+            match self.gh.progress(job).await {
+                Ok(progress) if conclusion == Some("failure") => {
+                    job.step_name = progress.failed;
+                    job.failed_job = progress.id;
+                }
+                Ok(_) => (),
+                Err(_) => {
+                    job.result = Some("error".into());
+                    job.detail = Some(
+                        "Could not verify which computer ran this check. Review the run on GitHub."
+                            .into(),
+                    );
+                }
+            }
+        }
+    }
     async fn reconcile(&self, j: &mut Job) -> Result<()> {
         ensure!(j.project == self.project, "Project mismatch");
         if j.result.is_none() {
@@ -698,12 +721,7 @@ impl Manager {
                         }
                     }
                 } else {
-                    j.result = run["conclusion"].as_str().map(String::from);
-                    if j.result.as_deref() == Some("success") && self.gh.progress(j).await.is_err()
-                    {
-                        j.result = Some("error".into());
-                        j.detail = Some("Could not verify which computer ran this check".into());
-                    }
+                    self.record_result(j, run["conclusion"].as_str()).await;
                 }
             }
             j.result.get_or_insert("interrupted".into());
@@ -1000,6 +1018,20 @@ mod tests {
             project: "example/project".into(),
             image: "test-image".into(),
             active: Default::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn unverified_result_cannot_blame_a_previous_step() {
+        let m = fixture();
+        for conclusion in ["success", "failure"] {
+            let mut job = Job::new(&m.project, Scenario::Project);
+            job.step_name = Some("Read this revision".into());
+            // Without a run ID the assignment cannot be verified. No network needed.
+            m.record_result(&mut job, Some(conclusion)).await;
+            assert_eq!(job.result.as_deref(), Some("error"));
+            assert!(job.detail.unwrap().contains("verify"));
+            assert!(job.step_name.is_none() && job.failed_job.is_none());
         }
     }
 

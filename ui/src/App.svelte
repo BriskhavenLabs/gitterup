@@ -7,7 +7,7 @@
   import ProjectSetup from './ProjectSetup.svelte'
   import Machine from './Machine.svelte'
 
-  type Job = {waiting_id?:string|null;queued_job?:number|null;worker_id:string|null;automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
+  type Job = {failed_job?:number|null;waiting_id?:string|null;queued_job?:number|null;worker_id:string|null;automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
   type Snapshot={waiting?:{id:string;worker:string|null;local:boolean;sha:string;scenario:string}|null;revision?:number;checksDisabled?:boolean;managerOnly?:boolean;container?:boolean;recovering?:string[];addOrganization?:boolean;desktop?:boolean;paused?:string[];projects?:string[];occupancy?:Record<string,string>;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];watch:{either?:boolean;worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
   const token=location.hash.slice(1)||sessionStorage.getItem('session')||''
   if(location.hash){sessionStorage.removeItem('project');sessionStorage.setItem('session',token);history.replaceState(null,'',location.pathname)}
@@ -70,7 +70,43 @@
   const phaseNames=['Prepare', 'Connect', 'Run', 'Clean up']
   const phaseIndex:Record<string,number>={checking:0,preparing:0,dispatching:1,connecting:1,queued:1,running:2,cleaning:3,releasing:3}
   const description=$derived(offline?'The selected computer is offline. Wait for it to reconnect.':project?'Run the latest code from GitHub on a temporary computer. Only test projects and dependencies you trust.':'Build and run a small test program on '+(machine||'this computer')+'. Your project stays unchanged.')
-  let caption=$derived(releasing?'The temporary computer is gone. GitHub can take a few minutes to release it. We’ll keep checking automatically.':recovering?'Checking the previous run and removing its temporary computer.':blocked?(offline?'Reconnect this computer before retrying cleanup.':'Retry cleanup to release this computer. This won’t start another check.'):busy&&current?.stage==='running'&&current.step_name?current.step_name+'…':busy?'You can close this window. The check will continue on '+(machine||'this computer')+'.':offline?description:current?.detail || (current?.result==='success'?(project?'The project tests passed. Cleanup is complete.':'The test program ran successfully. The temporary computer was removed.'):current?.result==='failure'?'Open the run below to see which step failed. The temporary computer was removed.':current?.result==='interrupted'?'The manager restarted before the check finished. Cleanup is complete. Choose Run again to start a new check.':current?.result==='cancelled'?'The check was stopped. You can start a fresh check when you’re ready.':description))
+  function runUrl(job:Job){
+    const run='https://github.com/'+job.project+'/actions/runs/'+job.run_id
+    return job.result==='failure' && job.failed_job ? run+'/job/'+job.failed_job : run
+  }
+  function failureHelp(job:Job){
+    switch(job.step_name){
+      case 'Read this revision':return 'GitHub could not download the project. Check access to the project before trying again.'
+      case 'Set up Node':return 'The computer could not set up Node.js. Project tests have not started.'
+      case 'Check guest isolation':
+      case 'Check the new environment':return 'The temporary computer failed its safety check. Verify the computer before using it again.'
+      case 'Compile and run a small program':return 'The computer could not build or run the sample program. Check the build tools.'
+      case 'Run project tests':return 'The project test command failed. Open the job to see the first error before running it again.'
+      case 'Exercise failure reporting':return 'This test failed on purpose to verify failure reporting.'
+      default:return job.step_name?'The step “'+job.step_name+'” failed. Review the error before trying again.':'GitHub reported a failure without identifying a step. Review the run before trying again.'
+    }
+  }
+  function outcome(job:Job){
+    if(job.result==='failure')return failureHelp(job)
+    if(job.detail)return job.detail
+    switch(job.result){
+      case 'success':return job.scenario==='project'?'The project tests passed.':'The test program ran successfully.'
+      case 'cancelled':return 'The check was stopped.'
+      case 'interrupted':return 'The manager restarted before the check finished.'
+      case 'timed_out':return 'The check ran out of time. Review how long each step took.'
+      case 'action_required':return 'GitHub needs your attention before this check can continue.'
+      default:return 'GitterUp could not verify the result.'
+    }
+  }
+  let caption=$derived.by(()=>{
+    if(releasing)return 'The temporary computer is gone. GitHub can take a few minutes to release it. We’ll keep checking automatically.'
+    if(recovering)return 'Checking the previous run and removing its temporary computer.'
+    if(blocked)return offline?'Reconnect this computer before retrying cleanup.':'Retry cleanup to release this computer. This won’t start another check.'
+    if(busy && current?.stage==='running' && current.step_name)return current.step_name+'…'
+    if(busy)return 'You can close this window. The check will continue on '+(machine||'this computer')+'.'
+    if(offline || !current)return description
+    return outcome(current)
+  })
   function duration(job:Job){
     if(!job.finished)return 'In progress'
     const seconds=job.finished-job.started
@@ -200,7 +236,20 @@
       <p>Other projects can still run. Your previous results are below.</p>
     {:else}
       <h1 aria-live="polite">{title}</h1>
+      {#if current?.result && (blocked || releasing || current.stage==='cleaning' || offline)}
+        <p class="outcome">{outcome(current)}</p>
+      {/if}
       <p>{caption}</p>
+      {#if current && !busy}
+        <div class="result-info">
+          {#if current.cleanup==='clean'}<span><ShieldCheck size={16}/>Cleanup verified</span>{/if}
+          {#if current.run_id && current.result!=='success'}
+            <a href={runUrl(current)} target="_blank" rel="noreferrer">
+              {current.failed_job?'View failed job':'View GitHub run'} <ArrowUpRight size={15}/>
+            </a>
+          {/if}
+        </div>
+      {/if}
     {/if}
     {#if current && busy && !recovering && current.stage!=='cancelling'}
       <ol class="trail" aria-label="Progress">
@@ -324,8 +373,8 @@
         {#if j.automatic}<span>{j.queued_job?'Requested on GitHub':'Automatic check'}</span>{/if}
         <span>Cleanup · {j.cleanup==='clean'?'Verified':j.cleanup==='blocked'?'Needs attention':'Pending'}</span>
         {#if j.sha}<span>Commit · {j.sha.slice(0,8)}</span>{/if}
-        {#if j.run_id}<a href={'https://github.com/'+j.project+'/actions/runs/'+j.run_id} target="_blank" rel="noreferrer">View GitHub run <ArrowUpRight size={14}/></a>{/if}
-        {#if j.result==='failure' && j.step_name}<span>Failed at {j.step_name}</span>{/if}
+        {#if j.run_id}<a href={runUrl(j)} target="_blank" rel="noreferrer">{j.failed_job?'View failed job':'View GitHub run'} <ArrowUpRight size={14}/></a>{/if}
+        {#if j.result==='failure'}<span>{failureHelp(j)}</span>{/if}
         {#if j.detail}<span>{j.detail}</span>{/if}
       </div>
     </details>
@@ -342,6 +391,12 @@
   .pause-note {font-size:14px;color:#374f42;background:#edf3ea;border-radius:12px;padding:14px}
   .anywhere{background:none;box-shadow:none;color:#215141;padding:6px 0;margin-top:14px;font-size:15px;text-decoration:underline}
   .anywhere:hover{background:none;color:#132d25}
+  .content .outcome{font-weight:750;color:#233831;margin-bottom:6px}
+  .result-info{display:flex;flex-wrap:wrap;gap:8px 20px;font-size:14px;margin-top:12px;color:#40594d}
+  .result-info :is(a,span){display:inline-flex;align-items:center;gap:5px}
+  .result-info a{font-weight:750;text-decoration:underline;text-underline-offset:3px}
+  .detail span{overflow-wrap:anywhere;min-width:0}
+  @media(max-width:660px){.result-info{justify-content:center}}
   .content .preference{font-size:14px;margin-top:4px}
   .watch .either{display:flex;align-items:center;gap:8px;margin-top:10px;cursor:pointer}
   .either input{width:16px;height:16px;accent-color:#183e35}
