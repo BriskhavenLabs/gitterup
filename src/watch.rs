@@ -97,11 +97,18 @@ pub(crate) async fn monitor(catalog: Arc<RwLock<Vec<Manager>>>) {
                 continue;
             }
             last.insert(manager.project.clone(), (w.version, Instant::now()));
+            let fill_idle_slot = w.either && w.queue;
             let before = turns.tick;
             if let Err(e) = manager.poll(w, &mut turns).await {
                 eprintln!("Automatic check paused: {e}");
             }
             if turns.tick != before {
+                // Re-sort for fairness, then let a second computer take the
+                // next queue request without waiting a full polling interval.
+                // A poll with no claim keeps its normal retry delay.
+                if fill_idle_slot {
+                    last.remove(&manager.project);
+                }
                 ran = true;
                 break;
             }

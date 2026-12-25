@@ -25,6 +25,24 @@ fn eligible(run: &Value, repo: u64, branch: &str, sha: &str) -> bool {
         && run["head_repository"]["id"] == repo
 }
 
+// GitHub can change an unassigned job from null to zero while it waits.
+// Require an explicit ID field and reject contradictory runner details.
+fn unassigned(job: &Value) -> bool {
+    let empty_name = job
+        .get("runner_name")
+        .is_none_or(|v| v.is_null() || v == "");
+    let empty_group = job
+        .get("runner_group_id")
+        .is_none_or(|v| v.is_null() || v == 0);
+    empty_name
+        && empty_group
+        && match job.get("runner_id") {
+            Some(Value::Null) => true,
+            Some(id) if id == 0 => job["runner_name"] == "",
+            _ => false,
+        }
+}
+
 fn waiting(reply: &Value, run: u64, branch: &str, sha: &str) -> Option<Ticket> {
     let [job] = reply["jobs"].as_array()?.as_slice() else {
         return None;
@@ -38,7 +56,7 @@ fn waiting(reply: &Value, run: u64, branch: &str, sha: &str) -> Option<Ticket> {
         || job["head_branch"] != branch
         || job["name"] != "verify"
         || job["status"] != "queued"
-        || !job["runner_id"].is_null()
+        || !unassigned(job)
         || labels.len() != 4
         || !["self-hosted", "Linux", "ARM64", &label]
             .iter()
@@ -130,6 +148,24 @@ pub(super) fn matches(job: &Job, run: &Value) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn only_explicitly_unassigned_jobs_are_eligible() {
+        assert!(unassigned(&json!({"runner_id":null})));
+        assert!(unassigned(
+            &json!({"runner_id":0,"runner_name":"","runner_group_id":0})
+        ));
+        for value in [
+            json!({}),
+            json!({"runner_id":0}),
+            json!({"runner_id":0,"runner_name":"assigned"}),
+            json!({"runner_id":null,"runner_name":"assigned"}),
+            json!({"runner_id":0,"runner_name":"","runner_group_id":1}),
+            json!({"runner_id":"0","runner_name":""}),
+        ] {
+            assert!(!unassigned(&value));
+        }
+    }
+
     #[test]
     fn matching_labels_cannot_grant_access() {
         let run = json!({"id":42,"display_title":TITLE,"event":"workflow_dispatch","path":".github/workflows/gitterup-project.yml","run_attempt":1,"head_branch":"main","head_sha":"abc","repository":{"id":5},"head_repository":{"id":5}});
