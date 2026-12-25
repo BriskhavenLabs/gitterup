@@ -41,11 +41,18 @@ try{
     return page
   }
   const start=async(page,path)=>{
+    await page.bringToFront()
+    const remote=path.includes('/remote/')
+    assert.equal(await page.getByLabel('Run on').inputValue(),remote?'paired':'local')
+    console.log('Starting',remote?'paired':'local')
     const result=page.waitForResponse(res=>new URL(res.url()).pathname===path && res.request().method()==='POST')
     await page.getByRole('button',{name:/^(Test project|Run again)$/}).click()
     const response=await result
     assert.equal(response.status(),200)
-    const job=await response.json()
+    const fresh=await status()
+    const job=fresh.jobs.find(j=>!initial.jobs.some(old=>old.name===j.name) && (j.worker_id||null)===(remote?initial.worker.id:null))
+    assert.ok(job,'Expected a new reservation for this computer')
+    console.log('Confirmed',remote?'paired':'local')
     assert.equal(job.scenario,'project')
     assert.equal(job.project,project)
     return job
@@ -57,6 +64,7 @@ try{
   assert.equal(b.worker_id,initial.worker.id)
   assert.notEqual(a.name,b.name)
   for(const [page,target] of [[local,'local'],[paired,'paired']]){
+    await page.bringToFront()
     await page.reload()
     await button(page,'Stop check').waitFor()
     assert.equal(await page.getByLabel('Run on').inputValue(),target)
@@ -76,11 +84,13 @@ try{
       overlap=true
       console.log('Both builds running',x.run_id,y.run_id)
       if(cancel){
+        await local.bringToFront()
         const stop=local.waitForResponse(res=>new URL(res.url()).pathname==='/api/jobs/'+a.name+'/cancel')
         await button(local,'Stop check').click()
         assert.equal((await stop).status(),202)
       }
     }
+    if(!overlap && (x.finished || y.finished))throw Error('One check ended before both were running')
     if(x.finished && y.finished){
       assert.ok(overlap)
       assert.equal(x.result,cancel?'cancelled':'success')
