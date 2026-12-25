@@ -26,6 +26,9 @@ use uuid::Uuid;
 struct Options {
     #[arg(long, env = "GITTERUP_PROJECT", default_value = "")]
     project: String,
+    /// Choose one connected owner/project for a terminal command.
+    #[arg(long)]
+    selected: Option<String>,
     #[arg(long, env = "GITTERUP_IMAGE", default_value = "gitterup-base")]
     image: String,
     #[arg(long, env = "GITTERUP_DATA")]
@@ -198,7 +201,7 @@ impl Manager {
         let mut lock = self.active.lock().unwrap();
         ensure!(lock.is_none(), "A check is already running");
         ensure!(
-            self.jobs()?.iter().all(|j| j.cleanup == "clean"),
+            self.occupied_by()?.is_none(),
             "Cleanup needs attention first"
         );
         let mut job = Job::new(&self.project, scenario);
@@ -220,8 +223,18 @@ impl Manager {
         *lock = Some((job.name.clone(), tx));
         Ok((job, rx))
     }
+    fn occupied_by(&self) -> Result<Option<String>> {
+        use rusqlite::OptionalExtension;
+        Ok(self.db.lock().unwrap().query_row(
+            "SELECT project FROM jobs WHERE json_extract(body,'$.cleanup') IS NOT 'clean' ORDER BY rowid DESC LIMIT 1",
+            [], |row| row.get(0)).optional()?)
+    }
     fn cancel(&self, name: &str) -> Result<()> {
         let active = self.active.lock().unwrap();
+        ensure!(
+            self.occupied_by()?.as_ref() == Some(&self.project),
+            "No running job in this project"
+        );
         let (_, sender) = active
             .as_ref()
             .filter(|(id, _)| id == name)
@@ -502,9 +515,12 @@ async fn main() -> Result<()> {
     if let Action::Connect { org, desktop } = opts.command {
         return setup::connect(root, org, desktop).await;
     }
-    let (project, gh) = if opts.project.is_empty() {
+    let mut projects = if opts.project.is_empty() {
         let selected = connection::Selection::load(&root)?;
-        (selected.project.clone(), Github::installed(selected)?)
+        std::iter::once(&selected.project)
+            .chain(&selected.additional)
+            .map(|name| Ok((name.clone(), Github::installed(selected.scoped(name)?)?)))
+            .collect::<Result<Vec<_>>>()?
     } else {
         let token = if status {
             "offline".to_owned()
@@ -525,9 +541,27 @@ async fn main() -> Result<()> {
                 Err(_) => std::env::var("GH_TOKEN").context("A GitHub credential is required")?,
             }
         };
-        let gh = Github::new(&opts.project, token)?;
-        (opts.project, gh)
+        opts.project
+            .split(',')
+            .map(|name| Ok((name.to_owned(), Github::new(name, token.clone())?)))
+            .collect::<Result<Vec<_>>>()?
     };
+    if let Some(name) = opts.selected {
+        projects.retain(|(project, _)| project == &name);
+        ensure!(!projects.is_empty(), "Choose a connected project");
+    }
+    projects.sort_by_key(|(name, _)| name.to_ascii_lowercase());
+    ensure!(
+        projects
+            .windows(2)
+            .all(|w| !w[0].0.eq_ignore_ascii_case(&w[1].0)),
+        "Duplicate project"
+    );
+    ensure!(
+        projects.len() == 1 || matches!(opts.command, Action::Serve { .. } | Action::Recover),
+        "Choose one project with --selected owner/project before this command"
+    );
+    let (project, gh) = projects.remove(0);
     let worker = if matches!(
         opts.command,
         Action::Serve { .. } | Action::Recover | Action::Run { .. }
@@ -544,6 +578,12 @@ async fn main() -> Result<()> {
         image: opts.image,
         active: Default::default(),
     };
+    let mut managers = vec![m.clone()];
+    managers.extend(projects.into_iter().map(|(project, gh)| Manager {
+        project,
+        gh,
+        ..m.clone()
+    }));
     match opts.command {
         Action::Preflight { .. }
         | Action::Invite { .. }
@@ -553,7 +593,11 @@ async fn main() -> Result<()> {
         | Action::Connect { .. }
         | Action::Init
         | Action::Worker => unreachable!(),
-        Action::Recover => m.recover().await?,
+        Action::Recover => {
+            for manager in managers {
+                manager.recover().await?
+            }
+        }
         Action::Status => println!("{}", serde_json::to_string_pretty(&m.jobs()?)?),
         Action::Doctor => {
             machine::ready(&m.image).await?;
@@ -576,8 +620,10 @@ async fn main() -> Result<()> {
             }
         }
         Action::Serve { port, desktop } => {
-            m.recover().await?;
-            server::serve(m, port, desktop.then(|| root.join("dashboard.url"))).await?
+            for manager in &managers {
+                manager.recover().await?
+            }
+            server::serve(managers, port, desktop.then(|| root.join("dashboard.url"))).await?
         }
     }
     Ok(())
@@ -605,6 +651,9 @@ mod tests {
         let (j, rx) = m.start(Scenario::Check, false).unwrap();
         assert!(m.start(Scenario::Check, false).is_err());
         assert!(m.cancel("other").is_err());
+        let mut other = m.clone();
+        other.project = "example/other".into();
+        assert!(other.cancel(&j.name).is_err());
         assert!(!*rx.borrow());
         m.cancel(&j.name).unwrap();
         assert!(*rx.borrow());
@@ -631,5 +680,6 @@ mod tests {
         let j = Job::new("example/other", Scenario::Check);
         m.save(&j).unwrap();
         assert!(m.jobs().unwrap().is_empty());
+        assert!(m.start(Scenario::Check, false).is_err());
     }
 }

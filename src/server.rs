@@ -22,10 +22,21 @@ struct Assets;
 #[derive(Clone)]
 struct App {
     manager: Manager,
+    projects: std::sync::Arc<Vec<Manager>>,
     host: String,
     secret: String,
 }
-async fn protect(State(app): State<App>, req: Request, next: Next) -> Response {
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Scope {
+    project: Option<String>,
+}
+async fn protect(
+    State(mut app): State<App>,
+    axum::extract::Query(scope): axum::extract::Query<Scope>,
+    mut req: Request,
+    next: Next,
+) -> Response {
     let h = req.headers();
     if h.get(header::HOST).and_then(|v| v.to_str().ok()) != Some(&app.host)
         || h.get(header::ORIGIN)
@@ -42,6 +53,18 @@ async fn protect(State(app): State<App>, req: Request, next: Next) -> Response {
             return StatusCode::UNAUTHORIZED.into_response();
         }
     }
+    if let Some(name) = scope.project {
+        let Some(manager) = app.projects.iter().find(|m| m.project == name) else {
+            return StatusCode::FORBIDDEN.into_response();
+        };
+        app.manager = manager.clone();
+    } else if app.projects.len() > 1
+        && req.method() != axum::http::Method::GET
+        && req.uri().path() != "/api/computers"
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    req.extensions_mut().insert(app);
     let mut res = next.run(req).await;
     let h = res.headers_mut();
     h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
@@ -70,13 +93,16 @@ type Error = (StatusCode, String);
 fn conflict(e: anyhow::Error) -> Error {
     (StatusCode::CONFLICT, e.to_string())
 }
-async fn launch(State(app): State<App>) -> Result<Json<Job>, Error> {
+async fn launch(axum::Extension(app): axum::Extension<App>) -> Result<Json<Job>, Error> {
     begin(app, Scenario::Check, false)
 }
-async fn project(State(app): State<App>) -> Result<Json<Job>, Error> {
+async fn project(axum::Extension(app): axum::Extension<App>) -> Result<Json<Job>, Error> {
     begin(app, Scenario::Project, false)
 }
-async fn remote(State(app): State<App>, Path(kind): Path<String>) -> Result<Json<Job>, Error> {
+async fn remote(
+    axum::Extension(app): axum::Extension<App>,
+    Path(kind): Path<String>,
+) -> Result<Json<Job>, Error> {
     match kind.as_str() {
         "check" => begin(app, Scenario::Check, true),
         "project" => begin(app, Scenario::Project, true),
@@ -93,11 +119,17 @@ fn begin(app: App, scenario: Scenario, remote: bool) -> Result<Json<Job>, Error>
     });
     Ok(Json(job))
 }
-async fn cancel(State(app): State<App>, Path(id): Path<String>) -> Result<StatusCode, Error> {
+async fn cancel(
+    axum::Extension(app): axum::Extension<App>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, Error> {
     app.manager.cancel(&id).map_err(conflict)?;
     Ok(StatusCode::ACCEPTED)
 }
-async fn watch(State(app): State<App>, Path(target): Path<String>) -> Result<StatusCode, Error> {
+async fn watch(
+    axum::Extension(app): axum::Extension<App>,
+    Path(target): Path<String>,
+) -> Result<StatusCode, Error> {
     match target.as_str() {
         "off" => app.manager.disable().map_err(conflict)?,
         "local" | "paired" => app
@@ -125,10 +157,13 @@ enum Change {
         id: uuid::Uuid,
     },
 }
-async fn networks(State(app): State<App>) -> Json<Vec<std::net::Ipv4Addr>> {
+async fn networks(axum::Extension(app): axum::Extension<App>) -> Json<Vec<std::net::Ipv4Addr>> {
     Json(app.manager.computers.networks())
 }
-async fn change(State(app): State<App>, Json(change): Json<Change>) -> Result<StatusCode, Error> {
+async fn change(
+    axum::Extension(app): axum::Extension<App>,
+    Json(change): Json<Change>,
+) -> Result<StatusCode, Error> {
     let m = &app.manager;
     match change {
         Change::Invite { name, ip } => m.computers.begin(name, ip).await.map_err(conflict)?,
@@ -136,12 +171,7 @@ async fn change(State(app): State<App>, Json(change): Json<Change>) -> Result<St
         Change::Cancel => m.computers.cancel().map_err(conflict)?,
         Change::Remove { id } => {
             let active = m.active.lock().unwrap();
-            if active.is_some()
-                || m.jobs()
-                    .map_err(conflict)?
-                    .iter()
-                    .any(|j| j.cleanup != "clean")
-            {
+            if active.is_some() || m.occupied_by().map_err(conflict)?.is_some() {
                 return Err((
                     StatusCode::CONFLICT,
                     "Finish the current check and cleanup before removing a computer.".into(),
@@ -152,23 +182,27 @@ async fn change(State(app): State<App>, Json(change): Json<Change>) -> Result<St
     }
     Ok(StatusCode::NO_CONTENT)
 }
-fn snapshot(m: &Manager) -> anyhow::Result<serde_json::Value> {
+fn snapshot(app: &App) -> anyhow::Result<serde_json::Value> {
+    let m = &app.manager;
+    let projects = app.projects.iter().map(|m| &m.project).collect::<Vec<_>>();
     Ok(
-        json!({"watch":m.watch()?,"pairing":m.computers.status(),"worker":m.computers.worker().map(|w|json!({"id":w.id,"name":w.name,"online":w.online(),"capacity":w.capacity()})),"project":m.project,"jobs":m.jobs()?,"platform":"Ubuntu · ARM64"}),
+        json!({"projects":projects,"occupied":m.occupied_by()?,"watch":m.watch()?,"pairing":m.computers.status(),"worker":m.computers.worker().map(|w|json!({"id":w.id,"name":w.name,"online":w.online(),"capacity":w.capacity()})),"project":m.project,"jobs":m.jobs()?,"platform":"Ubuntu · ARM64"}),
     )
 }
-async fn state(State(app): State<App>) -> Result<Json<serde_json::Value>, Error> {
-    Ok(Json(snapshot(&app.manager).map_err(conflict)?))
+async fn state(
+    axum::Extension(app): axum::Extension<App>,
+) -> Result<Json<serde_json::Value>, Error> {
+    Ok(Json(snapshot(&app).map_err(conflict)?))
 }
-async fn events(State(app): State<App>, ws: WebSocketUpgrade) -> Response {
-    ws.protocols([app.secret]).on_upgrade(move|mut socket|async move{
+async fn events(axum::Extension(app): axum::Extension<App>, ws: WebSocketUpgrade) -> Response {
+    ws.protocols([app.secret.clone()]).on_upgrade(move|mut socket|async move{
         let mut last=String::new();
         let mut tick=tokio::time::interval(Duration::from_millis(600));
         loop{
             tokio::select!{
                 msg=socket.recv()=>if matches!(msg,None|Some(Err(_))|Some(Ok(Message::Close(_)))){break},
                 _=tick.tick()=>{
-                    let Ok(data)=snapshot(&app.manager) else{break};
+                    let Ok(data)=snapshot(&app) else{break};
                     let text=data.to_string();
                     if text!=last{
                         if socket.send(Message::Text(text.clone().into())).await.is_err(){break}
@@ -195,14 +229,17 @@ fn routes(app: App) -> Router {
 }
 /// Bind an authenticated dashboard on a local port. Returns socket and server errors.
 pub(crate) async fn serve(
-    manager: Manager,
+    managers: Vec<Manager>,
     port: u16,
     launcher: Option<std::path::PathBuf>,
 ) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
-    tokio::spawn(manager.clone().monitor());
+    for manager in &managers {
+        tokio::spawn(manager.clone().monitor());
+    }
     let app = App {
-        manager,
+        manager: managers[0].clone(),
+        projects: managers.into(),
         host: listener.local_addr()?.to_string(),
         secret: uuid::Uuid::new_v4().simple().to_string(),
     };

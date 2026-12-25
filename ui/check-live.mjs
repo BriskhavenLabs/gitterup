@@ -33,6 +33,9 @@ try {
   await page.screenshot({path:join(root,'start.png')})
   console.log(root)
   const mode = (view,name) => view.getByRole('button',{name,exact:true})
+  if(process.env.GITTERUP_PROJECT.includes(',')){
+    assert.equal(await page.getByRole('combobox',{name:'Project'}).inputValue(),process.env.GITTERUP_PROJECT.split(',')[0])
+  }
   await mode(page,'Project code').click()
   await mode(page,'Test project').waitFor()
   await mode(page,'This computer').click()
@@ -40,7 +43,16 @@ try {
   await mode(page,activeMode).click()
   await mode(page,project?'Test project':'Git it up!').click()
   await page.getByRole('button',{name:'Stop check'}).waitFor()
-  assert.equal((await fetch(origin+'/api/jobs',{method:'POST',headers:auth})).status,409)
+  const names=process.env.GITTERUP_PROJECT.split(',')
+  const scope=names.length>1?'?project='+encodeURIComponent(names[0]):''
+  assert.equal((await fetch(origin+'/api/jobs'+scope,{method:'POST',headers:auth})).status,409)
+  if(scope){
+    const picker=page.getByRole('combobox',{name:'Project'})
+    await picker.selectOption(names[1])
+    await page.getByText('Waiting for '+names[0],{exact:false}).waitFor()
+    assert.ok(await mode(page,'Git it up!').isDisabled())
+    assert.equal(await mode(page,'Stop check').count(),0)
+  }
   await page.close()
   const other = await browser.newPage({viewport:{width:390,height:844}})
   await other.goto(url)

@@ -5,9 +5,18 @@
   import Machine from './Machine.svelte'
 
   type Job = {worker_id:string|null;automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
-  type Snapshot={pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];watch:{branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
+  type Snapshot={projects?:string[];occupied?:string|null;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];watch:{branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
   const token=location.hash.slice(1)||sessionStorage.getItem('session')||''
-  if(location.hash){sessionStorage.setItem('session',token);history.replaceState(null,'',location.pathname)}
+  if(location.hash){sessionStorage.removeItem('project');sessionStorage.setItem('session',token);history.replaceState(null,'',location.pathname)}
+  let scope=locationScope()
+  function locationScope(){
+    const saved=sessionStorage.getItem('project')
+    return saved?'?project='+encodeURIComponent(saved):''
+  }
+  function switchProject(name:string){
+    sessionStorage.setItem('project',name)
+    location.reload()
+  }
   let data=$state<Snapshot|null>(null)
   let error=$state('')
   let online=$state(false)
@@ -37,7 +46,7 @@
     return seconds<60?seconds+'s':Math.floor(seconds/60)+'m '+seconds%60+'s'
   }
   async function api(path:string,method='GET'){
-    const res=await fetch('/api/'+path,{method,headers:{'X-GitterUp':token}})
+    const res=await fetch('/api/'+path+scope,{method,headers:{'X-GitterUp':token}})
     if(res.status===401)throw Error('Open the dashboard from GitterUp to reconnect.')
     if(!res.ok)throw Error(await res.text()||'Could not reach the manager.')
     return res
@@ -64,7 +73,8 @@
       try{
         data=await (await api('status')).json()
         if(stopped)return
-        ws=new WebSocket('ws://'+location.host+'/api/events',token)
+        if(data?.projects && data.projects.length>1)scope='?project='+encodeURIComponent(data.project)
+        ws=new WebSocket('ws://'+location.host+'/api/events'+scope,token)
         ws.onopen=()=>{online=true;error=''}
         ws.onmessage=e=>{data=JSON.parse(e.data)}
         ws.onclose=()=>{online=false;if(!stopped)timer=window.setTimeout(connect,2000)}
@@ -82,6 +92,16 @@
 </header>
 {#if error}<p class="alert" role="alert">{error}</p>{/if}
 {#if data}
+{#if data.projects && data.projects.length>1}
+  <label class="chooser">Project
+    <select value={data.project} disabled={pending} onchange={e=>switchProject(e.currentTarget.value)}>
+      {#each data.projects as name}<option value={name}>{name}</option>{/each}
+    </select>
+  </label>
+{/if}
+{#if data.occupied && data.occupied!==data.project}
+  <p class="alert" role="status">Waiting for {data.occupied} to finish its check and cleanup.</p>
+{/if}
 <div class="mode" role="group" aria-label="What to check">
   <button aria-pressed={!project} disabled={busy||blocked} onclick={()=>selected='check'}>{data.worker?'Machine check':'This computer'}</button>
   <button aria-pressed={project} disabled={busy||blocked} onclick={()=>selected='project'}>Project code</button>
@@ -98,7 +118,7 @@
         {/each}
       </ol>
     {/if}
-    <button class={{busy}} onclick={action} disabled={pending||!online||(!busy&&offline)||blocked||current?.stage==='cleaning'||current?.stage==='cancelling'}>
+    <button class={{busy}} onclick={action} disabled={pending||!online||Boolean(data.occupied && data.occupied!==data.project)||(!busy&&offline)||blocked||current?.stage==='cleaning'||current?.stage==='cancelling'}>
       {#if pending}<LoaderCircle size={19}/>{:else if busy}<CircleStop size={19}/>{:else}<ArrowUp size={21} strokeWidth={2.7}/>{/if}
       {busy?'Stop check':current?'Run again':project?'Test project':'Git it up!'}
     </button>
@@ -158,3 +178,8 @@
 </section>
 {/if}
 </div>
+
+<style>
+  .chooser {display:flex;align-items:center;gap:1rem;margin:1rem 0;font-weight:600}
+  .chooser select {min-width:0;flex:1;border:1px solid #cbc4bd;border-radius:12px;padding:.65rem;background:white;color:#25231f;font:inherit}
+</style>

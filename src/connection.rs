@@ -23,6 +23,10 @@ pub(crate) struct Selection {
     pub(crate) app: Registration,
     pub(crate) installation: u64,
     pub(crate) project: String,
+    #[serde(default)]
+    pub(crate) additional: Vec<String>,
+    #[serde(default)]
+    pub(crate) ids: std::collections::BTreeMap<String, u64>,
 }
 
 #[derive(Clone)]
@@ -69,14 +73,18 @@ pub(crate) fn client() -> Result<Client> {
 fn claims(id: u64, time: u64) -> Value {
     json!({"iat":time.saturating_sub(60),"exp":time+540,"iss":id.to_string()})
 }
-fn scope(project: Option<&str>) -> Result<Value> {
+fn scope(project: Option<(&str, Option<u64>)>) -> Result<Value> {
     match project {
         None => Ok(json!({"permissions":{"metadata":"read"}})),
-        Some(repo) => {
+        Some((repo, id)) => {
             ensure!(crate::github::valid_repo(repo), "Invalid project");
-            Ok(
-                json!({"repositories":[repo.split_once('/').unwrap().1],"permissions":{"contents":"read","administration":"write","actions":"write","metadata":"read"}}),
-            )
+            let mut body = json!({"permissions":{"contents":"read","administration":"write","actions":"write","metadata":"read"}});
+            if let Some(id) = id {
+                body["repository_ids"] = json!([id]);
+            } else {
+                body["repositories"] = json!([repo.split_once('/').unwrap().1]);
+            }
+            Ok(body)
         }
     }
 }
@@ -95,7 +103,7 @@ impl Registration {
         &self,
         client: &Client,
         installation: u64,
-        project: Option<&str>,
+        project: Option<(&str, Option<u64>)>,
     ) -> Result<String> {
         let value: Value = client
             .post(format!(
@@ -115,7 +123,7 @@ impl Registration {
             .to_owned())
     }
     /// Return the installation ID and all eligible private projects. Fail if access is incomplete.
-    pub(crate) async fn projects(&self) -> Result<(u64, Vec<String>)> {
+    pub(crate) async fn projects(&self) -> Result<(u64, Vec<(String, u64)>)> {
         let client = client()?;
         let installs: Vec<Value> = client
             .get("https://api.github.com/app/installations")
@@ -154,14 +162,17 @@ impl Registration {
                     && crate::github::valid_repo(name)
                     && name.split_once('/').unwrap().0 == self.owner.login
                 {
-                    names.push(name.to_owned());
+                    names.push((
+                        name.to_owned(),
+                        row["id"].as_u64().context("Missing repository ID")?,
+                    ));
                 }
             }
             if rows.len() < 100 {
                 break;
             }
         }
-        names.sort_by_key(|n| n.to_ascii_lowercase());
+        names.sort_by_key(|n| n.0.to_ascii_lowercase());
         names.dedup();
         Ok((id, names))
     }
@@ -173,6 +184,35 @@ impl Selection {
         Ok(serde_json::from_slice(
             &std::fs::read(root.join("project.json")).context("Connect a project first")?,
         )?)
+    }
+    /// Return a client configuration for one name from the installation.
+    /// Reject missing IDs except for older, single-project configuration files.
+    pub(crate) fn scoped(&self, name: &str) -> Result<Self> {
+        ensure!(
+            name == self.project || self.additional.iter().any(|n| n == name),
+            "Project is not selected"
+        );
+        ensure!(
+            name.split_once('/')
+                .is_some_and(|(owner, _)| owner == self.app.owner.login),
+            "Project owner changed"
+        );
+        let mut ids = std::collections::BTreeMap::new();
+        if let Some(id) = self.ids.get(name) {
+            ids.insert(name.to_owned(), *id);
+        } else {
+            ensure!(
+                self.additional.is_empty() && self.ids.is_empty(),
+                "Missing project identity. Connect your projects again."
+            );
+        }
+        Ok(Self {
+            app: self.app.clone(),
+            installation: self.installation,
+            project: name.to_owned(),
+            additional: vec![],
+            ids,
+        })
     }
     /// Make an empty token cache for this installation and selected repository.
     pub(crate) fn access(self) -> Access {
@@ -194,7 +234,14 @@ impl Access {
         }
         let s = &self.selection;
         let start = std::time::Instant::now();
-        let token = s.app.mint(client, s.installation, Some(&s.project)).await?;
+        let token = s
+            .app
+            .mint(
+                client,
+                s.installation,
+                Some((&s.project, s.ids.get(&s.project).copied())),
+            )
+            .await?;
         *cache = Some((start, token.clone()));
         Ok(token)
     }
@@ -210,10 +257,26 @@ mod tests {
             json!({"permissions":{"metadata":"read"}})
         );
         assert_eq!(
-            scope(Some("example/alpha")).unwrap()["repositories"],
+            scope(Some(("example/alpha", None))).unwrap()["repositories"],
             json!(["alpha"])
         );
-        assert!(scope(Some("example/alpha/beta")).is_err());
+        assert!(scope(Some(("example/alpha/beta", None))).is_err());
+        let pinned = scope(Some(("example/alpha", Some(42)))).unwrap();
+        assert_eq!(pinned["repository_ids"], json!([42]));
+        assert!(pinned.get("repositories").is_none());
+    }
+    #[test]
+    fn legacy_and_multiple_project_scope() {
+        let mut selection:Selection=serde_json::from_value(json!({"app":{"id":1,"slug":"sample","owner":{"login":"example"}},"installation":2,"project":"example/alpha"})).unwrap();
+        assert!(selection.scoped("example/alpha").is_ok());
+        assert!(selection.scoped("example/beta").is_err());
+        selection.additional.push("example/beta".into());
+        assert!(selection.scoped("example/beta").is_err());
+        selection.ids.insert("example/beta".into(), 9);
+        selection.ids.insert("example/alpha".into(), 8);
+        let beta = selection.scoped("example/beta").unwrap();
+        assert_eq!(beta.ids.len(), 1);
+        assert_eq!(beta.ids["example/beta"], 9);
     }
     #[test]
     fn signing_window_accounts_for_clock_skew() {
