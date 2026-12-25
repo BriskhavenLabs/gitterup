@@ -48,14 +48,15 @@
   let machine=$derived(busy?current?.worker_name:remote?data?.worker?.name:null)
   let offline=$derived(remote&&!data?.worker?.online)
   let blocked=$derived(current?.cleanup==='blocked')
+  let releasing=$derived(current?.stage==='releasing' && busy)
   const stages:Record<string,string>={checking:'Checking access',preparing:'Preparing a clean computer',dispatching:'Sending the check to GitHub',connecting:'Connecting to GitHub',queued:'Waiting for GitHub',running:'Running your check',cleaning:'Removing the temporary computer',cancelling:'Stopping the check'}
-  const progress:Record<string,string>={checking:'Checking access',preparing:'Preparing',dispatching:'Sending',connecting:'Connecting',queued:'Waiting',running:'Running',cleaning:'Cleaning up',cancelling:'Stopping'}
+  const progress:Record<string,string>={checking:'Checking access',preparing:'Preparing',dispatching:'Sending',connecting:'Connecting',queued:'Waiting',running:'Running',cleaning:'Cleaning up',releasing:'Waiting for GitHub',cancelling:'Stopping'}
   const results:Record<string,string>={success:'Passed',failure:'Failed',cancelled:'Stopped',interrupted:'Interrupted',error:'Could not run'}
-  let title=$derived(recovering?'Verifying cleanup':busy?stages[current!.stage]:blocked?'Cleanup needs attention':offline?'Computer offline':current?.result==='success'?'Your check passed':current?.result==='failure'?'The check failed':current?.result==='cancelled'?'Check stopped':current?'Check interrupted':'Ready to run?')
+  let title=$derived(releasing?'Waiting for GitHub':recovering?'Verifying cleanup':busy?stages[current!.stage]:blocked?'Cleanup needs attention':offline?'Computer offline':current?.result==='success'?'Your check passed':current?.result==='failure'?'The check failed':current?.result==='cancelled'?'Check stopped':current?'Check interrupted':'Ready to run?')
   const phaseNames=['Prepare', 'Connect', 'Run', 'Clean up']
-  const phaseIndex:Record<string,number>={checking:0,preparing:0,dispatching:1,connecting:1,queued:1,running:2,cleaning:3}
+  const phaseIndex:Record<string,number>={checking:0,preparing:0,dispatching:1,connecting:1,queued:1,running:2,cleaning:3,releasing:3}
   const description=$derived(offline?'The selected computer is offline. Wait for it to reconnect.':project?'Build the interface and test the latest code on GitHub. Nothing will be published or deployed.':'Build and run a small test program on '+(machine||'this computer')+'. Your project stays unchanged.')
-  let caption=$derived(recovering?'Verifying the temporary computer was removed and waiting for GitHub to release the runner. This can take several minutes.':blocked?(offline?'Reconnect this computer before retrying cleanup.':'Retry cleanup to release this computer. This won’t start another check.'):busy&&current?.stage==='running'&&current.step_name?current.step_name+'…':busy?'You can close this window. The check will continue on '+(machine||'this computer')+'.':offline?description:current?.detail || (current?.result==='success'?(project?'The interface built and the project tests passed. Cleanup is complete.':'The test program ran successfully. The temporary computer was removed.'):current?.result==='failure'?'Open the run below to see which step failed. The temporary computer was removed.':current?.result==='cancelled'?'The check was stopped. You can start a fresh check when you’re ready.':description))
+  let caption=$derived(releasing?'The temporary computer is gone. GitHub can take a few minutes to release it. We’ll keep checking automatically.':recovering?'Checking the previous run and removing its temporary computer.':blocked?(offline?'Reconnect this computer before retrying cleanup.':'Retry cleanup to release this computer. This won’t start another check.'):busy&&current?.stage==='running'&&current.step_name?current.step_name+'…':busy?'You can close this window. The check will continue on '+(machine||'this computer')+'.':offline?description:current?.detail || (current?.result==='success'?(project?'The interface built and the project tests passed. Cleanup is complete.':'The test program ran successfully. The temporary computer was removed.'):current?.result==='failure'?'Open the run below to see which step failed. The temporary computer was removed.':current?.result==='interrupted'?'The manager restarted before the check finished. Cleanup is complete. Choose Run again to start a new check.':current?.result==='cancelled'?'The check was stopped. You can start a fresh check when you’re ready.':description))
   function duration(job:Job){
     if(!job.finished)return 'In progress'
     const seconds=job.finished-job.started
@@ -155,9 +156,9 @@
         {/each}
       </ol>
     {/if}
-    <button class={{busy}} onclick={action} disabled={pending||!online||Boolean(occupied && !activeJob)||recovering||(!busy&&(offline||(!blocked&&paused)))||(busy&&(current?.stage==='cleaning'||current?.stage==='cancelling'))}>
+    <button class={{busy}} onclick={action} disabled={pending||!online||Boolean(occupied && !activeJob)||recovering||releasing||(!busy&&(offline||(!blocked&&paused)))||(busy&&(current?.stage==='cleaning'||current?.stage==='cancelling'))}>
       {#if pending}<LoaderCircle size={19}/>{:else if busy}<CircleStop size={19}/>{:else}<ArrowUp size={21} strokeWidth={2.7}/>{/if}
-      {recovering?'Cleaning up…':blocked?'Retry cleanup':busy?'Stop check':current?'Run again':project?'Test project':'Git it up!'}
+      {recovering||releasing?'Cleaning up…':blocked?'Retry cleanup':busy?'Stop check':current?'Run again':project?'Test project':'Git it up!'}
     </button>
   </div>
   <div class="art"><Machine running={busy} passed={current?.result==='success'}/></div>

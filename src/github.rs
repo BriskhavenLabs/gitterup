@@ -54,6 +54,12 @@ pub(crate) fn valid_repo(repo: &str) -> bool {
 }
 
 impl Github {
+    /// Point test requests at a loopback listener on the supplied port. Infallible.
+    #[cfg(test)]
+    pub(crate) fn use_test_server(&mut self, port: u16) {
+        self.base = format!("http://127.0.0.1:{port}");
+    }
+
     /// Return the storage key for this authorization, preserving the supplied
     /// project name for developer credentials. No network access or errors.
     pub(crate) fn storage_key(&self, project: &str) -> String {

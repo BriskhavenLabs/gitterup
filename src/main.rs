@@ -501,26 +501,33 @@ impl Manager {
             tokio::select! {_=sleep(Duration::from_secs(3))=>{},_=stop.changed()=>{}}
         }
     }
+    async fn dispose_guest(&self, job: &Job) -> Result<()> {
+        if let Some(id) = job.worker_id {
+            let worker = self.paired(id)?;
+            for _ in 0..45 {
+                if let Ok(current) = worker.assignment() {
+                    return current
+                        .request(link::Command::Dispose(job.name.clone()))
+                        .await;
+                }
+                sleep(Duration::from_secs(1)).await;
+            }
+            bail!("Reconnect the paired computer to verify cleanup")
+        }
+        machine::dispose(&job.name).await
+    }
     async fn finish(&self, job: &mut Job) -> Result<()> {
         job.finished = None;
         job.cleanup = "pending".into();
         self.step(job, "cleaning")?;
+        // The guest and the GitHub registration have separate lifetimes.
+        // Keep the slot reserved until both operations have completed.
+        let registration = job.clone();
         let dispose = async {
-            if let Some(id) = job.worker_id {
-                let worker = self.paired(id)?;
-                for _ in 0..45 {
-                    if let Ok(current) = worker.assignment() {
-                        return current
-                            .request(link::Command::Dispose(job.name.clone()))
-                            .await;
-                    }
-                    sleep(Duration::from_secs(1)).await;
-                }
-                bail!("Reconnect the paired computer to verify cleanup")
-            }
-            machine::dispose(&job.name).await
+            self.dispose_guest(job).await?;
+            self.step(job, "releasing")
         };
-        let (guest, runner) = tokio::join!(dispose, self.gh.remove(job));
+        let (guest, runner) = tokio::join!(dispose, self.gh.remove(&registration));
         if let Err(e) = guest.and(runner) {
             eprintln!("Cleanup failed: {e}");
             job.cleanup = "blocked".into();

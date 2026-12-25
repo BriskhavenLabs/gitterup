@@ -62,3 +62,13 @@ Verify the expected job history and worker connection before resuming checks. Ke
 With the [development build](README.md#build-from-source) and browser test dependencies installed, set `COMPOSE_PROJECT_NAME=gu-trial-local` in the environment before starting an empty stack on the default ports. For an offline check, use a file containing the word `offline` and a fictional project. Run `(cd ui && node check-compose.mjs)`. It pairs a temporary native worker, restarts the manager, verifies reconnection and removes the pairing. Add `--live` only with a prepared worker, a real credential and an authorized private test project. This dispatches a machine check and verifies the saved result after restart.
 
 Add `--restore` to exercise backup and recovery on a new temporary volume. This stops the trial manager, restores its data into a second stack, verifies history and reconnection, then deletes the second stack. The original trial stays stopped and retains its pairing. Discard its volume only after confirming the trial is complete and no jobs need cleanup.
+
+## Check recovery with a worker on another Mac
+
+Use a disposable manager, a separate prepared worker and an authorized test project with the [project workflow](.github/workflows/gitterup-project.yml). Keep automatic checks off. This test deliberately interrupts one build. Never use a manager that serves other work for this test.
+
+1. Set the private worker address as described above and pair the second Mac. Select **Project code**, then **Test project**.
+2. Wait for **Running your check**. Open the run from its history entry and record its number. On the manager host, run `docker compose stop -t 0 manager`. This stops the manager immediately.
+3. Leave the manager stopped. On the worker, run `limactl list` and confirm the new temporary machine disappears. The prepared template should remain.
+4. Run `docker compose start manager`. Get the new private link with `docker compose exec -T manager cat /data/dashboard.url`. Expect the same run in history. While GitHub releases the runner, **Waiting for GitHub** can remain visible for several minutes. The worker stays reserved.
+5. Confirm cleanup shows **Verified**, the project has no leftover runner from this run and no duplicate build started. Select **Machine check**, then **Git it up!** to verify the same worker can complete a fresh check.

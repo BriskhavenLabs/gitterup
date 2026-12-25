@@ -509,6 +509,69 @@ mod tests {
         drop(m);
         assert!(task.await.unwrap().is_err());
     }
+    #[tokio::test]
+    async fn guest_removal_does_not_free_the_slot_before_github_releases_it() {
+        use tokio::sync::Notify;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut manager = crate::tests::fixture();
+        manager
+            .gh
+            .use_test_server(listener.local_addr().unwrap().port());
+        let release = Arc::new(Notify::new());
+        let gate = release.clone();
+        let routes = axum::Router::new().route(
+            "/actions/runners",
+            axum::routing::get(move || {
+                let gate = gate.clone();
+                async move {
+                    gate.notified().await;
+                    axum::Json(serde_json::json!({"runners":[]}))
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        let (tx, mut rx) = mpsc::channel(1);
+        let worker = Link {
+            listener: None,
+            capacity: Default::default(),
+            id: Uuid::new_v4(),
+            name: "Example".into(),
+            channel: Arc::new(Mutex::new(Some(tx))),
+        };
+        manager.computers = pairing::Computers::new(Default::default(), Some(worker), None);
+        let (mut job, _) = manager.start(crate::Scenario::Project, true).unwrap();
+        job.result = Some("interrupted".into());
+        let mut finishing = job.clone();
+        let copy = manager.clone();
+        let task = tokio::spawn(async move { copy.finish(&mut finishing).await.unwrap() });
+        let (cmd, ack) = timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(cmd, Command::Dispose(name) if name == job.name));
+        assert_eq!(manager.jobs().unwrap()[0].stage, "cleaning");
+        ack.send(true).unwrap();
+        timeout(Duration::from_secs(3), async {
+            while manager.jobs().unwrap()[0].stage != "releasing" {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(manager.jobs().unwrap()[0].cleanup, "pending");
+        assert_eq!(manager.occupancy().unwrap().len(), 1);
+        assert!(manager.start(crate::Scenario::Check, true).is_err());
+        release.notify_one();
+        timeout(Duration::from_secs(3), task)
+            .await
+            .unwrap()
+            .unwrap();
+        manager.release(&job);
+        assert!(manager.occupancy().unwrap().is_empty());
+        assert_eq!(manager.jobs().unwrap()[0].cleanup, "clean");
+        assert!(manager.start(crate::Scenario::Check, true).is_ok());
+        server.abort();
+    }
     #[test]
     fn separate_computers_hold_independent_reservations() {
         let (tx, _rx) = mpsc::channel(1);
