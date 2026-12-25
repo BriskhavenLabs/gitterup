@@ -224,6 +224,12 @@ impl Selection {
 }
 
 impl Access {
+    /// Return the selected repository ID, or None for a legacy connection.
+    /// Reads only saved settings and cannot fail.
+    pub(crate) fn project_id(&self) -> Option<u64> {
+        self.selection.ids.get(&self.selection.project).copied()
+    }
+
     /// Build the local database key for this authorization. Uses only public
     /// identifiers and the project name, with no credentials or network calls.
     pub(crate) fn storage_key(&self) -> String {
@@ -232,7 +238,7 @@ impl Access {
             "app:{}:{}:{}:{}",
             s.app.id,
             s.installation,
-            s.ids.get(&s.project).copied().unwrap_or(0),
+            self.project_id().unwrap_or(0),
             s.project
         )
     }
@@ -243,7 +249,7 @@ impl Access {
         self.cached(s.app.mint(
             client,
             s.installation,
-            Some((&s.project, s.ids.get(&s.project).copied())),
+            Some((&s.project, self.project_id())),
         ))
         .await
     }

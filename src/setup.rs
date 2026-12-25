@@ -195,18 +195,18 @@ async fn projects(State(s): State<Setup>) -> Response {
         r#"<p>Check the app installation and project access on GitHub.</p><a href="{}">Try again</a>"#,
         s.path
     );
-    let Ok((_, names)) = app.projects().await else {
+    let Ok((installation, names)) = app.projects().await else {
         return page("Can’t reach your projects", &retry);
     };
     if names.is_empty() {
         return page("No active private projects yet", &retry);
     }
-    picker(&names, &s.path)
+    picker(&names, &s.path, installation)
 }
-fn picker(names: &[(String, u64)], path: &str) -> Response {
-    let options:String=names.iter().map(|(n,id)| format!(r#"<label style="display:block;padding:8px"><input type="checkbox" name="project" value="{id}"> {n}</label>"#)).collect();
+fn picker(names: &[(String, u64)], path: &str, installation: u64) -> Response {
+    let options:String=names.iter().map(|(n,id)| format!(r#"<label style="display:block;padding:8px"><input type="checkbox" name="project" value="{installation}:{id}:{n}"> {n}</label>"#)).collect();
     let count = names.len();
-    let all = hidden(names);
+    let all = hidden(names, installation);
     page(
         "Choose projects",
         &format!(
@@ -217,11 +217,11 @@ fn picker(names: &[(String, u64)], path: &str) -> Response {
     )
 }
 
-fn review(names: &[(String, u64)], path: &str) -> Response {
+fn review(names: &[(String, u64)], path: &str, installation: u64) -> Response {
     let count = names.len();
     let list: String = names
         .iter()
-        .map(|(n, id)| format!(r#"<li>{n}<input type="hidden" name="project" value="{id}"></li>"#))
+        .map(|(n, id)| format!(r#"<li>{n}<input type="hidden" name="project" value="{installation}:{id}:{n}"></li>"#))
         .collect();
     page(
         "Connect these projects?",
@@ -247,42 +247,114 @@ fn preview() -> String {
     )
 }
 
-fn hidden(names: &[(String, u64)]) -> String {
+fn hidden(names: &[(String, u64)], installation: u64) -> String {
     names
         .iter()
-        .map(|(_, id)| format!(r#"<input type="hidden" name="project" value="{id}">"#))
+        .map(|(n, id)| {
+            format!(r#"<input type="hidden" name="project" value="{installation}:{id}:{n}">"#)
+        })
         .collect()
 }
-fn starter(project: &str, branch: &str, path: &str, choices: &[(String, u64)]) -> Result<String> {
-    let editor =
-        crate::github::editor(project, branch, crate::Scenario::Check)?.replace('&', "&amp;");
-    let fields = hidden(choices);
-    let preview = preview();
-    Ok(format!(
-        r#"<p>GitHub couldn’t find a machine check in <b>{project}</b>. This file lets GitterUp start a small test when you ask. It doesn’t read your code, publish anything or run automatically.</p>
-{preview}
-<p>Open the editor and review the file. If the editor is empty, copy the preview above. Save it using your usual review process. If the file already exists, keep it and check access instead.</p>
-<a target="_blank" rel="noopener noreferrer" href="{editor}">Review on GitHub ↗</a>
-<p>Once the file is on the default branch, return here.</p>
-<form method="post" action="{path}/choose">{fields}<button>Check again</button></form>"#
-    ))
+// A project is eligible only after the exact workflow and its identity pass.
+#[derive(Default)]
+struct Readiness {
+    ready: Projects,
+    missing: Vec<(String, String)>,
+    changed: Vec<String>,
+    unavailable: Vec<String>,
+}
+impl Readiness {
+    fn record(&mut self, choice: &(String, u64), result: Result<(String, String, u64)>) {
+        let name = &choice.0;
+        match result {
+            Ok((_, _, id)) if id == choice.1 => self.ready.push(choice.clone()),
+            Err(error) => match error.downcast_ref::<WorkflowIssue>() {
+                Some(WorkflowIssue::Missing(branch)) => {
+                    if let Ok(url) = crate::github::editor(name, branch, Scenario::Check) {
+                        self.missing.push((name.clone(), url.replace('&', "&amp;")));
+                    } else {
+                        self.unavailable.push(name.clone());
+                    }
+                }
+                Some(WorkflowIssue::Changed) => self.changed.push(name.clone()),
+                None => self.unavailable.push(name.clone()),
+            },
+            _ => self.unavailable.push(name.clone()),
+        }
+    }
+
+    fn report(&self, path: &str, installation: u64, choices: &[(String, u64)]) -> Response {
+        let mut body =
+            String::from("<p>Your selection is still pending. Nothing changed on GitHub.</p>");
+        if !self.ready.is_empty() {
+            let count = self.ready.len();
+            let fields = hidden(&self.ready, installation);
+            body.push_str(&format!("<h2>Ready ({count})</h2><ul>"));
+            for (name, _) in &self.ready {
+                body.push_str(&format!("<li>{name}</li>"));
+            }
+            body.push_str(&format!(r#"</ul><p>Anyone using this dashboard can run checks on these projects. Add the others later under Manage projects.</p>
+<form method="post" action="{path}/choose">{fields}<button name="confirm" value="yes">Connect ready projects</button></form>"#));
+        }
+        if !self.missing.is_empty() {
+            body.push_str("<h2>Add a machine check</h2><p>Review each file on GitHub and save it using your usual review process. If the editor opens empty, copy the starter check below. This check runs only when requested and does not read your code. If the file already exists, check access instead.</p>");
+            for (name, url) in &self.missing {
+                body.push_str(&format!(r#"<a target="_blank" rel="noopener noreferrer" href="{url}">Review {name} on GitHub ↗</a>"#));
+            }
+        }
+        if !self.changed.is_empty() {
+            body.push_str("<h2>Different check file</h2><p>Ask the project owner to compare these files with the starter check before making changes.</p><ul>");
+            for name in &self.changed {
+                body.push_str(&format!("<li>{name}</li>"));
+            }
+            body.push_str("</ul>");
+        }
+        if !self.missing.is_empty() || !self.changed.is_empty() {
+            body.push_str(&preview());
+        }
+        if !self.unavailable.is_empty() {
+            body.push_str("<h2>Couldn’t verify access</h2><p>Check your connection, the app’s permissions and the default branch for each project.</p><ul>");
+            for name in &self.unavailable {
+                body.push_str(&format!("<li>{name}</li>"));
+            }
+            body.push_str("</ul>");
+        }
+        let fields = hidden(choices, installation);
+        body.push_str(&format!(r#"<p>When all selected projects are ready, try again. Automatic checks stay off.</p>
+<form method="post" action="{path}/choose">{fields}<button name="confirm" value="yes">Check again and connect all selected projects</button></form>
+<form method="post" action="{path}/projects"><button>Change selection</button></form>"#));
+        page("Review project setup", &body)
+    }
 }
 
 type Projects = Vec<(String, u64)>;
 
-// Resolve exactly the submitted repository IDs against the fresh list. The
+// Bind consent to installation, project ID and displayed name. The
 // order comes from discovery, including when the form fields arrive out of order.
 fn selection(
     names: &[(String, u64)],
+    installation: u64,
     fields: Vec<(String, String)>,
 ) -> Result<(Projects, bool), StatusCode> {
-    let mut ids = std::collections::HashSet::new();
+    let mut ids = std::collections::HashMap::new();
     let mut confirmed = false;
     for (key, value) in fields {
         match key.as_str() {
             "project" => {
-                let id = value.parse::<u64>().map_err(|_| StatusCode::BAD_REQUEST)?;
-                if !ids.insert(id) {
+                let mut parts = value.splitn(3, ':');
+                let account = parts
+                    .next()
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .ok_or(StatusCode::BAD_REQUEST)?;
+                let id = parts
+                    .next()
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .ok_or(StatusCode::BAD_REQUEST)?;
+                let name = parts.next().ok_or(StatusCode::BAD_REQUEST)?;
+                if account != installation {
+                    return Err(StatusCode::FORBIDDEN);
+                }
+                if ids.insert(id, name.to_owned()).is_some() {
                     return Err(StatusCode::BAD_REQUEST);
                 }
             }
@@ -290,12 +362,12 @@ fn selection(
             _ => return Err(StatusCode::BAD_REQUEST),
         }
     }
-    let choices = names
+    let choices: Projects = names
         .iter()
-        .filter(|(_, id)| ids.remove(id))
+        .filter(|(name, id)| ids.get(id) == Some(name))
         .cloned()
         .collect();
-    if !ids.is_empty() {
+    if choices.len() != ids.len() {
         return Err(StatusCode::FORBIDDEN);
     }
     Ok((choices, confirmed))
@@ -308,7 +380,7 @@ async fn choose(State(s): State<Setup>, Form(fields): Form<Vec<(String, String)>
     let Ok((installation, names)) = app.projects().await else {
         return page("Access changed", "Go back and refresh your projects.");
     };
-    let (choices, confirmed) = match selection(&names, fields) {
+    let (choices, confirmed) = match selection(&names, installation, fields) {
         Ok(value) => value,
         Err(StatusCode::FORBIDDEN) => {
             return page(
@@ -322,10 +394,10 @@ async fn choose(State(s): State<Setup>, Form(fields): Form<Vec<(String, String)>
         Err(status) => return status.into_response(),
     };
     if choices.is_empty() {
-        return picker(&names, &s.path);
+        return picker(&names, &s.path, installation);
     }
     if !confirmed {
-        return review(&choices, &s.path);
+        return review(&choices, &s.path, installation);
     }
     let mut selected = Selection {
         app,
@@ -334,40 +406,26 @@ async fn choose(State(s): State<Setup>, Form(fields): Form<Vec<(String, String)>
         ids: Default::default(),
         additional: Vec::new(),
     };
-    for (name, id) in &choices {
+    let mut checks = Readiness::default();
+    for choice in &choices {
+        let (name, id) = choice;
         selected.ids.clear();
         selected.ids.insert(name.clone(), *id);
         selected.project.clone_from(name);
         let Ok(gh) = Github::installed(selected.clone()) else {
             return StatusCode::BAD_REQUEST.into_response();
         };
-        if let Err(error) = gh.inspect(Scenario::Check).await {
-            let retry = format!(
-                r#"<form method="post" action="{}/projects"><button>Change selection</button></form>"#,
-                s.path
+        let Ok(result) = tokio::time::timeout_at(s.expires, gh.inspect(Scenario::Check)).await
+        else {
+            return page(
+                "Setup expired",
+                "Reopen setup and choose fewer projects at a time.",
             );
-            return match error.downcast_ref::<WorkflowIssue>() {
-                Some(WorkflowIssue::Missing(branch)) => {
-                    match starter(&selected.project, branch, &s.path, &choices) {
-                        Ok(body) => page("Add a machine check", &format!("{body}{retry}")),
-                        Err(_) => page("Check the project name", &retry),
-                    }
-                }
-                Some(WorkflowIssue::Changed) => page(
-                    "This check is different",
-                    &format!(
-                        "The existing machine check in {name} needs review. We left it unchanged. Ask the project owner to compare it with the starter file before continuing.{}{retry}",
-                        preview()
-                    ),
-                ),
-                None => page(
-                    "Can’t verify this project",
-                    &format!(
-                        "Check your connection and the app’s access to {name}. Make sure the project has a default branch.{retry}"
-                    ),
-                ),
-            };
-        }
+        };
+        checks.record(choice, result);
+    }
+    if checks.ready.len() != choices.len() {
+        return checks.report(&s.path, installation, &choices);
     }
     selected.ids = choices.iter().cloned().collect();
     let mut choices: Vec<_> = choices.into_iter().map(|(name, _)| name).collect();
@@ -504,15 +562,17 @@ mod tests {
         let request = Request::builder()
             .method("POST")
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(axum::body::Body::from("project=2&project=1"))
+            .body(axum::body::Body::from(
+                "project=7:2:example/beta&project=7:1:example/alpha",
+            ))
             .unwrap();
         let Form(mut fields) = Form::<Vec<(String, String)>>::from_request(request, &())
             .await
             .unwrap();
-        let (choices, confirmed) = selection(&names, fields.clone()).unwrap();
+        let (choices, confirmed) = selection(&names, 7, fields.clone()).unwrap();
         assert!(!confirmed);
         assert_eq!(choices, names[..2]);
-        let response = review(&choices, "/setup");
+        let response = review(&choices, "/setup", 7);
         let bytes = axum::body::to_bytes(response.into_body(), 16000)
             .await
             .unwrap();
@@ -520,26 +580,95 @@ mod tests {
         assert!(html.contains("Projects selected <b>2</b>"));
         assert!(!html.contains("example/new"));
         fields.push(("confirm".into(), "yes".into()));
-        assert_eq!(selection(&names, fields.clone()).unwrap(), (choices, true));
         assert_eq!(
-            selection(&names[1..], fields.clone()).unwrap_err(),
+            selection(&names, 7, fields.clone()).unwrap(),
+            (choices, true)
+        );
+        assert_eq!(
+            selection(&names[1..], 7, fields.clone()).unwrap_err(),
             StatusCode::FORBIDDEN
         );
-        fields.push(("project".into(), "2".into()));
         assert_eq!(
-            selection(&names, fields).unwrap_err(),
+            selection(&names, 8, fields.clone()).unwrap_err(),
+            StatusCode::FORBIDDEN
+        );
+        let mut renamed = names.clone();
+        renamed[0].0 = "example/renamed".into();
+        assert_eq!(
+            selection(&renamed, 7, fields.clone()).unwrap_err(),
+            StatusCode::FORBIDDEN
+        );
+        fields.push(("project".into(), "7:2:example/beta".into()));
+        assert_eq!(
+            selection(&names, 7, fields).unwrap_err(),
             StatusCode::BAD_REQUEST
         );
     }
-    #[test]
-    fn starter_preserves_exact_file_and_escapes_branch() {
-        let preview = starter(
-            "example/site",
-            "feature/test&next",
-            "/local",
-            &[("example/site".into(), 41), ("example/other".into(), 42)],
-        )
-        .unwrap();
+    #[tokio::test]
+    async fn mixed_projects_offer_only_verified_names_and_preserve_the_starter() {
+        let names: Projects = vec![
+            ("example/site".into(), 41),
+            ("example/other".into(), 42),
+            ("example/different".into(), 43),
+            ("example/blocked".into(), 44),
+            ("example/moved".into(), 45),
+        ];
+        let mut report = Readiness::default();
+        report.record(
+            &names[0],
+            Err(WorkflowIssue::Missing("feature/test&next".into()).into()),
+        );
+        report.record(&names[1], Ok(("main".into(), "commit".into(), 42)));
+        report.record(&names[2], Err(WorkflowIssue::Changed.into()));
+        report.record(&names[3], Err(anyhow::anyhow!("private error")));
+        report.record(&names[4], Ok(("main".into(), "commit".into(), 99)));
+        let failed = Readiness {
+            unavailable: vec!["example/site".into()],
+            ..Default::default()
+        };
+        let empty =
+            axum::body::to_bytes(failed.report("/local", 7, &names[..1]).into_body(), 32000)
+                .await
+                .unwrap();
+        assert!(
+            !std::str::from_utf8(&empty)
+                .unwrap()
+                .contains("Connect ready projects")
+        );
+        let page = report.report("/local", 7, &names);
+        let bytes = axum::body::to_bytes(page.into_body(), 32000).await.unwrap();
+        let preview = std::str::from_utf8(&bytes).unwrap();
+        // The browser test requests the same HTML used by this test. Never
+        // serve a test route or include these fictional projects in a build.
+        if let Some(folder) = std::env::var_os("GITTERUP_TEST_PAGES") {
+            use std::io::Write;
+            for (name, response) in [
+                ("choose", picker(&names, "/local", 7)),
+                ("review", review(&names, "/local", 7)),
+                ("report", report.report("/local", 7, &names)),
+            ] {
+                let bytes = axum::body::to_bytes(response.into_body(), 32000)
+                    .await
+                    .unwrap();
+                std::fs::File::create_new(PathBuf::from(&folder).join(name))
+                    .unwrap()
+                    .write_all(&bytes)
+                    .unwrap();
+            }
+        }
+        let mut forms = preview
+            .split("<form ")
+            .skip(1)
+            .map(|f| f.split("</form>").next().unwrap());
+        let ready = forms.next().unwrap();
+        assert!(ready.contains("7:42:example/other"));
+        assert_eq!(ready.matches("name=\"project\"").count(), 1);
+        assert!(ready.contains("Connect ready projects"));
+        assert_eq!(forms.next().unwrap().matches("name=\"project\"").count(), 5);
+        assert_eq!(preview.matches("href=").count(), 1);
+        assert!(!preview.contains("private error"));
+        assert!(preview.contains("Different check file"));
+        assert!(preview.contains("Couldn’t verify access"));
         let href = preview
             .split("href=\"")
             .nth(1)
@@ -551,14 +680,13 @@ mod tests {
         let url = reqwest::Url::parse(&href).unwrap();
         assert_eq!(url.host_str(), Some("github.com"));
         assert!(!href.contains("/local"));
-        assert!(preview.contains(r#"value="41""#));
-        assert!(preview.contains(r#"value="42""#));
+
         let fields = url
             .query_pairs()
             .collect::<std::collections::HashMap<_, _>>();
         assert_eq!(fields["value"], SOURCE);
         assert_eq!(fields["filename"], ".github/workflows/gitterup-check.yml");
-        assert!(starter("example/project?query", "main", "/local", &[]).is_err());
+        assert!(crate::github::editor("example/project?query", "main", Scenario::Check).is_err());
     }
     fn setup() -> Setup {
         Setup {

@@ -170,8 +170,23 @@ impl Github {
 
     /// Return the current default branch and commit only for a private project with the exact check.
     pub(crate) async fn inspect(&self, scenario: Scenario) -> Result<(String, String, u64)> {
+        self.inspect_for(scenario, None).await
+    }
+
+    async fn inspect_for(
+        &self,
+        scenario: Scenario,
+        expected: Option<u64>,
+    ) -> Result<(String, String, u64)> {
         let (file, source) = workflow(scenario);
         let repo = self.get("").await?;
+        let id = repo["id"].as_u64().context("Missing repository identity")?;
+        // Check identity before looking for a workflow or offering an editor link.
+        let saved = self.access.as_ref().and_then(|access| access.project_id());
+        ensure!(
+            expected.is_none_or(|wanted| wanted == id) && saved.is_none_or(|wanted| wanted == id),
+            "Project identity changed. Refresh the list."
+        );
         ensure!(
             repo["private"] == true && repo["archived"] == false && repo["fork"] == false,
             "Choose an active private project that is not a fork"
@@ -196,11 +211,7 @@ impl Github {
         if text.as_str() != Some(source) {
             return Err(WorkflowIssue::Changed.into());
         }
-        Ok((
-            branch,
-            sha,
-            repo["id"].as_u64().context("Missing repository identity")?,
-        ))
+        Ok((branch, sha, id))
     }
 
     /// Read the selected project's workflow. Return readiness or a preview for manual review.
@@ -218,14 +229,8 @@ impl Github {
         expected: Option<u64>,
     ) -> Result<Value> {
         let (file, source) = workflow(scenario);
-        match self.inspect(scenario).await {
-            Ok((_, _, id)) => {
-                ensure!(
-                    expected.is_none_or(|wanted| wanted == id),
-                    "Project identity changed. Refresh the list."
-                );
-                Ok(json!({"state":"ready"}))
-            }
+        match self.inspect_for(scenario, expected).await {
+            Ok(_) => Ok(json!({"state":"ready"})),
             Err(error) => match error.downcast_ref::<WorkflowIssue>() {
                 Some(WorkflowIssue::Missing(branch)) => Ok(json!({
                     "state":"missing","file":format!(".github/workflows/{file}"),"source":source,
@@ -510,6 +515,11 @@ async fn preview_project_tests_without_writing_or_dispatching() {
                 (status,contents)
             }));
         let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        let mismatch = gh
+            .review("example/site", Scenario::Project, Some(11))
+            .await
+            .unwrap_err();
+        assert!(mismatch.to_string().contains("identity changed"));
         let result = gh.project_setup("example/site").await;
         server.abort();
         if expected == "error" {
