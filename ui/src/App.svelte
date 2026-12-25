@@ -159,7 +159,7 @@
 {/if}
 {#if data.managerOnly && !data.worker}
   <h1>Add a computer to run your first check</h1>
-  <p>This manager coordinates checks. Connect a Mac to run them.</p>
+  <p>This manager coordinates checks. Connect a Mac or Linux computer to run them.</p>
 {:else}
 <div class="mode" role="group" aria-label="What to check">
   <button aria-pressed={!project} disabled={busy||blocked} onclick={()=>selected='check'}>{data.worker?'Machine check':'This computer'}</button>

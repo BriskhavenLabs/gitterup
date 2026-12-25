@@ -1,0 +1,13 @@
+[Unit]
+Description=GitterUp worker
+
+[Service]
+ExecStart=%h/.local/bin/gitterup --data %h/.local/share/gitterup agent
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+UnsetEnvironment=GH_TOKEN GITHUB_TOKEN GITTERUP_PROJECT GITTERUP_GH_USER GITTERUP_DATA GITTERUP_IMAGE LIMA_HOME
+UMask=0077
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

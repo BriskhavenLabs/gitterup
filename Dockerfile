@@ -15,6 +15,10 @@ RUN --mount=type=cache,target=/build/target \
     cargo clean --release -p gitterup && \
     cargo build --locked --release && cp target/release/gitterup /usr/local/bin/
 
+FROM scratch AS linux-worker
+COPY --from=build /usr/local/bin/gitterup /
+COPY linux/install-worker.sh linux/gitterup-worker.service /
+
 FROM debian:13-slim
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=build /usr/local/bin/gitterup /usr/local/bin/

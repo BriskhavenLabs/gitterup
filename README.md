@@ -6,7 +6,7 @@ Run a GitHub Actions check on your own computer. Follow the result and watch the
 
 The first working path is a **private machine check** on an Apple Silicon Mac. It compiles a tiny C program on a disposable Ubuntu ARM64 virtual machine. It does not check out your code, publish an artifact, approve changes or deploy anything. The local Rust manager can serve a Svelte dashboard and keeps recent results in SQLite. Closing the dashboard leaves the service running.
 
-This is an early developer build. The Mac app includes the manager. Guided pairing is available for one additional Mac. For a dedicated manager, see [Docker Compose](COMPOSE.md). Workers currently require Apple Silicon.
+This is an early developer build. The Mac app includes the manager. Pair one additional Apple Silicon Mac or [Ubuntu ARM64 worker](LINUX.md). For a dedicated manager, see [Docker Compose](COMPOSE.md).
 
 ## First Mac
 
@@ -157,7 +157,7 @@ This developer preview supports one additional Apple Silicon Mac and one active 
 3. On the second Mac enter a name and the code, then choose **Connect**. Check the name on your main Mac before choosing **Confirm computer**. Confirm the manager name on the second Mac and choose **Start worker at login**. Pair only computers you trust to read the projects you assign to them.
 4. On the main Mac, check **Manage computer** for connection, core count and free space. Select the new Mac using **Run on**, choose **Machine check** and press **Git it up!**. Open the result to verify cleanup.
 
-**If discovery fails**, choose **Can’t find this Mac?** under the code. On the second Mac choose **Enter the manager address** and enter the displayed address including the port. If your Macs share a private virtual network, cancel the first invitation and choose that network under **Choose a different network** before creating a new code. The connection needs a stable private address. Never forward the worker port to the internet.
+**If discovery fails**, choose **Can’t find the manager?** under the code. On the second Mac choose **Enter the manager address** and enter the displayed address including the port. If your Macs share a private virtual network, cancel the first invitation and choose that network under **Choose a different network** before creating a new code. The connection needs a stable private address. Never forward the worker port to the internet.
 
 Discovery uses a local UDP broadcast on port 45974 during pairing. Discovery alone grants no access. A password-authenticated key exchange (SPAKE2) protects the exchange of public certificates. Each computer creates its own private key and keeps it locally. After enrollment the worker connects to the manager over mutually authenticated TLS. Each job receives a single-use GitHub registration. The worker removes an interrupted guest before reconnecting. If cleanup is incomplete, reconnect the worker and restart the idle manager to reconcile the job.
 

@@ -70,7 +70,7 @@ try{
   const code=(await main.locator('output').innerText()).replace(/\s/g,'')
   assert.ok(/^\d{8}$/.test(code))
   if(!process.argv.includes('--discover')){
-    await main.getByText('Can’t find this Mac?').click()
+    await main.getByText('Can’t find the manager?').click()
     const address=await main.locator('section[aria-label=Computers] details b').innerText()
     await worker.getByText('Enter the manager address').click()
     await worker.getByLabel('Address shown beside the code').fill(address)

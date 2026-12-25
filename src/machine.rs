@@ -178,8 +178,11 @@ pub(crate) async fn stage_image(name: &str) -> Result<()> {
 }
 async fn create_image(image: &str) -> Result<()> {
     ensure!(
-        cfg!(all(target_os = "macos", target_arch = "aarch64")),
-        "The first image requires Apple Silicon"
+        cfg!(all(
+            any(target_os = "macos", target_os = "linux"),
+            target_arch = "aarch64"
+        )),
+        "The image requires Apple Silicon or Linux ARM64"
     );
     ensure!(
         !exists(image).await?,
@@ -204,7 +207,11 @@ async fn create_image(image: &str) -> Result<()> {
                 "--plain",
                 "--mount-none",
                 "--containerd=none",
-                "--vm-type=vz",
+                if cfg!(target_os = "linux") {
+                    "--vm-type=qemu"
+                } else {
+                    "--vm-type=vz"
+                },
                 "--set",
                 ".ssh.loadDotSSHPubKeys = false | .ssh.forwardAgent = false",
                 "template:ubuntu-24.04",

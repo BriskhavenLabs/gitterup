@@ -1,6 +1,6 @@
 # Run the manager in Docker Compose
 
-Use this developer option to keep one manager running on one host. The dashboard and job history live there. A paired Apple Silicon Mac runs checks inside disposable virtual machines. The worker can be on the same Mac if it uses its own data directory. The container has no access to the host’s Docker socket.
+Use this developer option to keep one manager running on one host. The dashboard and job history live there. A paired Apple Silicon Mac or [Ubuntu ARM64 worker](LINUX.md) runs checks inside disposable virtual machines. The worker can be on the same Mac if it uses its own data directory. The container has no access to the host’s Docker socket.
 
 ## Start the manager
 
@@ -17,11 +17,11 @@ docker compose exec -T manager cat /data/dashboard.url
 
 The last command displays a private sign-in link. Open it on the manager host. Anyone who can use that link can control the manager. Read it again after each restart. The dashboard is published on loopback port 5783. Keep the stack on its own Docker network.
 
-## Connect a Mac
+## Connect a worker
 
-By default, the worker port accepts connections from the same host. For a different Mac, set `GITTERUP_WORKER_IP` to a stable private network address of the **manager host** before starting Compose. Allow only the worker Mac to reach TCP port 5784. Keep that address unchanged while paired. Never publish either port on the internet.
+By default, the worker port accepts connections from the same host. For a different computer, set `GITTERUP_WORKER_IP` to a stable private network address of the **manager host** before starting Compose. Allow only the worker Mac to reach TCP port 5784. Keep that address unchanged while paired. Never publish either port on the internet.
 
-Choose **Add computer**, then **Create code**. In the Mac app, choose **Join an existing installation**, verify the computer and select **Enter the manager address**. Enter the address and code shown on the dashboard. Confirm the computer name on the manager, then start the worker on the Mac. Choose **Git it up!** when connected. Compose uses manual addressing because discovery broadcasts stay inside the container network.
+Choose **Add computer**, then **Create code**. On Linux, enter the address and code in the [worker installer](LINUX.md). In the Mac app, choose **Join an existing installation**, verify the computer and select **Enter the manager address**. Enter the address and code shown on the dashboard. Confirm the computer name on the manager, then start the worker. Choose **Git it up!** when connected. Compose uses manual addressing because discovery broadcasts stay inside the container network.
 
 The manager accepts one paired worker. To run a native manager with the same restriction, use `gitterup serve --manager-only` with a fresh data directory.
 

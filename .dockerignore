@@ -11,3 +11,5 @@
 !ui/vite.config.ts
 !ui/tsconfig.json
 !ui/src/**
+!linux/install-worker.sh
+!linux/gitterup-worker.service

@@ -1,4 +1,4 @@
-//! Inspect the Mac without creating a guest. Preparation is a separate explicit action.
+//! Inspect the worker host without creating a guest. Preparation is a separate explicit action.
 use crate::machine;
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -15,17 +15,30 @@ struct Report {
     virtualization: bool,
     lima: bool,
     brew: bool,
+    qemu: bool,
+    firmware: bool,
     template: bool,
     issue: Option<String>,
 }
 impl Report {
     fn issue(&self) -> Option<&str> {
-        if self.system != "Apple Silicon Mac" {
-            Some("Use an Apple Silicon Mac for this preview.")
+        let linux = self.system == "Linux ARM64";
+        if !linux && self.system != "Apple Silicon Mac" {
+            Some("Use an Apple Silicon Mac or a Linux ARM64 host for this preview.")
+        } else if linux && !self.virtualization {
+            Some(
+                "This account needs read and write access to /dev/kvm. Check virtualization and your kvm group membership, then sign in again.",
+            )
+        } else if linux && !self.qemu {
+            Some("Install QEMU for ARM64, qemu-img and ARM64 UEFI firmware, then retry.")
+        } else if linux && !self.firmware {
+            Some("Install qemu-efi-aarch64 and ipxe-qemu for Ubuntu ARM64, then retry.")
+        } else if linux && !self.lima {
+            Some("Install Lima for Linux ARM64 and make limactl available on PATH.")
         } else if !self.virtualization {
             Some("Virtualization is unavailable. Try a Mac that can run virtual machines.")
         } else if self.cores < 4 || self.memory < 8 {
-            Some("Choose a Mac with at least four processor cores and 8 GiB of memory.")
+            Some("Choose a computer with at least four processor cores and 8 GiB of memory.")
         } else if self.free < if self.template { 15 } else { 24 } {
             Some(
                 "Free up disk space and check again. Allow 24 GiB for setup and 15 GiB for later checks.",
@@ -62,23 +75,61 @@ fn fits_socket(path: &Path) -> bool {
         < 104
 }
 
-async fn inspect() -> Result<Report> {
-    let home = dirs::home_dir().context("Cannot locate the home folder")?;
-    let lima = Command::new("limactl")
+fn linux_memory(info: &str) -> Result<u64> {
+    let kib: u64 = info
+        .lines()
+        .find_map(|line| line.strip_prefix("MemTotal:"))
+        .and_then(|s| s.split_ascii_whitespace().next())
+        .context("Linux memory information is unavailable")?
+        .parse()?;
+    Ok(kib / 1024 / 1024)
+}
+
+async fn available(tool: &str) -> bool {
+    Command::new(tool)
         .arg("--version")
         .output()
         .await
-        .is_ok_and(|out| out.status.success());
+        .is_ok_and(|out| out.status.success())
+}
+
+async fn inspect() -> Result<Report> {
+    let home = dirs::home_dir().context("Cannot locate the home folder")?;
+    let lima = available("limactl").await;
+    let linux = cfg!(all(target_os = "linux", target_arch = "aarch64"));
+    let (cores, memory, virtualization) = if linux {
+        (
+            std::thread::available_parallelism()?.get() as u64,
+            linux_memory(&std::fs::read_to_string("/proc/meminfo")?)?,
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open("/dev/kvm")
+                .is_ok(),
+        )
+    } else {
+        (
+            sysctl("hw.logicalcpu").await,
+            sysctl("hw.memsize").await / GIB,
+            sysctl("kern.hv_support").await == 1,
+        )
+    };
     let mut report = Report {
-        system: if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        system: if linux {
+            "Linux ARM64".into()
+        } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
             "Apple Silicon Mac".into()
         } else {
             std::env::consts::OS.into()
         },
-        cores: sysctl("hw.logicalcpu").await,
-        memory: sysctl("hw.memsize").await / GIB,
+        cores,
+        memory,
         free: fs2::available_space(&home)? / GIB,
-        virtualization: sysctl("kern.hv_support").await == 1,
+        virtualization,
+        firmware: linux
+            && Path::new("/usr/lib/ipxe/qemu/efi-virtio.rom").is_file()
+            && Path::new("/usr/share/AAVMF/AAVMF_CODE.fd").is_file(),
+        qemu: linux && available("qemu-system-aarch64").await && available("qemu-img").await,
         lima,
         brew: Path::new("/opt/homebrew/bin/brew").is_file(),
         template: lima && machine::has_base().await?,
@@ -92,7 +143,7 @@ async fn inspect() -> Result<Report> {
         .unwrap_or_else(|_| home.canonicalize().unwrap_or(home).join(".lima"));
     report.issue = report.issue().map(String::from);
     if report.issue.is_none() && !fits_socket(&resolved) {
-        report.issue=Some("The folder path for Lima is too long for macOS. Use a shorter home folder or Lima directory and retry.".into())
+        report.issue=Some("The folder path for Lima is too long for a socket. Use a shorter home folder or Lima directory and retry.".into())
     }
     Ok(report)
 }
@@ -165,6 +216,33 @@ mod tests {
         assert!(!fits_socket(Path::new(&"é".repeat(27))));
     }
     #[test]
+    fn linux_requires_kvm_qemu_and_lima() {
+        let mut report = Report {
+            system: "Linux ARM64".into(),
+            cores: 4,
+            memory: linux_memory("MemTotal: 9437184 kB\nMemFree: 40 kB").unwrap(),
+            free: 28,
+            virtualization: false,
+            lima: false,
+            brew: false,
+            qemu: false,
+            firmware: false,
+            template: false,
+            issue: None,
+        };
+        assert_eq!(report.memory, 9);
+        assert!(linux_memory("MemFree: 12 kB").is_err());
+        assert!(report.issue().unwrap().contains("/dev/kvm"));
+        report.virtualization = true;
+        assert!(report.issue().unwrap().contains("QEMU"));
+        report.qemu = true;
+        assert!(report.issue().unwrap().contains("ipxe-qemu"));
+        report.firmware = true;
+        assert!(report.issue().unwrap().contains("Lima"));
+        report.lima = true;
+        assert_eq!(report.issue(), None);
+    }
+    #[test]
     fn prerequisites_distinguish_first_install_and_reuse() {
         let mut report = Report {
             system: "Apple Silicon Mac".into(),
@@ -174,6 +252,8 @@ mod tests {
             virtualization: true,
             lima: true,
             brew: false,
+            qemu: false,
+            firmware: false,
             template: false,
             issue: None,
         };

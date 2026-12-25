@@ -60,14 +60,14 @@
         <button disabled={pending||pairing.committing} onclick={()=>change('confirm')}>Confirm computer</button>
       {:else}
         <h2>Join {pairing.name}</h2>
-        <p>On the other Mac, open GitterUp, choose <b>Join an existing installation</b> and enter this code. Keep it private.</p>
+        <p>Enter this code in the Mac app or the Linux installer. Keep it private.</p>
         <output>{pairing.code.slice(0,4)} {pairing.code.slice(4)}</output>
         <p>Expires in {Math.floor(remaining/60)}:{String(remaining%60).padStart(2,'0')}</p>
         {#if pairing.failed}<p>Unsuccessful attempts · {pairing.failed} of 5</p>{/if}
         {#if container}
           <p>Choose Enter the manager address and enter <b>{pairing.address}</b> with the code.</p>
         {:else}
-        <details><summary>Can’t find this Mac?</summary><p>Enter <b>{pairing.address}</b> in the other Mac’s address field. Both computers need access to the same network.</p></details>
+        <details><summary>Can’t find the manager?</summary><p>Enter <b>{pairing.address}</b> as the manager address on the worker. Both computers need access to the same network.</p></details>
         {/if}
       {/if}
       <button class="subtle" disabled={pending||pairing.committing} onclick={()=>change('cancel')}>Cancel pairing</button>
@@ -75,9 +75,9 @@
       <h2>Add a computer</h2>
       {#if pairing.message}<p role="alert">{pairing.message}</p>{/if}
       {#if container}
-      <p>On the worker Mac, choose Join an existing installation. The next screen gives you an address and a five-minute code.</p>
+      <p>Prepare the worker using the Mac app or Linux installer. The next screen gives you an address and a five-minute code.</p>
       {:else}
-      <p>On the other Mac, choose Join an existing installation and finish preparation first. Give this Mac a name you’ll recognize. We’ll make it discoverable on your private network for five minutes.</p>
+      <p>On the worker, choose Join an existing installation on Mac or run the Linux installer. Finish preparation first. Give this Mac a name you’ll recognize. We’ll make it discoverable on your private network for five minutes.</p>
       {/if}
       <label>{container?"Manager name":"This Mac’s name"}<input maxlength="48" bind:value={name}/></label>
       {#if networks.length>1}
