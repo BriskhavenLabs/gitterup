@@ -126,6 +126,20 @@ async fn cancel(
     app.manager.cancel(&id).map_err(conflict)?;
     Ok(StatusCode::ACCEPTED)
 }
+async fn availability(
+    axum::Extension(app): axum::Extension<App>,
+    Path((computer, action)): Path<(String, String)>,
+) -> Result<StatusCode, Error> {
+    let paused = match action.as_str() {
+        "pause" => true,
+        "resume" => false,
+        _ => return Err((StatusCode::BAD_REQUEST, "Choose pause or resume".into())),
+    };
+    app.manager
+        .set_paused(&computer, paused)
+        .map_err(conflict)?;
+    Ok(StatusCode::NO_CONTENT)
+}
 async fn watch(
     axum::Extension(app): axum::Extension<App>,
     Path(target): Path<String>,
@@ -186,7 +200,7 @@ fn snapshot(app: &App) -> anyhow::Result<serde_json::Value> {
     let m = &app.manager;
     let projects = app.projects.iter().map(|m| &m.project).collect::<Vec<_>>();
     Ok(
-        json!({"projects":projects,"occupied":m.occupied_by()?,"watch":m.watch()?,"pairing":m.computers.status(),"worker":m.computers.worker().map(|w|json!({"id":w.id,"name":w.name,"online":w.online(),"capacity":w.capacity()})),"project":m.project,"jobs":m.jobs()?,"platform":"Ubuntu · ARM64"}),
+        json!({"paused":m.paused()?,"projects":projects,"occupied":m.occupied_by()?,"watch":m.watch()?,"pairing":m.computers.status(),"worker":m.computers.worker().map(|w|json!({"id":w.id,"name":w.name,"online":w.online(),"capacity":w.capacity()})),"project":m.project,"jobs":m.jobs()?,"platform":"Ubuntu · ARM64"}),
     )
 }
 async fn state(
@@ -216,6 +230,7 @@ async fn events(axum::Extension(app): axum::Extension<App>, ws: WebSocketUpgrade
 fn routes(app: App) -> Router {
     Router::new()
         .route("/api/computers", get(networks).post(change))
+        .route("/api/computers/{computer}/{action}", post(availability))
         .route("/api/watch/{target}", post(watch))
         .route("/api/status", get(state))
         .route("/api/events", get(events))

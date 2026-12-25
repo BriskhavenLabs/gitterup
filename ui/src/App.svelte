@@ -5,7 +5,7 @@
   import Machine from './Machine.svelte'
 
   type Job = {queued_job?:number|null;worker_id:string|null;automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
-  type Snapshot={projects?:string[];occupied?:string|null;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];watch:{queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
+  type Snapshot={paused?:string[];projects?:string[];occupied?:string|null;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];watch:{worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
   const token=location.hash.slice(1)||sessionStorage.getItem('session')||''
   if(location.hash){sessionStorage.removeItem('project');sessionStorage.setItem('session',token);history.replaceState(null,'',location.pathname)}
   let scope=locationScope()
@@ -30,6 +30,9 @@
   let current=$derived(newest && (!newest.finished || newest.cleanup==='blocked') ? newest : data?.jobs.find(job=>job.scenario===mode && (remote?job.worker_id===data?.worker?.id:!job.worker_id)))
   let project=$derived(current ? current.scenario==='project' : mode==='project')
   let busy=$derived(!!current&&!current.finished)
+  let computerId=$derived((busy?current?.worker_id:remote?data?.worker?.id:null)||'local')
+  let paused=$derived(data?.paused?.includes(computerId))
+  let watchPaused=$derived(data?.watch && data.paused?.includes(data.watch.worker||'local'))
   let machine=$derived(busy?current?.worker_name:remote?data?.worker?.name:null)
   let offline=$derived(remote&&!data?.worker?.online)
   let blocked=$derived(current?.cleanup==='blocked')
@@ -51,6 +54,14 @@
     if(res.status===401)throw Error('Open the dashboard from GitterUp to reconnect.')
     if(!res.ok)throw Error(await res.text()||'Could not reach the manager.')
     return res
+  }
+  async function availability(){
+    if(pending||!online)return
+    pending=true;error=''
+    try{
+      await api('computers/'+computerId+'/'+(paused?'resume':'pause'),'POST')
+      data=await (await api('status')).json()
+    }catch(e){error=(e as Error).message}finally{pending=false}
   }
   async function toggleWatch(){
     if(pending||!online)return
@@ -119,7 +130,7 @@
         {/each}
       </ol>
     {/if}
-    <button class={{busy}} onclick={action} disabled={pending||!online||Boolean(data.occupied && data.occupied!==data.project)||(!busy&&offline)||blocked||current?.stage==='cleaning'||current?.stage==='cancelling'}>
+    <button class={{busy}} onclick={action} disabled={pending||!online||Boolean(data.occupied && data.occupied!==data.project)||(!busy&&(offline||paused))||blocked||current?.stage==='cleaning'||current?.stage==='cancelling'}>
       {#if pending}<LoaderCircle size={19}/>{:else if busy}<CircleStop size={19}/>{:else}<ArrowUp size={21} strokeWidth={2.7}/>{/if}
       {busy?'Stop check':current?'Run again':project?'Test project':'Git it up!'}
     </button>
@@ -135,15 +146,20 @@
       </select>
     {:else}{current?.worker_name || 'This computer'}{/if}
     <span>· {data.platform}</span></div>
+  <button class="availability" disabled={pending||!online} onclick={availability}>{paused?'Resume':'Pause'}</button>
   <div class="flex items-center gap-2"><ShieldCheck size={17}/>{busy?'Temporary environment':blocked?'Check cleanup':'One clean computer per check'}</div>
 </div>
+{#if paused}
+  <p class="pause-note" role="status">{machine || 'This computer'} is paused for all projects. Active checks can finish. Resume to accept new checks.</p>
+{/if}
 {#if data.pairing}<Computers pairing={data.pairing} worker={data.worker} busy={busy||blocked} {token}/>{/if}
 {#if data.watch || (project && !busy && !blocked)}
   <section class="watch" aria-label="Automatic checks">
     <div>
       {#if data.watch}
         <b>{data.watch.queue?'GitHub queue on':'Automatic checks on'} · {data.watch.computer}</b>
-        <p>{data.watch.warning || (data.watch.queue?'Looking for requests from GitHub on ':'Checking for changes to ')+data.watch.branch+' every minute. Turning this off keeps active jobs running.'}</p>
+        {#if watchPaused}<p>Waiting for {data.watch.computer} to resume.</p>
+        {:else}<p>{data.watch.warning || (data.watch.queue?'Looking for requests from GitHub on ':'Checking for changes to ')+data.watch.branch+' every minute. Turning this off keeps active jobs running.'}</p>{/if}
       {:else}
         <label>Run automatically
           <select bind:value={trigger} disabled={pending} aria-label="Run automatically">
@@ -154,7 +170,7 @@
         <p>{trigger==='queue'?'Pick up waiting and future Verify GitterUp requests for the latest default branch revision. Leave the ticket blank on GitHub.':'Every minute, look for new code on the default branch.'} Run on {machine || 'this computer'}. Only enable this for a project you trust.</p>
       {/if}
     </div>
-    <button disabled={pending||!online||(!data.watch&&offline)} onclick={toggleWatch}>{data.watch?'Turn off':'Turn on'}</button>
+    <button disabled={pending||!online||(!data.watch&&(offline||paused))} onclick={toggleWatch}>{data.watch?'Turn off':'Turn on'}</button>
   </section>
 {/if}
 <section class="history">
@@ -186,6 +202,8 @@
 </div>
 
 <style>
+  .availability {font-size:14px;margin:0;padding:6px 12px;background:#fff;width:auto;box-shadow:none;border:1px solid #c4ccc5;border-radius:8px}
+  .pause-note {font-size:14px;color:#374f42;background:#edf3ea;border-radius:12px;padding:14px}
   .watch select {font:inherit;max-width:100%;border-radius:6px;padding:4px;background:white;color:#25231f}
   .chooser {display:flex;align-items:center;gap:1rem;margin:1rem 0;font-weight:600}
   .chooser select {min-width:0;flex:1;border:1px solid #cbc4bd;border-radius:12px;padding:.65rem;background:white;color:#25231f;font:inherit}

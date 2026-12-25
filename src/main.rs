@@ -170,6 +170,37 @@ struct Manager {
     computers: link::pairing::Computers,
 }
 impl Manager {
+    fn paused(&self) -> Result<Vec<String>> {
+        let db = self.db.lock().unwrap();
+        let mut statement = db.prepare("SELECT computer FROM paused ORDER BY computer")?;
+        let rows = statement.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+    fn is_paused(&self, worker: Option<Uuid>) -> Result<bool> {
+        let key = worker
+            .map(|id| id.to_string())
+            .unwrap_or_else(|| "local".to_string());
+        Ok(self.paused()?.contains(&key))
+    }
+    fn set_paused(&self, key: &str, paused: bool) -> Result<()> {
+        // Serialize with reservation so work already accepted can finish.
+        let _guard = self.active.lock().unwrap();
+        ensure!(
+            key == "local"
+                || self
+                    .computers
+                    .worker()
+                    .is_some_and(|w| w.id.to_string() == key),
+            "This computer is no longer paired"
+        );
+        let sql = if paused {
+            "INSERT OR IGNORE INTO paused(computer) VALUES(?1)"
+        } else {
+            "DELETE FROM paused WHERE computer=?1"
+        };
+        self.db.lock().unwrap().execute(sql, [key])?;
+        Ok(())
+    }
     fn save(&self, job: &Job) -> Result<()> {
         self.db.lock().unwrap().execute("INSERT INTO jobs(name,project,body) VALUES(?1,?2,?3) ON CONFLICT(name) DO UPDATE SET body=excluded.body",
             rusqlite::params![job.name,job.project,serde_json::to_string(job)?])?;
@@ -217,6 +248,10 @@ impl Manager {
             job.worker_id = Some(worker.id);
             job.worker_name = Some(worker.name.clone());
         }
+        ensure!(
+            !self.is_paused(job.worker_id)?,
+            "Resume this computer before starting another check"
+        );
         let (tx, rx) = tokio::sync::watch::channel(false);
         if let Some((version, sha, ticket)) = revision {
             if let Some(ticket) = ticket {
@@ -504,7 +539,7 @@ impl Manager {
 
 fn database(path: &std::path::Path) -> Result<Arc<Mutex<Connection>>> {
     let db = Connection::open(path)?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS watches(project TEXT PRIMARY KEY, body TEXT NOT NULL);CREATE TABLE IF NOT EXISTS jobs(name TEXT PRIMARY KEY, project TEXT NOT NULL, body TEXT NOT NULL);")?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS paused(computer TEXT PRIMARY KEY);CREATE TABLE IF NOT EXISTS watches(project TEXT PRIMARY KEY, body TEXT NOT NULL);CREATE TABLE IF NOT EXISTS jobs(name TEXT PRIMARY KEY, project TEXT NOT NULL, body TEXT NOT NULL);")?;
     Ok(Arc::new(Mutex::new(db)))
 }
 
@@ -674,6 +709,25 @@ mod tests {
             image: "test-image".into(),
             active: Default::default(),
         }
+    }
+
+    #[test]
+    fn pause_drains_and_applies_to_every_project() {
+        let m = fixture();
+        let (mut j, stop) = m.start(Scenario::Check, false).unwrap();
+        m.set_paused("local", true).unwrap();
+        assert!(!*stop.borrow());
+        assert!(m.set_paused("missing", true).is_err());
+        assert!(!m.is_paused(Some(Uuid::new_v4())).unwrap());
+        j.cleanup = "clean".into();
+        m.save(&j).unwrap();
+        *m.active.lock().unwrap() = None;
+        let mut other = m.clone();
+        other.project = "example/other".into();
+        assert!(other.start(Scenario::Check, false).is_err());
+        assert!(other.jobs().unwrap().is_empty());
+        other.set_paused("local", false).unwrap();
+        assert!(m.start(Scenario::Check, false).is_ok());
     }
 
     #[test]

@@ -60,6 +60,10 @@ impl Manager {
         } else {
             (None, "This computer".into())
         };
+        ensure!(
+            !self.is_paused(worker)?,
+            "Resume the computer before enabling automatic checks"
+        );
         self.write_watch(&Watch {
             queue,
             version: Uuid::new_v4(),
@@ -98,6 +102,9 @@ impl Manager {
         let Some(w) = self.watch()? else {
             return Ok(());
         };
+        if self.is_paused(w.worker)? {
+            return Ok(());
+        }
         if let Some(id) = w.worker
             && !self
                 .computers

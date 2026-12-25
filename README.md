@@ -122,6 +122,10 @@ For development, the older `invite` and `join` commands require a trusted encryp
 
 The optional browser tests `node check-pairing.mjs` and `node check-pairing.mjs --discover` run from `ui/` after a debug build. They require a private network interface and start temporary profiles on the same computer. The first exercises address entry and the second uses broadcast discovery. Both verify a real paired connection and removal. They simulate desktop controls and do not install services, contact GitHub or run a guest.
 
+## Pause a computer
+
+Select the computer under **Run on** and choose **Pause**. This affects every project using that computer. An active job finishes and cleans up. New checks wait for **Resume** or you can select another available computer for a manual check. Closing the window or restarting the manager keeps the pause in effect. Existing automatic settings stay in place.
+
 ## Automatically test new changes
 
 For a trusted, private development copy of GitterUp, choose **Project code**, choose the computer and press **Turn on** under automatic checks. This setting starts off. The current revision becomes the starting point. Press **Test project** or **Run again** to test it immediately.
