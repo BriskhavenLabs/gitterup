@@ -13,11 +13,11 @@ This is an early developer build. The Mac app includes the manager. Additional p
 Open **GitterUp** and choose **Get started**. The app checks your Mac before downloading anything. This preview requires an Apple Silicon Mac with virtualization, at least four cores, 8 GiB of memory and 24 GiB of free space. It uses Lima to start isolated Linux computers. If Lima is missing and Homebrew is available, **Prepare this Mac** installs Lima through Homebrew. Without either tool, install Lima before continuing.
 
 1. Choose **Prepare this Mac** to download Ubuntu and the build tools. If you already have the default image, **Verify this Mac** tests a copy. Setup removes the temporary computer when the test ends.
-2. Choose your personal GitHub account or enter an organization name. **Open default browser** starts the private GitHub App setup. Review the permissions and choose only a trusted private project with the [machine check](.github/workflows/gitterup-check.yml) already installed. See the connection notes below.
+2. Choose your personal GitHub account or enter an organization name. **Open default browser** starts the private GitHub App setup. Review the permissions and choose only a trusted private project for the [machine check](.github/workflows/gitterup-check.yml). If the file is missing, preview it and choose **Review on GitHub**. Check the path and contents, then use the normal review process for your project. Choose **Check again** when the file is on the default branch. The app cannot save or merge that change for you.
 3. Return to the app. **Start at login and open** saves the manager and registers it as a background service for your Mac login. Closing the window leaves it running. New installations start with automatic checks off.
 4. Choose **Git it up!** to check your computer. Expand the result to verify cleanup.
 
-The browser handoff and first GitHub authorization still need a complete live trial. The preview requires a prepared repository and has no public download.
+The browser handoff and first GitHub authorization still need a complete live trial. The preview requires an existing private repository with a default branch. It has no public download.
 
 ## Build from source
 

@@ -4,8 +4,23 @@ use anyhow::{Context, Result, bail, ensure};
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{Value, json};
 
-const WORKFLOW: &str = "gitterup-check.yml";
-const SOURCE: &str = include_str!("../.github/workflows/gitterup-check.yml");
+pub(crate) const WORKFLOW: &str = "gitterup-check.yml";
+pub(crate) const SOURCE: &str = include_str!("../.github/workflows/gitterup-check.yml");
+
+#[derive(Debug)]
+pub(crate) enum WorkflowIssue {
+    Missing(String),
+    Changed,
+}
+impl std::fmt::Display for WorkflowIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Missing(_) => "GitHub could not find the check file on the default branch.",
+            Self::Changed => "The check has changed. Review it before running.",
+        })
+    }
+}
+impl std::error::Error for WorkflowIssue {}
 
 fn workflow(scenario: Scenario) -> (&'static str, &'static str) {
     match scenario {
@@ -86,6 +101,9 @@ impl Github {
         if method == Method::DELETE && res.status() == StatusCode::NOT_FOUND {
             return Ok(Value::Null);
         }
+        if raw && res.status() == StatusCode::NOT_FOUND {
+            return Ok(Value::Null);
+        }
         if !res.status().is_success() {
             bail!(
                 "GitHub returned {} for {} {}",
@@ -129,10 +147,12 @@ impl Github {
                 true,
             )
             .await?;
-        ensure!(
-            text.as_str() == Some(source),
-            "The check has changed. Review it before running"
-        );
+        if text.is_null() {
+            return Err(WorkflowIssue::Missing(branch).into());
+        }
+        if text.as_str() != Some(source) {
+            return Err(WorkflowIssue::Changed.into());
+        }
         Ok((
             branch,
             sha,

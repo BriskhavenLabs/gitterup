@@ -2,7 +2,7 @@
 use crate::{
     Scenario,
     connection::{Registration, Selection, client, save_key},
-    github::Github,
+    github::{Github, SOURCE, WORKFLOW, WorkflowIssue},
 };
 use anyhow::{Result, ensure};
 use axum::{
@@ -46,7 +46,7 @@ fn safe(value: &str) -> bool {
 }
 fn page(title: &str, body: &str) -> Response {
     Html(format!(r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GitterUp · {title}</title>
-<style>body{{margin:12vh auto;padding:0 24px;max-width:520px;font:17px/1.55 system-ui;color:#25231f;background:#faf9f5}}strong{{color:#a6360b}}h1{{line-height:1.15}}button,a,select{{display:block;width:100%;box-sizing:border-box;border:1px solid #cbc4bd;border-radius:12px;padding:14px;margin:16px 0;font:inherit;color:inherit;cursor:pointer;text-align:center}}button,a{{background:#ff762f;border:0;font-weight:700;text-decoration:none}}a+form button{{background:#e7e4df}}</style>
+<style>body{{overflow-wrap:anywhere;margin:9vh auto;padding:0 24px;max-width:520px;font:17px/1.55 system-ui;color:#25231f;background:#faf9f5}}strong{{color:#a6360b}}textarea{{width:100%;box-sizing:border-box;background:white;padding:12px;border-radius:10px}}summary{{cursor:pointer;font-weight:bold}}h1{{line-height:1.15}}button,a,select{{display:block;width:100%;box-sizing:border-box;border:1px solid #cbc4bd;border-radius:12px;padding:14px;margin:16px 0;font:inherit;color:inherit;cursor:pointer;text-align:center}}button,a{{background:#ff762f;border:0;font-weight:700;text-decoration:none}}a+form button{{background:#e7e4df}}</style>
 <strong>GitterUp</strong><h1>{title}</h1>{body}</html>"#)).into_response()
 }
 async fn protect(State(s): State<Setup>, req: Request, next: Next) -> Response {
@@ -215,6 +215,40 @@ async fn projects(State(s): State<Setup>) -> Response {
 struct Choice {
     project: String,
 }
+fn preview() -> String {
+    let filename = format!(".github/workflows/{WORKFLOW}");
+    let text = SOURCE
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    format!(
+        r#"<details><summary>Preview the starter check</summary>
+<p><code>{filename}</code></p>
+<textarea aria-label="Starter check" rows="12" readonly>{text}</textarea></details>
+"#
+    )
+}
+
+fn starter(project: &str, branch: &str, path: &str) -> Result<String> {
+    ensure!(crate::github::valid_repo(project), "Invalid project");
+    let filename = format!(".github/workflows/{WORKFLOW}");
+    let mut url = reqwest::Url::parse(&format!("https://github.com/{project}/new/"))?;
+    url.path_segments_mut().unwrap().pop_if_empty().push(branch);
+    url.query_pairs_mut()
+        .append_pair("filename", &filename)
+        .append_pair("value", SOURCE);
+    let editor = url.as_str().replace('&', "&amp;");
+    let preview = preview();
+    Ok(format!(
+        r#"<p>GitHub couldn’t find a machine check in <b>{project}</b>. This file lets GitterUp start a small test when you ask. It doesn’t read your code, publish anything or run automatically.</p>
+{preview}
+<p>Open the editor and review the file. If the editor is empty, copy the preview above. Save it using your usual review process. If the file already exists, keep it and check access instead.</p>
+<a target="_blank" rel="noopener noreferrer" href="{editor}">Review on GitHub ↗</a>
+<p>Once the file is on the default branch, return here.</p>
+<form method="post" action="{path}/choose"><input type="hidden" name="project" value="{project}"><button>Check again</button></form>"#
+    ))
+}
+
 async fn choose(State(s): State<Setup>, Form(choice): Form<Choice>) -> Response {
     let Ok(app) = s.registration() else {
         return StatusCode::FORBIDDEN.into_response();
@@ -233,11 +267,32 @@ async fn choose(State(s): State<Setup>, Form(choice): Form<Choice>) -> Response 
     let Ok(gh) = Github::installed(selected.clone()) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    if gh.inspect(Scenario::Check).await.is_err() {
-        return page(
-            "This project isn’t ready",
-            "Verify access and the exact .github/workflows/gitterup-check.yml file on the default branch. Go back to try again.",
+    if let Err(error) = gh.inspect(Scenario::Check).await {
+        let retry = format!(
+            r#"<form method="post" action="{}/projects"><button>Choose another project</button></form>"#,
+            s.path
         );
+        return match error.downcast_ref::<WorkflowIssue>() {
+            Some(WorkflowIssue::Missing(branch)) => {
+                match starter(&selected.project, branch, &s.path) {
+                    Ok(body) => page("Add a machine check", &format!("{body}{retry}")),
+                    Err(_) => page("Check the project name", &retry),
+                }
+            }
+            Some(WorkflowIssue::Changed) => page(
+                "This check is different",
+                &format!(
+                    "The existing machine check needs review. We left it unchanged. Ask the project owner to compare it with the starter file before continuing.{}{retry}",
+                    preview()
+                ),
+            ),
+            None => page(
+                "Can’t verify this project",
+                &format!(
+                    "Check your connection and the app’s access to this project. Make sure the project has a default branch.{retry}"
+                ),
+            ),
+        };
     }
     if s.write("project.json", &selected).is_err() {
         return page(
@@ -316,6 +371,27 @@ pub(crate) async fn connect(root: PathBuf, org: Option<String>, desktop: bool) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn starter_preserves_exact_file_and_escapes_branch() {
+        let preview = starter("example/site", "feature/test&next", "/local").unwrap();
+        let href = preview
+            .split("href=\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap()
+            .replace("&amp;", "&");
+        let url = reqwest::Url::parse(&href).unwrap();
+        assert_eq!(url.host_str(), Some("github.com"));
+        assert!(!href.contains("/local"));
+        let fields = url
+            .query_pairs()
+            .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(fields["value"], SOURCE);
+        assert_eq!(fields["filename"], ".github/workflows/gitterup-check.yml");
+        assert!(starter("example/project?query", "main", "/local").is_err());
+    }
     fn setup() -> Setup {
         Setup {
             desktop: false,
