@@ -57,11 +57,13 @@ cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 cd ui
 npx playwright install chromium
+npm run build
+node check-dashboard.mjs
 node check-setup.mjs
 node check-live.mjs
 ```
 
-`check-setup.mjs` tests local forms on macOS without connecting to GitHub. `check-live.mjs` dispatches a real check using the configured private repository. It verifies request authentication, mode switching, duplicate prevention, dashboard reconnection, a narrow screen and completed cleanup. To run the same browser test against the project workflow in a trusted development copy of GitterUp, use `node check-live.mjs --project`. To exercise failure and cancellation reporting, use `gitterup run --scenario failure` or `gitterup run --scenario cancellation`. These deliberately produce unsuccessful checks and a nonzero exit status.
+`check-dashboard.mjs` exercises a phone and desktop view with simulated job events. It needs no credentials or virtual machines. `check-setup.mjs` tests local forms on macOS without connecting to GitHub. `check-live.mjs` dispatches a real check using the configured private repository. It verifies request authentication, mode switching, duplicate prevention, dashboard reconnection, a narrow screen and completed cleanup. To run the same browser test against the project workflow in a trusted development copy of GitterUp, use `node check-live.mjs --project`. To exercise failure and cancellation reporting, use `gitterup run --scenario failure` or `gitterup run --scenario cancellation`. These deliberately produce unsuccessful checks and a nonzero exit status.
 
 ## Limits
 

@@ -23,8 +23,9 @@
   let offline=$derived(remote&&!data?.worker?.online)
   let blocked=$derived(current?.cleanup==='blocked')
   const stages:Record<string,string>={checking:'Checking access',preparing:'Preparing a clean computer',dispatching:'Sending the check to GitHub',connecting:'Connecting to GitHub',queued:'Waiting for GitHub',running:'Running your check',cleaning:'Removing the temporary computer',cancelling:'Stopping the check'}
+  const progress:Record<string,string>={checking:'Checking access',preparing:'Preparing',dispatching:'Sending',connecting:'Connecting',queued:'Waiting',running:'Running',cleaning:'Cleaning up',cancelling:'Stopping'}
   const results:Record<string,string>={success:'Passed',failure:'Failed',cancelled:'Stopped',interrupted:'Interrupted',error:'Could not run'}
-  let title=$derived(busy?stages[current!.stage]:blocked?'Cleanup needs attention':current?.result==='success'?'Your check passed':current?.result==='failure'?'The check failed':current?.result==='cancelled'?'Check stopped':current?'Check interrupted':'Ready to run?')
+  let title=$derived(busy?stages[current!.stage]:blocked?'Cleanup needs attention':offline?'Computer offline':current?.result==='success'?'Your check passed':current?.result==='failure'?'The check failed':current?.result==='cancelled'?'Check stopped':current?'Check interrupted':'Ready to run?')
   const phaseNames=['Prepare', 'Connect', 'Run', 'Clean up']
   const phaseIndex:Record<string,number>={checking:0,preparing:0,dispatching:1,connecting:1,queued:1,running:2,cleaning:3}
   const description=$derived(offline?'The selected computer is offline. Choose this computer or wait for it to reconnect.':project?'Build the interface and test the latest code on GitHub. Nothing will be published or deployed.':'Build and run a small test program on '+(machine||'this computer')+'. Your project stays unchanged.')
@@ -122,7 +123,7 @@
         <p>{data.watch.warning || 'Checking for changes to '+data.watch.branch+' every minute. Turning this off keeps active jobs running.'}</p>
       {:else}
         <b>Test new changes automatically?</b>
-        <p>Every minute, look for new code on the main branch. Run the latest version on {machine || 'this computer'}. Only enable this for a project you trust.</p>
+        <p>Every minute, look for new code on the default branch. Run the latest version on {machine || 'this computer'}. Only enable this for a project you trust.</p>
       {/if}
     </div>
     <button disabled={pending||!online||(!data.watch&&offline)} onclick={toggleWatch}>{data.watch?'Turn off':'Turn on'}</button>
@@ -137,8 +138,8 @@
         <span class={['icon',{bad:!!j.result&&!['success','cancelled'].includes(j.result),neutral:!j.finished||j.result==='cancelled'}]}>
           {#if !j.finished}<LoaderCircle class="motion-safe:animate-spin" size={16}/>{:else if j.result==='success'}<Check size={17}/>{:else if j.result==='cancelled'}<CircleStop size={16}/>{:else}<CircleAlert size={17}/>{/if}
         </span>
-        <span class="item">{j.scenario==='project'?'Project tests':j.scenario==='check'?'Machine check':j.scenario==='failure'?'Failure test':'Cancellation test'}<small>{new Date(j.started*1000).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</small></span>
-        <span>{j.finished?(results[j.result||'']||j.result):'Running'}</span>
+        <span class="item">{j.scenario==='project'?'Project tests':j.scenario==='check'?'Machine check':j.scenario==='failure'?'Failure test':'Cancellation test'}<small>{j.automatic?'Automatic · ':''}{new Date(j.started*1000).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</small></span>
+        <span>{j.finished?(results[j.result||'']||j.result):progress[j.stage]||'In progress'}</span>
         <span class="duration">{duration(j)}</span><ChevronDown size={16}/>
       </summary>
       <div class="detail">
