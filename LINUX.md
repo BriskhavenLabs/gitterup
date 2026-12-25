@@ -1,16 +1,22 @@
 # Add an Ubuntu worker
 
-Use a spare Ubuntu 24.04 ARM64 computer to run checks. Keep the dashboard and GitHub login on your [Mac](README.md#first-mac) or [Docker manager](COMPOSE.md). Only run projects you trust.
+Use a spare Ubuntu 24.04 computer to run checks. Keep the dashboard and GitHub login on your [Mac](README.md#first-mac) or [Docker manager](COMPOSE.md). Only run projects you trust.
+
+ARM64 has run real jobs. **x64 is experimental.** The package has been tested under emulation. A full build with hardware virtualization on an x64 computer still needs verification.
+
+Both types use the same project files. Upgrade the manager first. If it reports a changed check, review the differences in GitHub before updating each file. The new files let either processor accept the job and check that the runner matches the guest before running code.
 
 ## Prepare the computer
 
 Use a regular account with four or more processor cores, at least 8 GiB of usable memory and 24 GiB of free space in your home folder. Enable hardware virtualization. Ubuntu must provide access to the kernel virtual machine device (`/dev/kvm`). A cloud server or virtual machine may lack this feature.
 
-This developer preview has no published installer. From the repository root on an ARM64 computer with Docker, build the folder below. Copy the whole folder to the worker, preserving executable permissions.
+This developer preview has no published installer. From the repository root on a computer with Docker and the same processor type as the worker, build the folder below. Copy the whole folder to the worker, preserving executable permissions.
 
 ```sh
 docker build --target linux-worker --output type=local,dest=worker-bundle .
 ```
+
+To build for another processor, add `--platform linux/amd64` for x64 or `--platform linux/arm64` for ARM64 after `docker build`. Use a separate output folder for each. The installer checks the processor before changing your account.
 
 On the worker, sign in and run the installer from that folder.
 

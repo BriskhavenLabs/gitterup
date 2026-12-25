@@ -2,7 +2,7 @@
 !Cargo.toml
 !Cargo.lock
 !src/**/*.rs
-!images/ubuntu-arm64.sh
+!images/ubuntu.sh
 !.github/workflows/gitterup-check.yml
 !.github/workflows/gitterup-project.yml
 !ui/package.json

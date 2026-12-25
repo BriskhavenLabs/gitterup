@@ -11,7 +11,8 @@ COPY Cargo.toml Cargo.lock ./
 RUN mkdir src && touch src/main.rs && cargo fetch --locked
 COPY . .
 COPY --from=web /web/dist ui/dist
-RUN --mount=type=cache,target=/build/target \
+ARG TARGETARCH
+RUN --mount=type=cache,id=gitterup-${TARGETARCH},sharing=locked,target=/build/target \
     cargo clean --release -p gitterup && \
     cargo build --locked --release && cp target/release/gitterup /usr/local/bin/
 

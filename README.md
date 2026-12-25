@@ -6,7 +6,7 @@ Run a GitHub Actions check on your own computer. Follow the result and watch the
 
 The first working path is a **private machine check** on an Apple Silicon Mac. It compiles a tiny C program on a disposable Ubuntu ARM64 virtual machine. It does not check out your code, publish an artifact, approve changes or deploy anything. The local Rust manager can serve a Svelte dashboard and keeps recent results in SQLite. Closing the dashboard leaves the service running.
 
-This is an early developer build. The Mac app includes the manager. Pair one additional Apple Silicon Mac or [Ubuntu ARM64 worker](LINUX.md). For a dedicated manager, see [Docker Compose](COMPOSE.md).
+This is an early developer build. The Mac app includes the manager. Pair one additional Apple Silicon Mac or [Ubuntu worker](LINUX.md). For a dedicated manager, see [Docker Compose](COMPOSE.md).
 
 ## Use a Mac just for the dashboard
 
@@ -139,7 +139,7 @@ Choose **Project code** to check the latest code on the default branch. GitterUp
 
 1. If the file is missing, choose **Review on GitHub**. Review the contents and save the proposed file using your usual review process. If the editor is empty, copy the file from **Preview the test file**. If a different file exists, compare it first. GitterUp cannot write or replace files on GitHub.
 2. Once the file is on the default branch, choose **Check again**.
-3. Choose **Test project**. A new Ubuntu ARM64 computer downloads the source and runs the tests. The dashboard shows the result and a link to GitHub.
+3. Choose **Test project**. A new Ubuntu computer downloads the source and runs the tests. The dashboard shows the result and a link to GitHub.
 
 For an npm project with `package.json`, `package-lock.json` and a test script in the root, the workflow runs `npm ci` and `npm test` with Node.js 26. For other projects, add a Bash script at `.gitterup/check.sh`. That script takes priority and runs from the root. Install any additional tools it needs and return a nonzero exit code on failure. For example, a project with its npm package under `web/` can use this script.
 

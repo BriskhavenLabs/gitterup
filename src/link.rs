@@ -151,6 +151,7 @@ pub(crate) async fn join(root: &Path) -> Result<()> {
 pub(crate) enum Command {
     Ping,
     Prepare(String),
+    PrepareX64(String),
     Start(String, String),
     Dispose(String),
 }
@@ -176,8 +177,38 @@ async fn receive<T: DeserializeOwned>(stream: &mut (impl AsyncRead + Unpin)) -> 
     Ok(serde_json::from_slice(&bytes)?)
 }
 
+// Older workers and saved jobs were exclusively ARM64.
+#[derive(Serialize, Deserialize, PartialEq, Clone, Copy, Debug, Default)]
+pub(crate) enum Architecture {
+    #[default]
+    #[serde(rename = "ARM64")]
+    Arm64,
+    X64,
+}
+impl Architecture {
+    /// Return the build target without probing the host or performing fallible I/O.
+    pub(crate) fn native() -> Self {
+        if cfg!(target_arch = "x86_64") {
+            Self::X64
+        } else {
+            Self::Arm64
+        }
+    }
+
+    /// Encode a guest name for the selected worker. Legacy messages mean ARM64.
+    /// Infallible. The worker checks its own architecture before creating a guest.
+    pub(crate) fn prepare(self, name: String) -> Command {
+        match self {
+            Self::Arm64 => Command::Prepare(name),
+            Self::X64 => Command::PrepareX64(name),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, PartialEq, Clone)]
 pub(crate) struct Capacity {
+    #[serde(default)]
+    pub(crate) arch: Architecture,
     cores: usize,
     free_gib: u64,
     busy: bool,
@@ -192,6 +223,7 @@ impl Capacity {
     /// An unavailable measurement reports zero, preventing automatic placement.
     pub(crate) fn current(busy: bool) -> Self {
         Self {
+            arch: Architecture::native(),
             cores: std::thread::available_parallelism()
                 .map(usize::from)
                 .unwrap_or_default(),
@@ -223,6 +255,7 @@ impl Link {
             name: "Test computer".into(),
             channel: Arc::new(Mutex::new(online.then(|| mpsc::channel(1).0))),
             capacity: Arc::new(Mutex::new(Some(Capacity {
+                arch: Architecture::Arm64,
                 cores: 4,
                 free_gib,
                 busy,
@@ -287,7 +320,7 @@ impl Link {
                 Some((cmd,res))=rx.recv()=>(cmd,Some(res)),
             };
             let seconds = match command {
-                Command::Prepare(_) => 240,
+                Command::Prepare(_) | Command::PrepareX64(_) => 240,
                 Command::Dispose(_) => 130,
                 _ => 12,
             };
@@ -402,7 +435,13 @@ async fn work(
         let result: Result<()> = async {
             match cmd {
                 Command::Ping => (),
-                Command::Prepare(name) => {
+                Command::Prepare(_) if Architecture::native() != Architecture::Arm64 => {
+                    anyhow::bail!("Expected ARM64")
+                }
+                Command::PrepareX64(_) if Architecture::native() != Architecture::X64 => {
+                    anyhow::bail!("Expected x64")
+                }
+                Command::Prepare(name) | Command::PrepareX64(name) => {
                     ensure!(active.is_none(), "Already busy");
                     let drain = marker.with_file_name("disconnecting");
                     ensure!(!drain.try_exists()?, "Worker is disconnecting");
@@ -501,6 +540,26 @@ pub(crate) async fn agent(root: &Path, image: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn old_workers_and_new_labels_agree() {
+        let old: Capacity =
+            serde_json::from_str(r#"{"cores":4,"free_gib":18,"busy":false}"#).unwrap();
+        assert_eq!(old.arch, Architecture::Arm64);
+        assert_eq!(serde_json::to_value(old.arch).unwrap(), "ARM64");
+        assert!(matches!(
+            old.arch.prepare("sample".into()),
+            Command::Prepare(_)
+        ));
+        let x64: Capacity =
+            serde_json::from_str(r#"{"arch":"X64","cores":4,"free_gib":18,"busy":false}"#).unwrap();
+        assert_eq!(serde_json::to_value(x64.arch).unwrap(), "X64");
+        assert!(matches!(
+            x64.arch.prepare("sample".into()),
+            Command::PrepareX64(_)
+        ));
+        assert!(serde_json::from_str::<Architecture>(r#""other""#).is_err());
+    }
+
     use super::*;
     fn identities() -> (Identity, Identity) {
         pair("127.0.0.1:34567".parse().unwrap(), "Example".into()).unwrap()

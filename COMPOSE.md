@@ -1,6 +1,6 @@
 # Run the manager in Docker Compose
 
-Use this developer option to keep one manager running on one host. The dashboard and job history live there. A paired Apple Silicon Mac or [Ubuntu ARM64 worker](LINUX.md) runs checks inside disposable virtual machines. The worker can be on the same Mac if it uses its own data directory. The container has no access to the host’s Docker socket.
+Use this developer option to keep one manager running on one host. The dashboard and job history live there. A paired Apple Silicon Mac or [Ubuntu worker](LINUX.md) runs checks inside disposable virtual machines. The worker can be on the same Mac if it uses its own data directory. The container has no access to the host’s Docker socket.
 
 ## Start the manager
 

@@ -114,6 +114,8 @@ fn now() -> u64 {
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 struct Job {
+    #[serde(default)]
+    arch: link::Architecture,
     name: String,
     project: String,
     scenario: Scenario,
@@ -146,6 +148,7 @@ struct Job {
 impl Job {
     fn new(project: &str, scenario: Scenario) -> Self {
         Self {
+            arch: link::Architecture::native(),
             name: machine::guest_name(),
             project: project.into(),
             scenario,
@@ -377,6 +380,7 @@ impl Manager {
                 .worker()
                 .filter(|w| w.online())
                 .context("The paired computer is offline")?;
+            job.arch = worker.capacity().map(|c| c.arch).unwrap_or_default();
             job.worker_id = Some(worker.id);
             job.worker_name = Some(worker.name.clone());
         }
@@ -486,9 +490,7 @@ impl Manager {
             .map(|id| self.paired(id)?.assignment())
             .transpose()?;
         if let Some(worker) = &remote {
-            worker
-                .request(link::Command::Prepare(j.name.clone()))
-                .await?;
+            worker.request(j.arch.prepare(j.name.clone())).await?;
         } else {
             machine::prepare(&self.image, &j.name).await?;
         }

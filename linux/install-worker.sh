@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prepare one Ubuntu ARM64 worker, pair it and start a per-user login service.
+# Prepare one Ubuntu worker, pair it and start a per-user login service.
 # Run beside the bundled gitterup executable without arguments to install,
 # or pass --disconnect to retire an idle worker. Stop on a
 # missing prerequisite, unconfirmed change, failed check or service error.
@@ -22,9 +22,26 @@ confirm() {
 [[ "$EUID" != 0 ]] || stop "Run this as your regular login user."
 # shellcheck disable=SC1091
 source /etc/os-release
-[[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 && "$(uname -m)" == aarch64 ]] ||
-    stop "This preview requires Ubuntu 24.04 ARM64."
+[[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 ]] ||
+    stop "This preview requires Ubuntu 24.04."
+arch=$(uname -m)
+case "$arch" in
+    aarch64)
+        packages=(qemu-system-arm qemu-efi-aarch64)
+        firmware=/usr/share/AAVMF/AAVMF_CODE.fd
+        digest=7e295d243d9b9439fa05628500daff4371a6861cc7e995ac4af4a0781f736cc6
+        machine=183 ;;
+    x86_64)
+        packages=(qemu-system-x86 ovmf)
+        firmware=/usr/share/OVMF/OVMF_CODE_4M.fd
+        digest=cc8ba97f1c801b899f7c9eda9919dfc4ce4fa2c140c53e5add15aa2d0a1936f9
+        machine=62 ;;
+    *) stop "Use an ARM64 or x64 computer." ;;
+esac
 [[ -x "$source_dir/gitterup" ]] || stop "Keep the installer and gitterup together."
+# Check the executable's ELF machine field before changing this account.
+[[ $(od -An -tu2 -j18 -N2 "$source_dir/gitterup" | tr -d ' ') == "$machine" ]] ||
+    stop "Download the worker for $arch and try again."
 systemctl --user show-environment >/dev/null || stop "Sign in to a session with a user service manager."
 [[ ! -e "$data/project.json" && ! -e "$data/manager-link.json" ]] || stop "This account already manages projects."
 [[ ! -L "$app" && ! -L "$unit" ]] || stop "An existing symbolic link needs review."
@@ -70,12 +87,12 @@ echo "This computer will run trusted checks in disposable Ubuntu virtual machine
 echo "Setup needs 24 GiB of free space. Each check uses 3 cores and 5 GiB of memory."
 echo "Keep your GitHub credentials on the manager."
 confirm "Prepare this worker?"
-if ! command -v qemu-system-aarch64 >/dev/null || ! command -v qemu-img >/dev/null ||
+if ! command -v "qemu-system-$arch" >/dev/null || ! command -v qemu-img >/dev/null ||
     ! command -v jq >/dev/null || ! command -v curl >/dev/null ||
-    [[ ! -f /usr/lib/ipxe/qemu/efi-virtio.rom || ! -f /usr/share/AAVMF/AAVMF_CODE.fd ]]; then
+    [[ ! -f /usr/lib/ipxe/qemu/efi-virtio.rom || ! -f "$firmware" ]]; then
     confirm "Install QEMU, firmware, jq, curl and certificates through Ubuntu using sudo?"
     sudo apt-get update
-    sudo apt-get install -y qemu-system-arm qemu-utils qemu-efi-aarch64 ipxe-qemu jq curl ca-certificates
+    sudo apt-get install -y "${packages[@]}" qemu-utils ipxe-qemu jq curl ca-certificates
 fi
 if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
     confirm "Allow this user to create virtual machines by joining the kvm group using sudo?"
@@ -86,8 +103,8 @@ if ! command -v limactl >/dev/null; then
     confirm "Download and verify Lima 2.3.0 for this user?"
     tmp=$(mktemp -d)
     trap 'rm -f "$tmp/lima.tgz"; rmdir "$tmp"' EXIT
-    curl -fsSL --retry 3 https://github.com/lima-vm/lima/releases/download/v2.3.0/lima-2.3.0-Linux-aarch64.tar.gz -o "$tmp/lima.tgz"
-    echo "7e295d243d9b9439fa05628500daff4371a6861cc7e995ac4af4a0781f736cc6  $tmp/lima.tgz" | sha256sum -c -
+    curl -fsSL --retry 3 "https://github.com/lima-vm/lima/releases/download/v2.3.0/lima-2.3.0-Linux-$arch.tar.gz" -o "$tmp/lima.tgz"
+    echo "$digest  $tmp/lima.tgz" | sha256sum -c -
     mkdir -p "$HOME/.local"
     tar --keep-old-files -xzf "$tmp/lima.tgz" -C "$HOME/.local"
 fi

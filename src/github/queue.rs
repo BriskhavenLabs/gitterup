@@ -57,8 +57,8 @@ fn waiting(reply: &Value, run: u64, branch: &str, sha: &str) -> Option<Ticket> {
         || job["name"] != "verify"
         || job["status"] != "queued"
         || !unassigned(job)
-        || labels.len() != 4
-        || !["self-hosted", "Linux", "ARM64", &label]
+        || labels.len() != 3
+        || !["self-hosted", "Linux", &label]
             .iter()
             .all(|wanted| labels.iter().any(|l| l == *wanted))
     {
@@ -185,21 +185,22 @@ mod tests {
             changed[field] = Value::Null;
             assert!(!eligible(&changed, 5, "main", "abc"));
         }
-        let jobs = json!({"total_count":1,"jobs":[{"name":"verify","run_id":42,"run_attempt":1,"id":10,"status":"queued","runner_id":null,"head_sha":"abc","head_branch":"main","labels":["self-hosted","Linux","ARM64","gitterup-42"]}]});
+        let jobs = json!({"total_count":1,"jobs":[{"name":"verify","run_id":42,"run_attempt":1,"id":10,"status":"queued","runner_id":null,"head_sha":"abc","head_branch":"main","labels":["self-hosted","Linux","gitterup-42"]}]});
         assert_eq!(
             waiting(&jobs, 42, "main", "abc"),
             Some(Ticket { run: 42, job: 10 })
         );
         for (key, value) in [
             ("name", json!("deploy")),
+            (
+                "labels",
+                json!(["self-hosted", "Linux", "ARM64", "gitterup-42"]),
+            ),
             ("status", json!("in_progress")),
             ("run_id", json!(50)),
             ("runner_id", json!(5)),
             ("run_attempt", json!(2)),
-            (
-                "labels",
-                json!(["self-hosted", "Linux", "ARM64", "gitterup-43"]),
-            ),
+            ("labels", json!(["self-hosted", "Linux", "gitterup-43"])),
         ] {
             let mut changed = jobs.clone();
             changed["jobs"][0][key] = value;

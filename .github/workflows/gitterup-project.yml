@@ -14,14 +14,17 @@ permissions:
 jobs:
   verify:
     if: github.event.repository.private && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
-    runs-on: [self-hosted, Linux, ARM64, "${{ inputs.ticket || format('gitterup-{0}', github.run_id) }}"]
+    runs-on: [self-hosted, Linux, "${{ inputs.ticket || format('gitterup-{0}', github.run_id) }}"]
     timeout-minutes: 15
     steps:
       - name: Check guest isolation
         shell: bash
         run: |
           set -euo pipefail
-          test "$(uname -m)" = aarch64
+          case "$RUNNER_ARCH:$(uname -m)" in
+            ARM64:aarch64|X64:x86_64) ;;
+            *) exit 1 ;;
+          esac
           test "$(id -u)" != 0
           test ! -d /Users
           test ! -S /var/run/docker.sock

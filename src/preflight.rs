@@ -22,19 +22,21 @@ struct Report {
 }
 impl Report {
     fn issue(&self) -> Option<&str> {
-        let linux = self.system == "Linux ARM64";
+        let linux = matches!(self.system.as_str(), "Linux ARM64" | "Linux x64");
         if !linux && self.system != "Apple Silicon Mac" {
-            Some("Use an Apple Silicon Mac or a Linux ARM64 host for this preview.")
+            Some("Use an Apple Silicon Mac or an ARM64 or x64 Linux host for this preview.")
         } else if linux && !self.virtualization {
             Some(
                 "This account needs read and write access to /dev/kvm. Check virtualization and your kvm group membership, then sign in again.",
             )
         } else if linux && !self.qemu {
-            Some("Install QEMU for ARM64, qemu-img and ARM64 UEFI firmware, then retry.")
+            Some("Install QEMU for your processor and qemu-img, then retry.")
+        } else if self.system == "Linux x64" && !self.firmware {
+            Some("Install ovmf and ipxe-qemu for Ubuntu x64, then retry.")
         } else if linux && !self.firmware {
             Some("Install qemu-efi-aarch64 and ipxe-qemu for Ubuntu ARM64, then retry.")
         } else if linux && !self.lima {
-            Some("Install Lima for Linux ARM64 and make limactl available on PATH.")
+            Some("Install Lima for Linux and make limactl available on PATH.")
         } else if !self.virtualization {
             Some("Virtualization is unavailable. Try a Mac that can run virtual machines.")
         } else if self.cores < 4 || self.memory < 8 {
@@ -96,7 +98,11 @@ async fn available(tool: &str) -> bool {
 async fn inspect() -> Result<Report> {
     let home = dirs::home_dir().context("Cannot locate the home folder")?;
     let lima = available("limactl").await;
-    let linux = cfg!(all(target_os = "linux", target_arch = "aarch64"));
+    let linux = cfg!(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ));
+    let x64 = cfg!(target_arch = "x86_64");
     let (cores, memory, virtualization) = if linux {
         (
             std::thread::available_parallelism()?.get() as u64,
@@ -115,7 +121,9 @@ async fn inspect() -> Result<Report> {
         )
     };
     let mut report = Report {
-        system: if linux {
+        system: if linux && x64 {
+            "Linux x64".into()
+        } else if linux {
             "Linux ARM64".into()
         } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
             "Apple Silicon Mac".into()
@@ -128,8 +136,20 @@ async fn inspect() -> Result<Report> {
         virtualization,
         firmware: linux
             && Path::new("/usr/lib/ipxe/qemu/efi-virtio.rom").is_file()
-            && Path::new("/usr/share/AAVMF/AAVMF_CODE.fd").is_file(),
-        qemu: linux && available("qemu-system-aarch64").await && available("qemu-img").await,
+            && Path::new(if x64 {
+                "/usr/share/OVMF/OVMF_CODE_4M.fd"
+            } else {
+                "/usr/share/AAVMF/AAVMF_CODE.fd"
+            })
+            .is_file(),
+        qemu: linux
+            && available(if x64 {
+                "qemu-system-x86_64"
+            } else {
+                "qemu-system-aarch64"
+            })
+            .await
+            && available("qemu-img").await,
         lima,
         brew: Path::new("/opt/homebrew/bin/brew").is_file(),
         template: lima && machine::has_base().await?,
@@ -230,6 +250,19 @@ mod tests {
             template: false,
             issue: None,
         };
+        report.system = "Linux x64".into();
+        assert!(report.issue().unwrap().contains("/dev/kvm"));
+        report.virtualization = true;
+        report.qemu = true;
+        assert!(report.issue().unwrap().contains("ovmf"));
+        report.firmware = true;
+        report.lima = true;
+        assert_eq!(report.issue(), None);
+        report.system = "Linux ARM64".into();
+        report.virtualization = false;
+        report.qemu = false;
+        report.firmware = false;
+        report.lima = false;
         assert_eq!(report.memory, 9);
         assert!(linux_memory("MemFree: 12 kB").is_err());
         assert!(report.issue().unwrap().contains("/dev/kvm"));

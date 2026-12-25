@@ -10,6 +10,21 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const workflow = readFileSync(new URL('../.github/workflows/gitterup-project.yml', import.meta.url),'utf8')
+// Both checks must work on the same pool, even on a laptop testing one CPU.
+const machine = readFileSync(new URL('../.github/workflows/gitterup-check.yml', import.meta.url),'utf8')
+for (const source of [machine,workflow]) {
+  assert.match(source,/runs-on: \[self-hosted, Linux, "\$\{\{ inputs.ticket/)
+  const guard = source.match(/case "\$RUNNER_ARCH:.*?esac/s)?.[0]
+  assert.ok(guard, 'Missing processor check')
+  for (const [label,cpu,expected] of [
+    ['ARM64','aarch64',0], ['X64','x86_64',0], ['ARM64','x86_64',1],
+    ['X64','aarch64',1], ['X64','i686',1], ['','x86_64',1]
+  ]) {
+    const result = spawnSync('bash',['-eu','-c','uname() { echo "$CPU"; }\n'+guard],
+      {env:{RUNNER_ARCH:label,CPU:cpu}})
+    assert.equal(result.status,expected,label+' on '+cpu)
+  }
+}
 const step = workflow.split('      - name: Run project tests\n        shell: bash\n        run: |\n')[1]
 assert.ok(step, 'Missing test step')
 const script = step.replace(/^          /gm,'')

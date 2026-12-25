@@ -101,7 +101,7 @@ pub(crate) async fn prepare(image: &str, name: &str) -> Result<()> {
     .await??;
     ensure!(start.success(), "Could not start a fresh Linux computer");
     let status=timeout(Duration::from_secs(30),lima().args(["shell","--workdir=/",name,"sudo","bash","-ec",
-        "systemctl is-active --quiet nftables; nft list table inet build >/dev/null; test ! -d /Users; test ! -S /var/run/docker.sock; test -x /home/job/actions/bin/Runner.Listener; test $(uname -m) = aarch64; ! sudo -u job sudo -n true 2>/dev/null || exit 1"]).status()).await??;
+        &format!("systemctl is-active --quiet nftables; nft list table inet build >/dev/null; test ! -d /Users; test ! -S /var/run/docker.sock; test -x /home/job/actions/bin/Runner.Listener; test $(uname -m) = {}; ! sudo -u job sudo -n true 2>/dev/null || exit 1", std::env::consts::ARCH)]).status()).await??;
     ensure!(status.success(), "Machine isolation check failed");
     Ok(())
 }
@@ -178,11 +178,14 @@ pub(crate) async fn stage_image(name: &str) -> Result<()> {
 }
 async fn create_image(image: &str) -> Result<()> {
     ensure!(
-        cfg!(all(
-            any(target_os = "macos", target_os = "linux"),
-            target_arch = "aarch64"
+        cfg!(any(
+            all(target_os = "macos", target_arch = "aarch64"),
+            all(
+                target_os = "linux",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            )
         )),
-        "The image requires Apple Silicon or Linux ARM64"
+        "The image requires Apple Silicon or Linux on ARM64 or x64"
     );
     ensure!(
         !exists(image).await?,
@@ -231,7 +234,7 @@ async fn create_image(image: &str) -> Result<()> {
             .stdin
             .take()
             .context("No setup input")?
-            .write_all(include_bytes!("../images/ubuntu-arm64.sh"))
+            .write_all(include_bytes!("../images/ubuntu.sh"))
             .await?;
         let status = timeout(Duration::from_secs(600), process.wait()).await??;
         ensure!(status.success(), "Image preparation failed");

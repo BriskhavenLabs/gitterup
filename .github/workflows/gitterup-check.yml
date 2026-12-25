@@ -17,14 +17,17 @@ permissions: {}
 
 jobs:
   check:
-    runs-on: [self-hosted, Linux, ARM64, "${{ inputs.ticket }}"]
+    runs-on: [self-hosted, Linux, "${{ inputs.ticket }}"]
     timeout-minutes: 5
     steps:
       - name: Check the new environment
         shell: bash
         run: |
           set -euo pipefail
-          test "$(uname -m)" = aarch64
+          case "$RUNNER_ARCH:$(uname -m)" in
+            ARM64:aarch64|X64:x86_64) ;;
+            *) exit 1 ;;
+          esac
           test "$(id -u)" != 0
           test ! -d /Users
           test ! -S /var/run/docker.sock
