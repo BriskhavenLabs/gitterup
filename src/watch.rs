@@ -120,6 +120,7 @@ impl Manager {
     /// Set the current tip as a baseline for future project checks. Reject an unavailable
     /// target, changed workflow, existing watch or concurrent job.
     pub(crate) async fn enable(&self, remote: bool, queue: bool) -> Result<()> {
+        ensure!(remote || !self.manager_only, "Choose a paired computer");
         let (branch, sha, repo) = self.gh.inspect(Scenario::Project).await?;
         let lock = self.active.lock().unwrap();
         ensure!(

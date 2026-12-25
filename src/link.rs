@@ -286,16 +286,26 @@ impl Link {
             }
         }
     }
-    /// Start the dedicated listener if configured in root. Return the paired computer handle
+    /// Start the listener configured in root. In Compose, require the published endpoint
+    /// to match the paired address and bind inside the container. Return the worker handle
     /// or an error if credentials or the local listening address are invalid.
-    pub(crate) async fn open(root: &Path) -> Result<Option<Self>> {
+    pub(crate) async fn open(root: &Path, published: Option<SocketAddrV4>) -> Result<Option<Self>> {
         let path = root.join("manager-link.json");
         if !path.try_exists()? {
             return Ok(None);
         }
         let identity: Identity = serde_json::from_slice(&std::fs::read(path)?)?;
         validate(identity.address)?;
-        let initial = match TcpListener::bind(identity.address).await {
+        let bind = if let Some(mapped) = published {
+            ensure!(
+                mapped == identity.address,
+                "Restore the worker address used during pairing"
+            );
+            SocketAddrV4::new(std::net::Ipv4Addr::UNSPECIFIED, mapped.port())
+        } else {
+            identity.address
+        };
+        let initial = match TcpListener::bind(bind).await {
             Ok(listener) => Some(listener),
             Err(e) if e.kind() == std::io::ErrorKind::AddrNotAvailable => None,
             Err(e) => return Err(e.into()),
@@ -315,7 +325,7 @@ impl Link {
             } else {
                 loop {
                     sleep(Duration::from_secs(5)).await;
-                    if let Ok(listener) = TcpListener::bind(identity.address).await {
+                    if let Ok(listener) = TcpListener::bind(bind).await {
                         break listener;
                     }
                 }
@@ -510,7 +520,7 @@ mod tests {
             channel: Arc::new(Mutex::new(Some(tx))),
         };
         let mut a = crate::tests::fixture();
-        a.computers = pairing::Computers::new(Default::default(), Some(link));
+        a.computers = pairing::Computers::new(Default::default(), Some(link), None);
         let mut b = a.clone();
         b.project = "another/project".into();
         let (mut local, local_stop) = a.start(crate::Scenario::Check, false).unwrap();

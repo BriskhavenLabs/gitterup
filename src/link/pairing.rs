@@ -203,15 +203,29 @@ struct State {
 }
 #[derive(Clone, Default)]
 pub(crate) struct Computers {
+    pub(crate) published: Option<SocketAddrV4>,
     root: PathBuf,
     state: Arc<Mutex<State>>,
 }
 
+/// Return the fixed worker endpoint published by Compose. Reject non-private addresses.
+pub(crate) fn published_address(ip: Ipv4Addr) -> Result<SocketAddrV4> {
+    let addr = SocketAddrV4::new(ip, 5784);
+    validate(addr)?;
+    Ok(addr)
+}
+
 impl Computers {
-    /// Track an optional prior pairing and the data directory for future enrollment.
-    pub(crate) fn new(root: PathBuf, worker: Option<Link>) -> Self {
+    /// Return a pairing manager with the supplied data directory, optional prior worker
+    /// and optional endpoint published by Compose. No network access until enrollment.
+    pub(crate) fn new(
+        root: PathBuf,
+        worker: Option<Link>,
+        published: Option<SocketAddrV4>,
+    ) -> Self {
         Self {
             root,
+            published,
             state: Arc::new(Mutex::new(State {
                 worker,
                 ..Default::default()
@@ -232,12 +246,13 @@ impl Computers {
     }
     /// List private interfaces available for an explicit invitation. No network traffic.
     pub(crate) fn networks(&self) -> Vec<Ipv4Addr> {
-        addresses()
+        self.published
+            .map_or_else(addresses, |addr| vec![*addr.ip()])
     }
     /// Start a single five-minute invitation on a chosen local interface. Fail if already
     /// paired or the address cannot be used. The dashboard stays on loopback.
     pub(crate) async fn begin(&self, name: String, ip: Option<Ipv4Addr>) -> Result<()> {
-        let available = addresses();
+        let available = self.networks();
         let ip = ip
             .or_else(|| available.first().copied())
             .context("Join a private network first.")?;
@@ -249,10 +264,14 @@ impl Computers {
     }
     async fn listen(&self, name: String, ip: Ipv4Addr, lifetime: Duration) -> Result<()> {
         ensure!(name_ok(&name), "Enter a short computer name.");
-        let listener = TcpListener::bind((ip, 0)).await?;
+        let listener = TcpListener::bind(
+            self.published
+                .map_or((ip, 0), |addr| (Ipv4Addr::UNSPECIFIED, addr.port())),
+        )
+        .await?;
         let address = SocketAddrV4::new(ip, listener.local_addr()?.port());
         validate(address)?;
-        let beacon = if ip.is_loopback() {
+        let beacon = if self.published.is_some() || ip.is_loopback() {
             None
         } else {
             UdpSocket::bind((Ipv4Addr::UNSPECIFIED, DISCOVERY))
@@ -366,7 +385,7 @@ impl Computers {
             identity.server()?;
             let file = self.root.join("manager-link.json");
             create(&file, &serde_json::to_vec(&identity)?)?;
-            let worker = Link::open(&self.root)
+            let worker = Link::open(&self.root, self.published)
                 .await?
                 .context("Missing computer identity")?;
             self.state.lock().unwrap().worker = Some(worker);
@@ -433,7 +452,7 @@ mod tests {
     async fn trial(duration: Duration) -> (Trial, Computers, SocketAddrV4, String) {
         let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
         std::fs::create_dir_all(dir.join("worker")).unwrap();
-        let computers = Computers::new(dir.clone(), None);
+        let computers = Computers::new(dir.clone(), None, None);
         computers
             .listen("Manager".into(), Ipv4Addr::LOCALHOST, duration)
             .await

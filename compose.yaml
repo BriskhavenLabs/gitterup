@@ -1,0 +1,21 @@
+services:
+  manager:
+    build: .
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      GITTERUP_PROJECT: ${GITTERUP_PROJECT:?Choose a private owner/project}
+      GITTERUP_WORKER_IP: ${GITTERUP_WORKER_IP:-127.0.0.1}
+    secrets: [github]
+    ports:
+      - "127.0.0.1:5783:5783"
+      - "${GITTERUP_WORKER_IP:-127.0.0.1}:5784:5784"
+    volumes:
+      - state:/data
+volumes:
+  state:
+secrets:
+  github:
+    file: ${GITTERUP_TOKEN_FILE:?Choose a private GitHub token file}

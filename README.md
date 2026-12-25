@@ -6,7 +6,7 @@ Run a GitHub Actions check on your own computer. Follow the result and watch the
 
 The first working path is a **private machine check** on an Apple Silicon Mac. It compiles a tiny C program on a disposable Ubuntu ARM64 virtual machine. It does not check out your code, publish an artifact, approve changes or deploy anything. The local Rust manager can serve a Svelte dashboard and keeps recent results in SQLite. Closing the dashboard leaves the service running.
 
-This is an early developer build. The Mac app includes the manager. Guided pairing is available for one additional Mac. Other platforms are still in development.
+This is an early developer build. The Mac app includes the manager. Guided pairing is available for one additional Mac. For a dedicated manager, see [Docker Compose](COMPOSE.md). Workers currently require Apple Silicon.
 
 ## First Mac
 
@@ -94,7 +94,7 @@ node check-live.mjs
 ## Limits
 
 - Use only a project with trusted collaborators and trusted workflows. Runner labels select compatible machines and do not authorize jobs. The guest is for a single low-risk check. Keep production secrets, publishing and signing off this worker.
-- This build uses an existing local credential and a prepared host. Anyone with access to the private dashboard address can control the check. The server accepts local loopback connections only.
+- This build uses an existing local credential and a prepared host. Anyone with access to the private dashboard address can control the check. The native dashboard listens on loopback. Compose publishes the dashboard on host loopback.
 - If cleanup is incomplete, inspect the job result, GitHub runner registration and Lima inventory before retrying recovery. Leave unrelated workers and templates alone. Do not use this build for unattended production deployments.
 
 ## macOS desktop preview

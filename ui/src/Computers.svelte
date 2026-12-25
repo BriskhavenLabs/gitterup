@@ -1,12 +1,12 @@
 <script lang="ts">
   import { Monitor, Plus, X } from '@lucide/svelte'
   type Invitation={id?:string;code?:string;address?:string;name?:string;remaining?:number;candidate?:string;failed?:number;message?:string;committing?:boolean}
-  let {pairing,worker,busy,token}:{pairing:Invitation;worker:{id:string;name:string;online:boolean;capacity?:{cores:number;free_gib:number;busy:boolean}|null}|null;busy:boolean;token:string}=$props()
+  let {managerOnly=false,container=false,pairing,worker,busy,token}:{managerOnly?:boolean;container?:boolean;pairing:Invitation;worker:{id:string;name:string;online:boolean;capacity?:{cores:number;free_gib:number;busy:boolean}|null}|null;busy:boolean;token:string}=$props()
   let expanded=$state(false)
   let pending=$state(false)
   let removing=$state(false)
   let error=$state('')
-  let name=$state('Main Mac')
+  let name=$state('Main manager')
   let networks=$state<string[]>([])
   let ip=$state('')
   const headers=$derived({'X-GitterUp':token,'Content-Type':'application/json'})
@@ -42,7 +42,7 @@
     {#if error}<p role="alert">{error}</p>{/if}
     {#if worker}
       <h2>{worker.name}</h2>
-      <p>{worker.online?'Connected. Choose this computer in the list above to run a check.':'Offline. Open GitterUp on this computer to reconnect.'}</p>
+      <p>{worker.online?managerOnly?'Connected. Checks run here.':'Connected. Choose this computer in the list above to run a check.':'Offline. Open GitterUp on this computer to reconnect.'}</p>
       {#if worker.online && worker.capacity}
         <p>{worker.capacity.cores} cores · {worker.capacity.free_gib} GiB free · {worker.capacity.busy?'In use':worker.capacity.free_gib<15?'Needs more disk space':'One check at a time'}</p>
       {/if}
@@ -64,14 +64,22 @@
         <output>{pairing.code.slice(0,4)} {pairing.code.slice(4)}</output>
         <p>Expires in {Math.floor(remaining/60)}:{String(remaining%60).padStart(2,'0')}</p>
         {#if pairing.failed}<p>Unsuccessful attempts · {pairing.failed} of 5</p>{/if}
+        {#if container}
+          <p>Choose Enter the manager address and enter <b>{pairing.address}</b> with the code.</p>
+        {:else}
         <details><summary>Can’t find this Mac?</summary><p>Enter <b>{pairing.address}</b> in the other Mac’s address field. Both computers need access to the same network.</p></details>
+        {/if}
       {/if}
       <button class="subtle" disabled={pending||pairing.committing} onclick={()=>change('cancel')}>Cancel pairing</button>
     {:else}
       <h2>Add a computer</h2>
       {#if pairing.message}<p role="alert">{pairing.message}</p>{/if}
+      {#if container}
+      <p>On the worker Mac, choose Join an existing installation. The next screen gives you an address and a five-minute code.</p>
+      {:else}
       <p>On the other Mac, choose Join an existing installation and finish preparation first. Give this Mac a name you’ll recognize. We’ll make it discoverable on your private network for five minutes.</p>
-      <label>This Mac’s name<input maxlength="48" bind:value={name}/></label>
+      {/if}
+      <label>{container?"Manager name":"This Mac’s name"}<input maxlength="48" bind:value={name}/></label>
       {#if networks.length>1}
         <details><summary>Choose a different network</summary>
           <select aria-label="Private network" bind:value={ip}>{#each networks as address}<option value={address}>{address}</option>{/each}</select>

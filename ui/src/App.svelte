@@ -6,7 +6,7 @@
   import Machine from './Machine.svelte'
 
   type Job = {queued_job?:number|null;worker_id:string|null;automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
-  type Snapshot={recovering?:string[];addOrganization?:boolean;desktop?:boolean;paused?:string[];projects?:string[];occupancy?:Record<string,string>;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];watch:{worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
+  type Snapshot={managerOnly?:boolean;container?:boolean;recovering?:string[];addOrganization?:boolean;desktop?:boolean;paused?:string[];projects?:string[];occupancy?:Record<string,string>;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];watch:{worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
   const token=location.hash.slice(1)||sessionStorage.getItem('session')||''
   if(location.hash){sessionStorage.removeItem('project');sessionStorage.setItem('session',token);history.replaceState(null,'',location.pathname)}
   let scope=locationScope()
@@ -30,7 +30,7 @@
     target=id
     if(data)sessionStorage.setItem('computer/'+data.project,id)
   }
-  let remote=$derived(!!data?.worker && target===data.worker.id)
+  let remote=$derived(!!data?.worker && (!!data.managerOnly || target===data.worker.id))
   let computerId=$derived(remote?data!.worker!.id:'local')
   let onComputer=$derived(data?.jobs.filter(j=>(j.worker_id||'local')===computerId)||[])
   let activeJob=$derived(onComputer.find(j=>!j.finished || j.cleanup==='blocked'))
@@ -54,7 +54,7 @@
   let title=$derived(recovering?'Verifying cleanup':busy?stages[current!.stage]:blocked?'Cleanup needs attention':offline?'Computer offline':current?.result==='success'?'Your check passed':current?.result==='failure'?'The check failed':current?.result==='cancelled'?'Check stopped':current?'Check interrupted':'Ready to run?')
   const phaseNames=['Prepare', 'Connect', 'Run', 'Clean up']
   const phaseIndex:Record<string,number>={checking:0,preparing:0,dispatching:1,connecting:1,queued:1,running:2,cleaning:3}
-  const description=$derived(offline?'The selected computer is offline. Choose this computer or wait for it to reconnect.':project?'Build the interface and test the latest code on GitHub. Nothing will be published or deployed.':'Build and run a small test program on '+(machine||'this computer')+'. Your project stays unchanged.')
+  const description=$derived(offline?'The selected computer is offline. Wait for it to reconnect.':project?'Build the interface and test the latest code on GitHub. Nothing will be published or deployed.':'Build and run a small test program on '+(machine||'this computer')+'. Your project stays unchanged.')
   let caption=$derived(recovering?'Verifying the temporary computer was removed and waiting for GitHub to release the runner. This can take several minutes.':blocked?(offline?'Reconnect this computer before retrying cleanup.':'Retry cleanup to release this computer. This won’t start another check.'):busy&&current?.stage==='running'&&current.step_name?current.step_name+'…':busy?'You can close this window. The check will continue on '+(machine||'this computer')+'.':offline?description:current?.detail || (current?.result==='success'?(project?'The interface built and the project tests passed. Cleanup is complete.':'The test program ran successfully. The temporary computer was removed.'):current?.result==='failure'?'Open the run below to see which step failed. The temporary computer was removed.':current?.result==='cancelled'?'The check was stopped. You can start a fresh check when you’re ready.':description))
   function duration(job:Job){
     if(!job.finished)return 'In progress'
@@ -135,6 +135,10 @@
 {#if occupied && !activeJob}
   <p class="alert" role="status">Waiting for {occupied} to finish its check and cleanup.</p>
 {/if}
+{#if data.managerOnly && !data.worker}
+  <h1>Add a computer to run your first check</h1>
+  <p>This manager coordinates checks. Connect a Mac to run them.</p>
+{:else}
 <div class="mode" role="group" aria-label="What to check">
   <button aria-pressed={!project} disabled={busy||blocked} onclick={()=>selected='check'}>{data.worker?'Machine check':'This computer'}</button>
   <button aria-pressed={project} disabled={busy||blocked} onclick={()=>selected='project'}>Project code</button>
@@ -160,7 +164,8 @@
 </section>
 <div class="host flex flex-wrap items-center justify-between gap-3">
   <div class="flex items-center gap-2"><Monitor size={17}/>
-    {#if data.worker}
+    {#if data.managerOnly && data.worker}{data.worker.name}
+    {:else if data.worker}
       <select aria-label="Run on" value={remote?'paired':'local'} disabled={pending} onchange={e=>chooseComputer(e.currentTarget.value==='paired'?data!.worker!.id:'local')}>
         <option value="local">This computer</option>
         <option value="paired">{data.worker.name}{data.worker.online?'':' · Offline'}</option>
@@ -176,13 +181,14 @@
 {#if paused}
   <p class="pause-note" role="status">{machine || 'This computer'} is paused for all projects. Active checks can finish. Resume to accept new checks.</p>
 {/if}
-{#if data.pairing}<Computers pairing={data.pairing} worker={data.worker} busy={!!(data.worker && data.occupancy?.[data.worker.id])} {token}/>{/if}
+{/if}
+{#if data.pairing}<Computers managerOnly={!!data.managerOnly} container={!!data.container} pairing={data.pairing} worker={data.worker} busy={!!(data.worker && data.occupancy?.[data.worker.id])} {token}/>{/if}
 {#if data.addOrganization}
   <Organizations projects={data.projects||[]} desktop={!!data.desktop} {online}
     connect={async name=>(await api('organizations/'+encodeURIComponent(name),'POST')).json()}
     choose={switchProject}/>
 {/if}
-{#if data.watch || (project && !busy && !blocked)}
+{#if data.watch || (project && !busy && !blocked && (!data.managerOnly||data.worker))}
   <section class="watch" aria-label="Automatic checks">
     <div>
       {#if data.watch}

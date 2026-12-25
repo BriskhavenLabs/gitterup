@@ -83,6 +83,12 @@ enum Action {
         /// Write the local window address to the private data directory.
         #[arg(long)]
         desktop: bool,
+        /// Only run checks on a paired worker.
+        #[arg(long)]
+        manager_only: bool,
+        /// Use the isolated network and credential mount supplied by Compose.
+        #[arg(long, conflicts_with = "desktop")]
+        container: bool,
     },
     /// Reconcile a check after the manager was interrupted. Never replay it.
     Recover,
@@ -174,6 +180,7 @@ fn computer_key(id: Option<Uuid>) -> String {
 
 #[derive(Clone)]
 struct Manager {
+    manager_only: bool,
     db: Arc<Mutex<Connection>>,
     gh: Github,
     project: String,
@@ -198,7 +205,7 @@ impl Manager {
         // Serialize with reservation so work already accepted can finish.
         let _guard = self.active.lock().unwrap();
         ensure!(
-            key == "local"
+            (key == "local" && !self.manager_only)
                 || self
                     .computers
                     .worker()
@@ -251,6 +258,7 @@ impl Manager {
         remote: bool,
         revision: Option<(Uuid, String, Option<github::queue::Ticket>)>,
     ) -> Result<(Job, tokio::sync::watch::Receiver<bool>)> {
+        ensure!(remote || !self.manager_only, "Choose a paired computer");
         let mut lock = self.active.lock().unwrap();
         let mut job = Job::new(&self.project, scenario);
         if remote {
@@ -680,12 +688,32 @@ async fn main() -> Result<()> {
     if let Action::Connect { org, desktop } = opts.command {
         return setup::connect(root, org, desktop).await;
     }
+    let published = if matches!(
+        opts.command,
+        Action::Serve {
+            container: true,
+            ..
+        }
+    ) {
+        ensure!(
+            std::path::Path::new("/.dockerenv").exists(),
+            "Use the supplied Docker Compose stack"
+        );
+        let ip = std::env::var("GITTERUP_WORKER_IP")?.parse()?;
+        Some(link::pairing::published_address(ip)?)
+    } else {
+        None
+    };
     let allow_add = opts.project.is_empty() && opts.selected.is_none() && cfg!(target_os = "macos");
     let mut projects = if opts.project.is_empty() {
         organizations::projects(&root)?
     } else {
         let token = if status {
             "offline".to_owned()
+        } else if published.is_some() {
+            let key = std::fs::read_to_string("/run/secrets/github")?;
+            ensure!(!key.trim().is_empty(), "Missing GitHub credential");
+            key.trim().to_owned()
         } else {
             match std::env::var("GITTERUP_GH_USER") {
                 Ok(user) => {
@@ -728,12 +756,20 @@ async fn main() -> Result<()> {
         opts.command,
         Action::Serve { .. } | Action::Recover | Action::Run { .. }
     ) {
-        link::Link::open(&root).await?
+        link::Link::open(&root, published).await?
     } else {
         None
     };
     let m = Manager {
-        computers: link::pairing::Computers::new(root.clone(), worker),
+        manager_only: published.is_some()
+            || matches!(
+                opts.command,
+                Action::Serve {
+                    manager_only: true,
+                    ..
+                }
+            ),
+        computers: link::pairing::Computers::new(root.clone(), worker, published),
         db: database(&root.join("jobs.sqlite"))?,
         gh,
         project,
@@ -781,7 +817,12 @@ async fn main() -> Result<()> {
                 bail!("Check did not pass")
             }
         }
-        Action::Serve { port, desktop } => {
+        Action::Serve {
+            port,
+            desktop,
+            container,
+            ..
+        } => {
             for manager in &managers {
                 for job in manager.jobs()?.iter().filter(|j| j.cleanup != "clean") {
                     manager.start_recovery(&job.name)?;
@@ -790,7 +831,8 @@ async fn main() -> Result<()> {
             server::serve(
                 managers,
                 port,
-                desktop.then(|| root.join("dashboard.url")),
+                container,
+                (desktop || container).then(|| root.join("dashboard.url")),
                 allow_add.then_some(root),
             )
             .await?
@@ -806,6 +848,7 @@ mod tests {
     /// Create an isolated, in-memory manager for tests. Panics if the test database cannot open.
     pub(super) fn fixture() -> Manager {
         Manager {
+            manager_only: false,
             computers: Default::default(),
             db: database(std::path::Path::new(":memory:")).unwrap(),
             gh: Github::new("example/project", "unused".to_owned()).unwrap(),
@@ -813,6 +856,22 @@ mod tests {
             image: "test-image".into(),
             active: Default::default(),
         }
+    }
+
+    #[tokio::test]
+    async fn manager_only_rejects_local_work() {
+        let mut m = fixture();
+        m.manager_only = true;
+        assert!(m.reserve(Scenario::Check, false, None).is_err());
+        assert!(m.set_paused("local", true).is_err());
+        assert!(
+            m.enable(false, false)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("paired")
+        );
+        assert!(m.jobs().unwrap().is_empty());
     }
 
     #[test]

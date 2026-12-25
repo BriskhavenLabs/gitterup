@@ -306,7 +306,7 @@ fn snapshot(app: &App) -> anyhow::Result<serde_json::Value> {
     let catalog = app.projects.read().unwrap();
     let projects = catalog.iter().map(|m| &m.project).collect::<Vec<_>>();
     Ok(
-        json!({"recovering":recovering,"addOrganization":app.connections.is_some(),"desktop":app.desktop,"paused":m.paused()?,"projects":projects,"occupancy":m.occupancy()?,"watch":m.watch()?,"pairing":m.computers.status(),"worker":m.computers.worker().map(|w|json!({"id":w.id,"name":w.name,"online":w.online(),"capacity":w.capacity()})),"project":m.project,"jobs":m.jobs()?,"platform":"Ubuntu · ARM64"}),
+        json!({"managerOnly":m.manager_only,"container":m.computers.published.is_some(),"recovering":recovering,"addOrganization":app.connections.is_some(),"desktop":app.desktop,"paused":m.paused()?,"projects":projects,"occupancy":m.occupancy()?,"watch":m.watch()?,"pairing":m.computers.status(),"worker":m.computers.worker().map(|w|json!({"id":w.id,"name":w.name,"online":w.online(),"capacity":w.capacity()})),"project":m.project,"jobs":m.jobs()?,"platform":"Ubuntu · ARM64"}),
     )
 }
 async fn state(
@@ -350,21 +350,26 @@ fn routes(app: App) -> Router {
         .layer(middleware::from_fn_with_state(app.clone(), protect))
         .with_state(app)
 }
-/// Bind an authenticated dashboard on a local port. Returns socket and server errors.
+/// Serve the project managers on the given port. Compose publishes this listener
+/// on host loopback. Native mode binds directly to loopback. Optional paths store
+/// the private launcher link and organization settings. Returns file or socket errors.
 pub(crate) async fn serve(
     managers: Vec<Manager>,
     port: u16,
+    container: bool,
     launcher: Option<std::path::PathBuf>,
     connections: Option<PathBuf>,
 ) -> anyhow::Result<()> {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    let listener =
+        tokio::net::TcpListener::bind((if container { "0.0.0.0" } else { "127.0.0.1" }, port))
+            .await?;
     let app = App {
         manager: managers[0].clone(),
         projects: Arc::new(RwLock::new(managers)),
-        desktop: launcher.is_some(),
+        desktop: launcher.is_some() && !container,
         connections,
         pending: Default::default(),
-        host: listener.local_addr()?.to_string(),
+        host: format!("127.0.0.1:{}", listener.local_addr()?.port()),
         secret: uuid::Uuid::new_v4().simple().to_string(),
     };
     tokio::spawn(crate::watch::monitor(app.projects.clone()));
