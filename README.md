@@ -118,6 +118,16 @@ To use an existing developer connection, start `gitterup serve --desktop --port 
 
 The experimental `worker` command consumes exactly one registration from a trusted management pipe on standard input. It requires its own prepared image and never needs the manager's API credential. The operator must verify the run and registration at the manager after the worker exits. Do not accept registrations from unknown sources.
 
+### Update a Mac
+
+Open the new app on each Mac. If its background service differs from the installed one, choose **Update this Mac** or **Keep current version**. The updater works with standard login services created by this installer that support the update safety check. It leaves custom launch jobs alone. Builds from before that safety check require a manual upgrade after all work finishes.
+
+Finish any setup or pairing first. Wait until every job has finished cleanup. On the manager, the updater checks the job database. On a worker, it checks the active assignment. New work cannot start during replacement. The service restarts using the existing login settings, pairing and data. Allow about a minute if macOS delays restarting the service.
+
+The app saves the previous executable under `bin/` in its application data folder. If the new service fails to start, it tries to restore and restart the previous one. Reopen the previous compatible app to return to that build later. This handles compatible service updates only. It does not restore changed data or undo database migrations. Keep a separate private backup before any change to the data format.
+
+For the development check, build the release manager first, then run `cargo test --release --locked upgrade_login_services -- --ignored` in `desktop/` during a macOS graphical login. This starts temporary manager and worker services with test identities, verifies that pending cleanup blocks replacement, forces one startup failure and checks recovery. The test uses no GitHub credentials.
+
 ## Check the project itself
 
 Choose **Project code** to check the latest code on the default branch. GitterUp checks for a small [workflow file](.github/workflows/gitterup-project.yml) that tells GitHub how to start the tests.

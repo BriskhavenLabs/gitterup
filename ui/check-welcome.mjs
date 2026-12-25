@@ -49,6 +49,36 @@ try{
     await page.getByRole('status').waitFor()
     assert.deepEqual(calls,['inspect','inspect','prepare','connect','connected','start'])
     await page.close()
+    for(const worker of [false,true]){
+      const update=await browser.newPage({viewport:{width,height:780}})
+      update.setDefaultTimeout(5000)
+      const actions=[]
+      await update.exposeFunction('desktop',async (name,{action})=>{
+        actions.push(action)
+        if(action==='update'&&actions.length===1)throw Error('Finish cleanup before updating.')
+        if(action==='worker_state')return true
+        return {worker}
+      })
+      await update.addInitScript(()=>{window.__TAURI_INTERNALS__={invoke:window.desktop}})
+      const url=server.resolvedUrls.local[0]+'?welcome&update'+(worker?'&worker':'')
+      await update.goto(url)
+      const click=name=>update.getByRole('button',{name,exact:true}).click()
+      await update.getByRole('heading',{name:'Update this Mac?'}).waitFor()
+      assert.deepEqual(actions,[])
+      assert.ok(await update.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+      await click('Update this Mac')
+      await update.getByRole('alert').waitFor()
+      await click('Update this Mac')
+      if(worker)await update.getByRole('heading',{name:'Worker started'}).waitFor()
+      else await update.getByText('Opening GitterUp').waitFor()
+      assert.deepEqual(actions,worker?['update','update']:['update','update','reopen'])
+      await update.goto(url)
+      await click('Keep current version')
+      if(worker)await update.getByRole('heading',{name:'Worker started'}).waitFor()
+      else await update.getByText('Opening GitterUp').waitFor()
+      assert.equal(actions.at(-1),worker?'worker_state':'reopen')
+      await update.close()
+    }
   }
   console.log('Welcome, prerequisite retry, account choice and startup consent passed.')
 }finally{

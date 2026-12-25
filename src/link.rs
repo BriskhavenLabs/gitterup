@@ -385,7 +385,12 @@ async fn work(
                     ensure!(!drain.try_exists()?, "Worker is disconnecting");
                     machine::ready(image).await?;
                     machine::available(&name).await?;
-                    create(marker, name.as_bytes())?;
+                    {
+                        let _permit = crate::service_permit(
+                            marker.parent().context("Missing worker folder")?,
+                        )?;
+                        create(marker, name.as_bytes())?;
+                    }
                     if drain.try_exists()? {
                         std::fs::remove_file(marker)?;
                         anyhow::bail!("Worker is disconnecting");
@@ -432,8 +437,9 @@ pub(crate) async fn agent(root: &Path, image: &str) -> Result<()> {
     let connector = identity.client()?;
     let marker = root.join("assigned-guest");
     let mut reported = false;
+    cleanup(&marker).await?;
+    crate::service_ready(root, "worker")?;
     loop {
-        cleanup(&marker).await?;
         let connect = async {
             let socket = TcpStream::connect(identity.address).await?;
             let stream = connector

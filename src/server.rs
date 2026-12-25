@@ -420,6 +420,9 @@ pub(crate) async fn serve(
     } else {
         println!("{address}");
     }
+    if let Some(dir) = &app.manager.service_root {
+        crate::service_ready(dir, "manager")?;
+    }
     axum::serve(listener, routes(app)).await?;
     Ok(())
 }

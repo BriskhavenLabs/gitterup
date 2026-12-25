@@ -180,6 +180,7 @@ fn computer_key(id: Option<Uuid>) -> String {
 
 #[derive(Clone)]
 struct Manager {
+    service_root: Option<PathBuf>,
     manager_only: bool,
     db: Arc<Mutex<Connection>>,
     gh: Github,
@@ -289,6 +290,13 @@ impl Manager {
         revision: Option<(Uuid, String, Option<github::queue::Ticket>)>,
     ) -> Result<(Job, tokio::sync::watch::Receiver<bool>)> {
         ensure!(remote || !self.manager_only, "Choose a paired computer");
+        // Hold through persistence. The updater takes the exclusive lock before
+        // checking for unfinished jobs, so it cannot miss a new reservation.
+        let _permit = self
+            .service_root
+            .as_deref()
+            .map(service_permit)
+            .transpose()?;
         let mut lock = self.active.lock().unwrap();
         self.require_checks()?;
         let mut job = Job::new(&self.project, scenario);
@@ -681,6 +689,25 @@ impl Manager {
     }
 }
 
+fn service_permit(dir: &std::path::Path) -> Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(dir.join("upgrade.lock"))?;
+    file.try_lock_shared()
+        .context("GitterUp is updating. Try again in a moment.")?;
+    Ok(file)
+}
+
+fn service_ready(dir: &std::path::Path, role: &str) -> Result<()> {
+    let tmp = dir.join(format!("ready-{}", Uuid::new_v4()));
+    std::fs::write(&tmp, format!("{role} {}", std::process::id()))?;
+    std::fs::rename(tmp, dir.join("service.ready"))?;
+    Ok(())
+}
+
 fn database(path: &std::path::Path) -> Result<Arc<Mutex<Connection>>> {
     let db = Connection::open(path)?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS disabled_projects(project TEXT PRIMARY KEY);
@@ -800,6 +827,8 @@ async fn main() -> Result<()> {
         None
     };
     let m = Manager {
+        service_root: matches!(opts.command, Action::Serve { desktop: true, .. })
+            .then(|| root.clone()),
         manager_only: published.is_some()
             || matches!(
                 opts.command,
@@ -887,6 +916,7 @@ mod tests {
     /// Create an isolated, in-memory manager for tests. Panics if the test database cannot open.
     pub(super) fn fixture() -> Manager {
         Manager {
+            service_root: None,
             manager_only: false,
             computers: Default::default(),
             db: database(std::path::Path::new(":memory:")).unwrap(),
@@ -895,6 +925,24 @@ mod tests {
             image: "test-image".into(),
             active: Default::default(),
         }
+    }
+
+    #[test]
+    fn update_blocks_new_reservations_until_restarted() {
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let mut m = fixture();
+        m.service_root = Some(dir.clone());
+        let permit = service_permit(&dir).unwrap();
+        let update = std::fs::File::open(dir.join("upgrade.lock")).unwrap();
+        assert!(update.try_lock().is_err());
+        drop(permit);
+        update.try_lock().unwrap();
+        assert!(m.start(Scenario::Check, false).is_err());
+        assert!(m.jobs().unwrap().is_empty());
+        drop(update);
+        assert!(m.start(Scenario::Check, false).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

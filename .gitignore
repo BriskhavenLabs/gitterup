@@ -15,3 +15,5 @@ worker-link.json
 dashboard.url
 assigned-guest
 manager.lock
+upgrade.lock
+service.ready

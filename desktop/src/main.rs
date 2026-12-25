@@ -1,4 +1,5 @@
 //! Open the existing dashboard, or guide the owner through a first installation.
+mod update;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -482,6 +483,9 @@ async fn first_run(
         let mut guard = setup
             .lock()
             .map_err(|_| anyhow::anyhow!("Reopen setup and retry."))?;
+        if action == "update" {
+            return Ok(json!({"worker":update::apply(&dir,&source)?}));
+        }
         if action == "start" || action == "reopen" {
             let url = if action == "start" {
                 ensure!(guard.verified, "Verify this computer first.");
@@ -507,19 +511,33 @@ fn main() {
         .invoke_handler(tauri::generate_handler![first_run])
         .setup(|app| {
             let dir = root()?;
-            if let Ok(url) = dashboard(&dir) {
+            let bundle = app.path().resource_dir()?.join("gitterup");
+            let update = update::pending(&dir, &bundle).ok().flatten();
+            if let Ok(url) = dashboard(&dir)
+                && update.is_none()
+            {
                 show(app.handle(), url)?;
             } else {
                 WebviewWindowBuilder::new(
                     app,
                     "welcome",
-                    WebviewUrl::App(if dir.join("worker-link.json").is_file() {
+                    WebviewUrl::App(if let Some(worker) = update {
+                        if worker {
+                            "index.html?welcome&worker&update".into()
+                        } else {
+                            "index.html?welcome&update".into()
+                        }
+                    } else if dir.join("worker-link.json").is_file() {
                         "index.html?welcome&worker".into()
                     } else {
                         "index.html?welcome".into()
                     }),
                 )
-                .title("Set up GitterUp")
+                .title(if update.is_some() {
+                    "Update GitterUp"
+                } else {
+                    "Set up GitterUp"
+                })
                 .inner_size(940., 740.)
                 .min_inner_size(380., 560.)
                 .on_navigation(|target| {

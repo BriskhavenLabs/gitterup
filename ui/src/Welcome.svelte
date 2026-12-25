@@ -5,10 +5,11 @@
   import Machine from './Machine.svelte'
 
   type Report={system:string;cores:number;memory:number;free:number;virtualization:boolean;lima:boolean;template:boolean;issue:string|null}
-  type Step='enroll'|'approval'|'worker'|'joined'|'welcome'|'inspect'|'connect'|'waiting'|'start'
+  type Step='update'|'enroll'|'approval'|'worker'|'joined'|'welcome'|'inspect'|'connect'|'waiting'|'start'
   let disconnecting=$state(false)
-  let joining=$state(new URLSearchParams(location.search).has('worker'))
-  let step=$state<Step>(new URLSearchParams(location.search).has('worker')?'worker':'welcome')
+  const query=new URLSearchParams(location.search)
+  let joining=$state(query.has('worker'))
+  let step=$state<Step>(query.has('update')?'update':query.has('worker')?'worker':'welcome')
   let name=$state('Build Mac')
   let code=$state('')
   let address=$state('')
@@ -23,7 +24,7 @@
   let timer:number
   const stages=$derived(['This Mac',joining?'Pair':'GitHub','Finish'])
   const index=$derived(['start','worker','joined'].includes(step)?2:['connect','waiting','enroll','approval'].includes(step)?1:0)
-  const title=$derived(step==='enroll'?'Join your manager':step==='approval'?'Check the other Mac':step==='worker'?'Start this worker':step==='joined'?'Worker started':step==='welcome'?'Welcome to GitterUp':step==='inspect'?report?.issue?'One thing to fix':'Prepare this Mac':step==='connect'?'Connect GitHub':step==='waiting'?'Choose your project':'Ready to open')
+  const title=$derived(step==='update'?'Update this Mac?':step==='enroll'?'Join your manager':step==='approval'?'Check the other Mac':step==='worker'?'Start this worker':step==='joined'?'Worker started':step==='welcome'?'Welcome to GitterUp':step==='inspect'?report?.issue?'One thing to fix':'Prepare this Mac':step==='connect'?'Connect GitHub':step==='waiting'?'Choose your project':'Ready to open')
   const send=<T,>(action:string,org:string|null=null)=>invoke<T>('first_run',{action,org})
   function failure(e:unknown){error=String(e);busy=''}
   async function inspect(){
@@ -87,6 +88,18 @@
     busy='Opening GitterUp';error=''
     try{await send(action)}catch(e){failure(e)}
   }
+  async function update(){
+    busy='Updating the background service';error=''
+    try{
+      const result=await send<{worker:boolean}>('update')
+      if(result.worker){step='joined';busy=''}
+      else await open('reopen')
+    }catch(e){failure(e)}
+  }
+  async function keep(){
+    if(!joining)return open('reopen')
+    try{step=await send<boolean>('worker_state')?'joined':'worker';error=''}catch(e){failure(e)}
+  }
   onMount(()=>{
     if(step==='worker'){
       send<boolean>('worker_state').then(running=>{if(running)step='joined'}).catch(failure)
@@ -98,11 +111,11 @@
 <div class="wrap welcome">
   <header class="flex items-center justify-between">
     <div class="flex items-center gap-2 brand"><span class="mark"><ArrowUp strokeWidth={3.4} size={21}/></span>GitterUp</div>
-    <span class="connection flex items-center gap-2"><Monitor size={16}/>Mac setup</span>
+    <span class="connection flex items-center gap-2"><Monitor size={16}/>{step==='update'?'Mac update':'Mac setup'}</span>
   </header>
   <section class="hero">
     <div class="content">
-      {#if step!=='welcome'}
+      {#if step!=='welcome' && step!=='update'}
         <ol class="trail" aria-label="Setup progress">
           {#each stages as name,i}
             <li class={{done:i<index}} aria-current={i===index?'step':undefined}>{name}</li>
@@ -111,7 +124,12 @@
       {/if}
       <h1>{title}</h1>
       {#if error}<p class="alert" role="alert"><CircleAlert size={18}/>{error}</p>{/if}
-      {#if step==='welcome'}
+      {#if step==='update'}
+        <p>The app you opened contains a different {joining?'worker':'manager'}. Update to use the version in this app. Your projects, history and paired computer stay in place.</p>
+        <p class="hint">This restarts the background service only when checks and cleanup are finished. If the new service fails to start, GitterUp will try to restore the previous version.</p>
+        <button disabled={!!busy} onclick={update}>Update this Mac</button>
+        <button class="quiet" disabled={!!busy} onclick={keep}>Keep current version</button>
+      {:else if step==='welcome'}
         <p>Run checks on your own Mac. Each check gets a clean Linux computer that disappears when the work is done.</p>
         <button disabled={!!busy} onclick={inspect}>Get started <ArrowUp size={19}/></button>
         <p class="hint">First we’ll check your Mac. Nothing downloads yet.</p>
