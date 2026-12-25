@@ -8,6 +8,10 @@ The first working path is a **private machine check** on an Apple Silicon Mac. I
 
 This is an early developer build. The Mac app includes the manager. Pair one additional Apple Silicon Mac or [Ubuntu ARM64 worker](LINUX.md). For a dedicated manager, see [Docker Compose](COMPOSE.md).
 
+## Use a Mac just for the dashboard
+
+On a new installation, choose **Advanced setup** → **Manage other computers only**. You can also choose this after a hardware check fails. This skips the Linux download and leaves builds to a separate worker. Connect GitHub and choose **Start at login and open**. In the dashboard, choose **Add computer** and pair an [Apple Silicon Mac](#try-a-second-mac) or [Ubuntu worker](LINUX.md). The manager remembers this choice at login. The installer leaves existing login services unchanged.
+
 ## First Mac
 
 Open **GitterUp** and choose **Get started**. The app checks your Mac before downloading anything. This preview requires an Apple Silicon Mac with virtualization, at least four cores, 8 GiB of memory and 24 GiB of free space. It uses Lima to start isolated Linux computers. If Lima is missing and Homebrew is available, **Prepare this Mac** installs Lima through Homebrew. Without either tool, install Lima before continuing.
@@ -112,7 +116,7 @@ node check-live.mjs
 
 After building the release manager and interface above, run `npm ci` and `npm run build` in `desktop/`. This produces a development application in the Tauri release bundle directory. For a local development build, sign your copy of the bundle before running it. This preview has no public installer or distributed signing identity.
 
-Run `cargo test --release --locked` in `desktop/` to test address handling, login configuration and preservation of existing binaries. The optional `cargo test --release --locked isolated_login_service -- --ignored` starts and restarts a temporary login service with fictional project metadata. Run this only in a macOS graphical login. The test leaves the normal manager alone.
+Run `cargo test --release --locked` in `desktop/` to test address handling, login configuration and preservation of existing binaries. The optional `cargo test --release --locked isolated_login_service -- --ignored` starts and restarts temporary login services in both manager modes with fictional project metadata. It checks that a dedicated manager refuses local jobs before and after restart. Run this only in a macOS graphical login. The test leaves the normal manager alone.
 
 To use an existing developer connection, start `gitterup serve --desktop --port 0` with the default data directory. Then launch the desktop application. It reads a private address from the local application data directory. Keep this file private. The manager runs independently of the window. Closing the window does not stop a check. An existing GitHub CLI login can supply the manager credential when you set `GITTERUP_GH_USER` to the intended GitHub login. This takes precedence over `GH_TOKEN`.
 
@@ -165,7 +169,7 @@ Discovery uses a local UDP broadcast on port 45974 during pairing. Discovery alo
 
 For development, the older `invite` and `join` commands require a trusted encrypted pipe between the computers. This path transfers a permanent private key. Use guided pairing for normal installation. Keep `manager-link.json` and `worker-link.json` private. They are created with owner-only permissions on macOS. The default data directory on each Mac is `~/Library/Application Support/gitterup`.
 
-The optional browser tests `node check-pairing.mjs` and `node check-pairing.mjs --discover` run from `ui/` after a debug build. They require a private network interface and start temporary profiles on the same computer. The first exercises address entry and the second uses broadcast discovery. Both verify a real paired connection and removal. They simulate desktop controls and do not install services, contact GitHub or run a guest.
+The optional browser tests `node check-pairing.mjs` and `node check-pairing.mjs --discover` run from `ui/` after a debug build. They require a private network interface and start temporary profiles on the same computer. The first exercises address entry and the second uses broadcast discovery. Both verify a real paired connection and removal. Run `node check-pairing.mjs --manager-only` to verify the dashboard requires a paired computer in that mode. They simulate desktop controls and do not install services, contact GitHub or run a guest.
 
 ## Pause a computer
 

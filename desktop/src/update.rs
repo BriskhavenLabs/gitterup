@@ -1,5 +1,5 @@
 //! Replace only the background executable owned by a standard Mac installation.
-use super::{LABEL, WORKER, dashboard, same_service, service};
+use super::{LABEL, Role, WORKER, dashboard, same_service, service};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs,
@@ -50,7 +50,12 @@ fn managed(dir: &Path, worker: bool) -> Result<bool> {
         && !dir.join("bin").is_symlink()
         && !file.is_symlink()
         && file.is_file()
-        && same_service(&plist, &service(dir, worker)?)?)
+        && if worker {
+            same_service(&plist, &service(dir, Role::Worker)?)?
+        } else {
+            same_service(&plist, &service(dir, Role::Manager)?)?
+                || same_service(&plist, &service(dir, Role::ManagerOnly)?)?
+        })
 }
 
 /// Return the installed role (true for worker) only when a managed service
@@ -220,7 +225,10 @@ mod tests {
                 dir.join("manager-link.json")
             };
             let identity = fs::read(&key).unwrap();
-            let mut settings: Value = plist::from_bytes(&service(&dir, worker).unwrap()).unwrap();
+            let mut settings: Value = plist::from_bytes(
+                &service(&dir, if worker { Role::Worker } else { Role::Manager }).unwrap(),
+            )
+            .unwrap();
             let label = format!("app.gitterup.test.upgrade.{}.{worker}", std::process::id());
             settings["Label"] = json!(label);
             let file = dir.join("test.plist");

@@ -136,16 +136,32 @@ fn install_binary(source: &Path, dir: &Path) -> Result<PathBuf> {
     }
     Ok(path)
 }
-fn service(dir: &Path, worker: bool) -> Result<Vec<u8>> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Worker,
+    Manager,
+    ManagerOnly,
+}
+
+fn service(dir: &Path, role: Role) -> Result<Vec<u8>> {
     let file = dir.join("bin/gitterup");
-    let (label, arguments, log) = if worker {
-        (WORKER, json!([file, "--data", dir, "agent"]), "worker.log")
-    } else {
-        (
-            LABEL,
-            json!([file, "--data", dir, "serve", "--desktop", "--port", "0"]),
-            "manager.log",
-        )
+    let (label, arguments, log) = match role {
+        Role::Worker => (WORKER, json!([file, "--data", dir, "agent"]), "worker.log"),
+        Role::Manager | Role::ManagerOnly => {
+            let mut args = vec![
+                json!(file),
+                json!("--data"),
+                json!(dir),
+                json!("serve"),
+                json!("--desktop"),
+                json!("--port"),
+                json!("0"),
+            ];
+            if role == Role::ManagerOnly {
+                args.push(json!("--manager-only"));
+            }
+            (LABEL, Value::Array(args), "manager.log")
+        }
     };
     let config = json!({
         "Label":label,"ProgramArguments":arguments,
@@ -156,7 +172,7 @@ fn service(dir: &Path, worker: bool) -> Result<Vec<u8>> {
     plist::to_writer_xml(&mut bytes, &config)?;
     Ok(bytes)
 }
-fn start(dir: &Path) -> Result<tauri::Url> {
+fn start(dir: &Path, role: Role) -> Result<tauri::Url> {
     if let Ok(url) = dashboard(dir) {
         return Ok(url);
     }
@@ -164,7 +180,7 @@ fn start(dir: &Path) -> Result<tauri::Url> {
         dir.join("project.json").is_file(),
         "Connect a project first."
     );
-    register(dir, false)?;
+    register(dir, role)?;
     for _ in 0..100 {
         if let Ok(url) = dashboard(dir) {
             return Ok(url);
@@ -184,7 +200,7 @@ fn worker_running(dir: &Path) -> Result<bool> {
         .context("Home folder unavailable")?
         .join("Library/LaunchAgents")
         .join(format!("{WORKER}.plist"));
-    if !path.try_exists()? || !same_service(&path, &service(dir, true)?)? {
+    if !path.try_exists()? || !same_service(&path, &service(dir, Role::Worker)?)? {
         return Ok(false);
     }
     let uid = String::from_utf8(Command::new("/usr/bin/id").arg("-u").output()?.stdout)?;
@@ -207,7 +223,7 @@ fn forget_worker(dir: &Path) -> Result<()> {
     let installed = path.try_exists()?;
     if installed {
         ensure!(
-            same_service(&path, &service(dir, true)?)?,
+            same_service(&path, &service(dir, Role::Worker)?)?,
             "Another worker owns this login service. It was left unchanged."
         );
     }
@@ -248,15 +264,15 @@ fn forget_worker(dir: &Path) -> Result<()> {
     result
 }
 
-fn register(dir: &Path, worker: bool) -> Result<()> {
+fn register(dir: &Path, role: Role) -> Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
-    let label = if worker { WORKER } else { LABEL };
+    let label = if role == Role::Worker { WORKER } else { LABEL };
     let folder = dirs::home_dir()
         .context("Home folder unavailable")?
         .join("Library/LaunchAgents");
     fs::create_dir_all(&folder)?;
     let path = folder.join(format!("{label}.plist"));
-    let bytes = service(dir, worker)?;
+    let bytes = service(dir, role)?;
     if path.exists() {
         ensure!(
             same_service(&path, &bytes)?,
@@ -295,7 +311,7 @@ fn register(dir: &Path, worker: bool) -> Result<()> {
 #[derive(Default)]
 struct Setup {
     child: Option<Child>,
-    verified: bool,
+    manager_role: Option<Role>,
 }
 impl Setup {
     fn stop(&mut self) {
@@ -314,7 +330,10 @@ impl Setup {
     ) -> Result<Value> {
         match action {
             "enroll" => {
-                ensure!(self.verified, "Verify this Mac first.");
+                ensure!(
+                    self.manager_role == Some(Role::Manager),
+                    "Verify this Mac first."
+                );
                 ensure!(
                     !dir.join("project.json").exists() && !dir.join("manager-link.json").exists(),
                     "This Mac is already a manager."
@@ -371,7 +390,7 @@ impl Setup {
                     dir.join("bin/gitterup").is_file(),
                     "The worker needs to be reinstalled."
                 );
-                register(dir, true)?;
+                register(dir, Role::Worker)?;
                 for _ in 0..30 {
                     if worker_running(dir)? {
                         return Ok(Value::Null);
@@ -390,7 +409,31 @@ impl Setup {
                 );
                 Ok(serde_json::from_slice(&result.stdout)?)
             }
+            "manage_only" => {
+                ensure!(
+                    !dir.join("worker-link.json").try_exists()?,
+                    "Disconnect this worker first."
+                );
+                ensure!(
+                    !dir.join("setup-guest").try_exists()?,
+                    "Finish cleaning up the previous setup first."
+                );
+                let plist = dirs::home_dir()
+                    .context("Home folder unavailable")?
+                    .join("Library/LaunchAgents")
+                    .join(format!("{LABEL}.plist"));
+                ensure!(
+                    !plist.try_exists()?
+                        || same_service(&plist, &service(dir, Role::ManagerOnly)?)?,
+                    "This Mac already has a different login service. Reconnect to your existing manager."
+                );
+                self.manager_role = Some(Role::ManagerOnly);
+                Ok(
+                    json!({"connected":dir.join("project.json").is_file(),"registered":dir.join("app.json").is_file()}),
+                )
+            }
             "prepare" => {
+                self.manager_role = None;
                 let result = manager(source, dir)
                     .args(["preflight", "--prepare"])
                     .output()?;
@@ -402,13 +445,16 @@ impl Setup {
                         .unwrap_or("Check disk space and your connection, then retry.");
                     bail!("{reason}")
                 }
-                self.verified = true;
+                self.manager_role = Some(Role::Manager);
                 Ok(
                     json!({"worker":dir.join("worker-link.json").is_file(),"connected":dir.join("project.json").is_file(),"registered":dir.join("app.json").is_file()}),
                 )
             }
             "connect" => {
-                ensure!(self.verified, "Verify this computer first.");
+                ensure!(
+                    self.manager_role.is_some(),
+                    "Choose how to use this Mac first."
+                );
                 self.stop();
                 let binary = install_binary(source, dir)?;
                 let mut cmd = manager(&binary, dir);
@@ -488,9 +534,11 @@ async fn first_run(
         }
         if action == "start" || action == "reopen" {
             let url = if action == "start" {
-                ensure!(guard.verified, "Verify this computer first.");
+                let role = guard
+                    .manager_role
+                    .context("Choose how to use this Mac first.")?;
                 install_binary(&source, &dir)?;
-                start(&dir)?
+                start(&dir, role)?
             } else {
                 dashboard(&dir).context("The manager is still unavailable.")?
             };
@@ -587,7 +635,7 @@ mod tests {
     #[test]
     fn launch_agent_uses_separate_arguments() {
         let dir = Path::new("/Example/Folder with spaces");
-        let bytes = service(dir, false).unwrap();
+        let bytes = service(dir, Role::Manager).unwrap();
         let config: Value = plist::from_bytes(&bytes).unwrap();
         assert_eq!(config["ProgramArguments"][2], dir.to_str().unwrap());
         assert_eq!(config["ProgramArguments"][3], "serve");
@@ -595,8 +643,33 @@ mod tests {
         assert_eq!(config["EnvironmentVariables"], json!({"PATH":PATH}));
     }
     #[test]
+    fn manager_only_cannot_enroll_as_a_worker() {
+        let mut setup = Setup {
+            manager_role: Some(Role::ManagerOnly),
+            child: None,
+        };
+        let dir = Path::new("/Example");
+        let result = setup.action("enroll", None, None, dir, dir);
+        assert_eq!(result.unwrap_err().to_string(), "Verify this Mac first.");
+        let cfg: Value = plist::from_bytes(&service(dir, Role::ManagerOnly).unwrap()).unwrap();
+        assert_eq!(
+            cfg["ProgramArguments"],
+            json!([
+                "/Example/bin/gitterup",
+                "--data",
+                "/Example",
+                "serve",
+                "--desktop",
+                "--port",
+                "0",
+                "--manager-only"
+            ])
+        );
+    }
+
+    #[test]
     fn worker_service_has_no_manager_or_github_arguments() {
-        let bytes = service(Path::new("/Example"), true).unwrap();
+        let bytes = service(Path::new("/Example"), Role::Worker).unwrap();
         let cfg: Value = plist::from_bytes(&bytes).unwrap();
         assert_eq!(cfg["Label"], WORKER);
         assert_eq!(
@@ -639,6 +712,39 @@ mod service_test {
     #[test]
     #[ignore = "Starts a temporary service in the current graphical login"]
     fn isolated_login_service() {
+        for role in [Role::Manager, Role::ManagerOnly] {
+            check_login(role);
+        }
+    }
+
+    fn check_role(url: &tauri::Url, role: Role) {
+        use std::io::Read;
+        let port = url.port().unwrap();
+        let request = |route: &str| {
+            let mut socket =
+                std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            write!(socket,"{route} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nx-gitterup: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",url.fragment().unwrap()).unwrap();
+            let mut response = String::new();
+            socket.read_to_string(&mut response).unwrap();
+            response
+        };
+        let status = request("GET /api/status");
+        let state: Value = serde_json::from_str(status.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(state["managerOnly"], role == Role::ManagerOnly);
+        assert_eq!(state["desktop"], true);
+        assert_eq!(state["jobs"], json!([]));
+        if role == Role::ManagerOnly {
+            let refused = request("POST /api/jobs");
+            assert!(
+                refused.starts_with("HTTP/1.1 409") && refused.contains("Choose a paired computer")
+            );
+        }
+    }
+
+    fn check_login(role: Role) {
         use std::os::unix::fs::DirBuilderExt;
         let dir = std::env::temp_dir().join(format!("gu-login-{}", std::process::id()));
         fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
@@ -646,8 +752,12 @@ mod service_test {
         install_binary(source, &dir).unwrap();
         let sample = json!({"app":{"id":0,"slug":"example","owner":{"login":"example"}},"installation":0,"project":"example/sample"});
         fs::write(dir.join("project.json"), sample.to_string()).unwrap();
-        let mut settings: Value = plist::from_bytes(&service(&dir, false).unwrap()).unwrap();
-        let label = format!("app.gitterup.test.{}", std::process::id());
+        let mut settings: Value = plist::from_bytes(&service(&dir, role).unwrap()).unwrap();
+        let label = format!(
+            "app.gitterup.test.{}.{}",
+            std::process::id(),
+            role == Role::ManagerOnly
+        );
         settings["Label"] = json!(label);
         let file = dir.join("test.plist");
         plist::to_file_xml(&file, &settings).unwrap();
@@ -681,6 +791,7 @@ mod service_test {
             panic!("Temporary service did not open a dashboard");
         };
         let first = read();
+        check_role(&first, role);
         assert!(
             Command::new("/bin/launchctl")
                 .args(["kickstart", "-k", &agent.target])
@@ -689,6 +800,7 @@ mod service_test {
                 .success()
         );
         let second = read();
+        check_role(&second, role);
         assert!(first != second);
         assert!(dir.join("jobs.sqlite").exists());
         drop(agent);

@@ -18,7 +18,7 @@ try{
       assert.equal(name,'first_run')
       calls.push(action)
       if(action==='inspect')return {system:'Apple Silicon Mac',cores:8,memory:16,free:calls.length===1?9:80,virtualization:true,template:false,lima:false,brew:true,issue:calls.length===1?'Free more space':null}
-      if(action==='prepare')return {connected:false,registered:false}
+      if(action==='prepare'||action==='manage_only')return {connected:false,registered:false}
       if(action==='connect')assert.equal(org,'example')
       if(action==='connected')return {connected:true,running:false}
       return null
@@ -48,6 +48,21 @@ try{
     await button('Start at login and open').click()
     await page.getByRole('status').waitFor()
     assert.deepEqual(calls,['inspect','inspect','prepare','connect','connected','start'])
+    for(const fallback of [false,true]){
+      calls.length=0
+      await page.goto(server.resolvedUrls.local[0]+'?welcome&trial='+Number(fallback))
+      if(fallback)await button('Get started').click()
+      else await page.getByText('Advanced setup').click()
+      await verify('Manage other computers only')
+      await button('Manage other computers only').click()
+      await button('Organization').click()
+      await page.getByLabel('Organization name').fill('example')
+      await button('Open default browser').click()
+      await page.getByText(/This Mac won’t run checks/).waitFor()
+      await button('Start at login and open').click()
+      await page.getByRole('status').waitFor()
+      assert.deepEqual(calls,[...(fallback?['inspect']:[]),'manage_only','connect','connected','start'])
+    }
     await page.close()
     for(const worker of [false,true]){
       const update=await browser.newPage({viewport:{width,height:780}})

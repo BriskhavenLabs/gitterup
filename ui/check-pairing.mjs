@@ -3,6 +3,7 @@
  * Uses real manager, enrollment and worker processes. Simulates the desktop handoff,
  * image check and login service. No GitHub access, guests or permanent services.
  * Pass --discover to test broadcast discovery instead of the address fallback.
+ * Pass --manager-only to verify that only a paired computer can run checks.
  * Fails on a timeout, missing confirmation, connection error or failed removal.
  */
 import {chromium} from 'playwright'
@@ -27,7 +28,8 @@ function launch(role,args){
 }
 let browser,server
 try{
-  const service=launch('manager',['serve','--port','0'])
+  const dedicated=process.argv.includes('--manager-only')
+  const service=launch('manager',['serve','--port','0',...(dedicated?['--manager-only']:[])])
   const url=await Promise.race([
     once(service.stdout,'data').then(([chunk])=>String(chunk).trim()),
     once(service,'exit').then(()=>{throw Error('Manager stopped')})
@@ -83,13 +85,20 @@ try{
   await button(main,'Confirm computer').click()
   await worker.getByText(/Connected to Example manager/).waitFor()
   await button(worker,'Start worker at login').click()
-  await main.getByText(/Connected. Choose this computer/).waitFor()
+  await main.getByText(dedicated?/Connected. Checks run here/:/Connected. Choose this computer/).waitFor()
   await main.getByText(/cores · .* GiB free/).waitFor()
-  await main.getByLabel('Run on').selectOption('paired')
+  if(dedicated){
+    assert.equal(await main.getByLabel('Run on').count(),0)
+    await button(main,'Git it up!').waitFor()
+  }else await main.getByLabel('Run on').selectOption('paired')
   await button(main,'Remove computer').click()
   await button(main,'Confirm removal').click()
   await button(main,'Add computer').waitFor()
   assert.equal(await main.getByLabel('Run on').count(),0)
+  if(dedicated){
+    await main.getByText('Add a computer to run your first check').waitFor()
+    assert.equal(await button(main,'Git it up!').count(),0)
+  }
   console.log('Guided enrollment, confirmation, connection and removal passed.')
 }finally{
   for(const child of children)if(child.exitCode===null)child.kill()

@@ -8,6 +8,7 @@
   type Step='update'|'enroll'|'approval'|'worker'|'joined'|'welcome'|'inspect'|'connect'|'waiting'|'start'
   let disconnecting=$state(false)
   const query=new URLSearchParams(location.search)
+  let managerOnly=$state(false)
   let joining=$state(query.has('worker'))
   let step=$state<Step>(query.has('update')?'update':query.has('worker')?'worker':'welcome')
   let name=$state('Build Mac')
@@ -30,6 +31,14 @@
   async function inspect(){
     busy='Checking this Mac';error=''
     try{report=await send<Report>('inspect');step='inspect';busy=''}catch(e){failure(e)}
+  }
+  async function manageOnly(){
+    busy='Checking your installation';error=''
+    try{
+      const result=await send<{connected:boolean;registered:boolean}>('manage_only')
+      managerOnly=true;joining=false;registered=result.registered
+      step=result.connected?'start':'connect';busy=''
+    }catch(e){failure(e)}
   }
   async function prepare(){
     busy=report?.template?'Testing a temporary computer':'Downloading and testing Linux';error=''
@@ -135,6 +144,11 @@
         <p class="hint">First we’ll check your Mac. Nothing downloads yet.</p>
         <button class="quiet" disabled={!!busy} onclick={()=>{joining=true;inspect()}}>Join an existing installation</button>
         <button class="quiet" disabled={!!busy} onclick={()=>open('reopen')}>Already set up? Reconnect</button>
+        <details>
+          <summary>Advanced setup</summary>
+          <p class="hint">Keep the dashboard here and run checks on another computer. This skips the Linux download. You’ll need to pair a computer after setup.</p>
+          <button class="quiet" disabled={!!busy} onclick={manageOnly}>Manage other computers only</button>
+        </details>
       {:else if step==='inspect' && report}
         <div class="specs">
           <div><b>{report.system}</b> · {report.cores} cores</div>
@@ -144,6 +158,10 @@
         {#if report.issue}
           <p>{report.issue}</p>
           <button disabled={!!busy} onclick={inspect}>Check again</button>
+          {#if !joining}
+            <p class="hint">Have another computer for checks? You can keep just the dashboard here.</p>
+            <button class="quiet" disabled={!!busy} onclick={manageOnly}>Manage other computers only</button>
+          {/if}
         {:else}
           <p>{report.template?'We’ll test your existing Linux image and remove the temporary copy.':(report.lima?'':'We’ll install Lima using Homebrew. ')+'We’ll download Ubuntu and the tools for GitHub checks. Allow 24 GiB of free space and several minutes.'}</p>
           <p class="hint">Each check can use 3 cores and 5 GiB of memory. Your personal folders stay outside the temporary computer.</p>
@@ -185,7 +203,11 @@
         <button class="quiet" onclick={()=>{clearTimeout(timer);step='connect'}}>Try again</button>
       {:else if step==='start'}
         <p>GitterUp will start at login and keep checks running when you close the window. The dashboard stays on this Mac.</p>
-        <p class="hint">Automatic checks start off. You choose when to run the first check.</p>
+        {#if managerOnly}
+          <p class="hint">This Mac won’t run checks. Choose Add computer on the dashboard to connect a worker.</p>
+        {:else}
+          <p class="hint">Automatic checks start off. You choose when to run the first check.</p>
+        {/if}
         <button disabled={!!busy} onclick={()=>open('start')}><Check size={20}/>Start at login and open</button>
       {/if}
       {#if step==='worker'||step==='joined'}
