@@ -1,0 +1,231 @@
+//! The manager owns GitHub credentials. Only a single-use registration goes to a guest.
+use crate::Job;
+use anyhow::{Context, Result, bail, ensure};
+use reqwest::{Client, Method, StatusCode};
+use serde_json::{Value, json};
+use std::time::Duration;
+
+const WORKFLOW: &str = "gitterup-check.yml";
+const SOURCE: &str = include_str!("../.github/workflows/gitterup-check.yml");
+
+#[derive(Clone)]
+pub(crate) struct Github {
+    client: Client,
+    token: String,
+    base: String,
+}
+
+fn valid_repo(repo: &str) -> bool {
+    let parts: Vec<_> = repo.split('/').collect();
+    parts.len() == 2
+        && parts.iter().all(|s| {
+            !s.is_empty()
+                && ![".", ".."].contains(s)
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+        })
+}
+
+impl Github {
+    /// Scope a client to one repository. Reject malformed names and missing credentials.
+    pub(crate) fn new(repo: &str, token: String) -> Result<Self> {
+        ensure!(valid_repo(repo), "Expected owner/project");
+        ensure!(!token.trim().is_empty(), "Connect GitHub first");
+        let client = Client::builder()
+            .user_agent("gitterup-local")
+            .timeout(Duration::from_secs(20))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        Ok(Self {
+            client,
+            token,
+            base: format!("https://api.github.com/repos/{repo}"),
+        })
+    }
+
+    async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        raw: bool,
+    ) -> Result<Value> {
+        let mut req = self
+            .client
+            .request(method.clone(), format!("{}{path}", self.base))
+            .bearer_auth(&self.token)
+            .header(
+                "Accept",
+                if raw {
+                    "application/vnd.github.raw+json"
+                } else {
+                    "application/vnd.github+json"
+                },
+            );
+        if let Some(data) = body {
+            req = req.json(&data);
+        }
+        let res = req.send().await.context("Could not reach GitHub")?;
+        if method == Method::DELETE && res.status() == StatusCode::NOT_FOUND {
+            return Ok(Value::Null);
+        }
+        if !res.status().is_success() {
+            bail!(
+                "GitHub returned {} for {} {}",
+                res.status(),
+                method,
+                path.split('?').next().unwrap_or("")
+            );
+        }
+        let bytes = res.bytes().await?;
+        if raw {
+            return Ok(Value::String(String::from_utf8(bytes.to_vec())?));
+        }
+        if bytes.is_empty() {
+            return Ok(Value::Null);
+        }
+        serde_json::from_slice(&bytes).context("Invalid GitHub response")
+    }
+    async fn get(&self, path: &str) -> Result<Value> {
+        self.request(Method::GET, path, None, false).await
+    }
+
+    /// Return the current default branch and commit only for a private project with the exact check.
+    pub(crate) async fn inspect(&self) -> Result<(String, String)> {
+        let repo = self.get("").await?;
+        ensure!(
+            repo["private"] == true && repo["archived"] == false && repo["fork"] == false,
+            "Choose an active private project that is not a fork"
+        );
+        let branch = repo["default_branch"]
+            .as_str()
+            .context("No default branch")?
+            .to_owned();
+        let head = self.get("/commits/HEAD").await?;
+        let sha = head["sha"].as_str().context("Missing commit")?.to_owned();
+        let text = self
+            .request(
+                Method::GET,
+                &format!("/contents/.github/workflows/{WORKFLOW}?ref={sha}"),
+                None,
+                true,
+            )
+            .await?;
+        ensure!(
+            text.as_str() == Some(SOURCE),
+            "The check has changed. Review it before running"
+        );
+        Ok((branch, sha))
+    }
+
+    /// Dispatch the validated check and return its ID when GitHub includes it in the reply.
+    pub(crate) async fn dispatch(&self, job: &Job, branch: &str) -> Result<Option<u64>> {
+        let reply = self
+            .request(
+                Method::POST,
+                &format!("/actions/workflows/{WORKFLOW}/dispatches"),
+                Some(json!({"ref":branch,"inputs":{"ticket":job.name,"scenario":job.scenario}})),
+                false,
+            )
+            .await?;
+        Ok(reply["workflow_run_id"].as_u64())
+    }
+    /// Find a dispatch by its unique title and verify the commit before authorizing a worker.
+    pub(crate) async fn run(&self, job: &Job) -> Result<Option<Value>> {
+        let title = format!("GitterUp {}", job.name);
+        let run = if let Some(id) = job.run_id {
+            self.get(&format!("/actions/runs/{id}")).await?
+        } else {
+            let reply = self
+                .get(&format!(
+                    "/actions/workflows/{WORKFLOW}/runs?event=workflow_dispatch&per_page=50"
+                ))
+                .await?;
+            let Some(row) = reply["workflow_runs"]
+                .as_array()
+                .context("Missing runs")?
+                .iter()
+                .find(|r| r["display_title"] == title)
+            else {
+                return Ok(None);
+            };
+            row.clone()
+        };
+        ensure!(
+            run["display_title"] == title
+                && run["event"] == "workflow_dispatch"
+                && run["head_sha"] == job.sha,
+            "GitHub queued a different revision. No worker was assigned"
+        );
+        Ok(Some(run))
+    }
+    /// Register a one-job worker. Return its numeric ID and private registration or an API error.
+    pub(crate) async fn registration(&self, name: &str) -> Result<(u64, String)> {
+        let v=self.request(Method::POST,"/actions/runners/generate-jitconfig",
+            Some(json!({"name":name,"runner_group_id":1,"labels":["self-hosted","Linux","ARM64",name],"work_folder":"_work"})),false).await?;
+        Ok((
+            v["runner"]["id"].as_u64().context("Missing runner ID")?,
+            v["encoded_jit_config"]
+                .as_str()
+                .context("No registration returned")?
+                .to_owned(),
+        ))
+    }
+    /// Cancel an owned workflow run by ID unless it has already concluded.
+    pub(crate) async fn cancel(&self, id: u64) -> Result<()> {
+        self.request(
+            Method::POST,
+            &format!("/actions/runs/{id}/cancel"),
+            None,
+            false,
+        )
+        .await?;
+        Ok(())
+    }
+    /// Remove the exact registered runner, tolerating automatic removal after a job.
+    pub(crate) async fn remove(&self, job: &Job) -> Result<()> {
+        let mut page = 1;
+        loop {
+            let list = self
+                .get(&format!("/actions/runners?per_page=100&page={page}"))
+                .await?;
+            let rows = list["runners"]
+                .as_array()
+                .context("Unable to list runners")?;
+            if let Some(r) = rows.iter().find(|r| r["name"] == job.name) {
+                let id = r["id"].as_u64().context("Missing runner ID")?;
+                ensure!(
+                    job.runner_id.is_none_or(|saved| saved == id),
+                    "Runner identity changed"
+                );
+                self.request(
+                    Method::DELETE,
+                    &format!("/actions/runners/{id}"),
+                    None,
+                    false,
+                )
+                .await?;
+                return Ok(());
+            }
+            if rows.len() < 100 {
+                return Ok(());
+            }
+            page += 1;
+        }
+    }
+}
+#[test]
+fn repository_paths() {
+    assert!(valid_repo("sample-org/demo.app"));
+    for bad in [
+        "org/..",
+        "org/",
+        "/a",
+        "a/b/c",
+        "a/%2F",
+        "a/b?x",
+        "org/project#1",
+    ] {
+        assert!(!valid_repo(bad))
+    }
+}

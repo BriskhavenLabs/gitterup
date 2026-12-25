@@ -1,2 +1,57 @@
-# gitterup
-GitterUp makes it easy to run GitHub Actions on your own computers.
+# GitterUp
+
+Run a GitHub Actions check on your own computer. Follow the result and watch the temporary machine disappear after the job.
+
+## Development preview
+
+The first working path is a **private machine check** on an Apple Silicon Mac. It compiles a tiny C program on a disposable Ubuntu ARM64 virtual machine. It does not check out your code, publish an artifact, approve changes or deploy anything. The local Rust manager can serve a Svelte dashboard and keeps recent results in SQLite. Closing the dashboard leaves the service running.
+
+This is an early developer build. Guided setup and additional platforms are still in development.
+
+## Build from source
+
+Use a current Rust toolchain, Node.js with npm, Lima 2.3 and an Apple Silicon Mac with virtualization enabled. Allow at least 24 GiB of free storage for setup. The default machine uses three CPU cores, 5 GiB of memory and a sparse 36 GiB disk.
+
+```sh
+cd ui
+npm ci
+npm run check
+npm run build
+cd ..
+cargo build --locked --release
+./target/release/gitterup init
+```
+
+The installer creates a new Lima image named `gitterup-base`. It does not replace an existing template. Image preparation needs network access to download Ubuntu, packages and the pinned GitHub runner. The job account runs without administrator rights. The guest has no host directory mounts or forwarded SSH agent.
+
+## Try the check
+
+Use a dedicated, trusted private test repository under your control. Install the exact [machine check](.github/workflows/gitterup-check.yml) on its default branch and enable Actions. The manager verifies its contents before dispatch. Supply `GH_TOKEN` from your credential manager for this developer build. It needs repository metadata and contents read access, Actions write access and repository administration permission for one-job runner registration. Never commit credentials or paste them into the dashboard.
+
+```sh
+export GITTERUP_PROJECT=example/my-private-check
+./target/release/gitterup doctor
+./target/release/gitterup serve
+```
+
+Open the private address printed by the service on this computer. Keep the entire address private. Choose **Git it up!** to start a check. Expand a completed check for its cleanup result and GitHub link. Only one check runs at a time. Keep the manager running until cleanup finishes.
+
+For terminal use, stop the idle dashboard service and run `gitterup run` from the build directory. Use `status` to inspect recent runs or `recover` after an interrupted check. Recovery reconciles the existing job without dispatching it again. Restarting the manager also runs recovery for the configured project.
+
+## Test
+
+```sh
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+cd ui
+npx playwright install chromium
+node check-live.mjs
+```
+
+The browser test dispatches a real check using the configured private repository. It verifies request authentication, duplicate prevention, dashboard reconnection, a narrow screen and completed cleanup. To exercise failure and cancellation reporting, use `gitterup run --scenario failure` or `gitterup run --scenario cancellation`. These deliberately produce unsuccessful checks and a nonzero exit status.
+
+## Limits
+
+- Use only a project with trusted collaborators and trusted workflows. Runner labels select compatible machines and do not authorize jobs. The guest is for a single low-risk check. Keep production secrets, publishing and signing off this worker.
+- This build uses an existing local credential and a prepared host. Anyone with access to the private dashboard address can control the check. The server accepts local loopback connections only.
+- If cleanup is incomplete, inspect the job result, GitHub runner registration and Lima inventory before retrying recovery. Leave unrelated workers and templates alone. Do not use this build for unattended production deployments.

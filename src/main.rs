@@ -1,0 +1,427 @@
+//! GitterUp single-machine manager. The database records ownership before external side effects.
+mod github;
+mod machine;
+mod server;
+
+use anyhow::{Context, Result, bail, ensure};
+use clap::{Parser, Subcommand, ValueEnum};
+use github::Github;
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use tokio::time::sleep;
+use uuid::Uuid;
+
+#[derive(Parser)]
+#[command(version)]
+struct Options {
+    #[arg(long, env = "GITTERUP_PROJECT", default_value = "")]
+    project: String,
+    #[arg(long, env = "GITTERUP_IMAGE", default_value = "gitterup-base")]
+    image: String,
+    #[arg(long, env = "GITTERUP_DATA")]
+    data: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Action,
+}
+#[derive(Subcommand)]
+enum Action {
+    /// Prepare a clean Linux image for this Mac.
+    Init,
+    /// Check access and the machine without starting a workflow.
+    Doctor,
+    /// Start one disposable worker and follow the result.
+    Run {
+        #[arg(long, value_enum, default_value = "check")]
+        scenario: Scenario,
+    },
+    /// Start the local dashboard.
+    Serve {
+        #[arg(long, default_value_t = 5783)]
+        port: u16,
+    },
+    /// Reconcile a check after the manager was interrupted. Never replay it.
+    Recover,
+    /// Show recent jobs without connecting to GitHub.
+    Status,
+}
+#[derive(Clone, Copy, ValueEnum, Serialize, Deserialize, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+enum Scenario {
+    Check,
+    Failure,
+    Cancellation,
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct Job {
+    name: String,
+    project: String,
+    scenario: Scenario,
+    stage: String,
+    started: u64,
+    finished: Option<u64>,
+    sha: String,
+    run_id: Option<u64>,
+    runner_id: Option<u64>,
+    result: Option<String>,
+    detail: Option<String>,
+    cleanup: String,
+}
+impl Job {
+    fn new(project: &str, scenario: Scenario) -> Self {
+        Self {
+            name: format!("gu-{:.24}", Uuid::new_v4().simple().to_string()),
+            project: project.into(),
+            scenario,
+            stage: "checking".into(),
+            started: now(),
+            finished: None,
+            sha: String::new(),
+            run_id: None,
+            runner_id: None,
+            result: None,
+            detail: None,
+            cleanup: "pending".into(),
+        }
+    }
+}
+
+type Active = Arc<Mutex<Option<(String, tokio::sync::watch::Sender<bool>)>>>;
+
+#[derive(Clone)]
+struct Manager {
+    db: Arc<Mutex<Connection>>,
+    gh: Github,
+    project: String,
+    image: String,
+    active: Active,
+}
+impl Manager {
+    fn save(&self, job: &Job) -> Result<()> {
+        self.db.lock().unwrap().execute("INSERT INTO jobs(name,project,body) VALUES(?1,?2,?3) ON CONFLICT(name) DO UPDATE SET body=excluded.body",
+            rusqlite::params![job.name,job.project,serde_json::to_string(job)?])?;
+        Ok(())
+    }
+    fn jobs(&self) -> Result<Vec<Job>> {
+        let db = self.db.lock().unwrap();
+        let mut stmt =
+            db.prepare("SELECT body FROM jobs WHERE project=?1 ORDER BY rowid DESC LIMIT 50")?;
+        let rows = stmt.query_map([&self.project], |r| r.get::<_, String>(0))?;
+        rows.map(|s| Ok(serde_json::from_str(&s?)?)).collect()
+    }
+    fn start(&self, scenario: Scenario) -> Result<(Job, tokio::sync::watch::Receiver<bool>)> {
+        let mut lock = self.active.lock().unwrap();
+        ensure!(lock.is_none(), "A check is already running");
+        ensure!(
+            self.jobs()?.iter().all(|j| j.cleanup == "clean"),
+            "Cleanup needs attention first"
+        );
+        let job = Job::new(&self.project, scenario);
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        self.save(&job)?;
+        *lock = Some((job.name.clone(), tx));
+        Ok((job, rx))
+    }
+    fn cancel(&self, name: &str) -> Result<()> {
+        let active = self.active.lock().unwrap();
+        let (_, sender) = active
+            .as_ref()
+            .filter(|(id, _)| id == name)
+            .context("That job is no longer running")?;
+        sender.send(true)?;
+        Ok(())
+    }
+    fn step(&self, j: &mut Job, stage: &str) -> Result<()> {
+        if j.stage != stage {
+            eprintln!("{}  {stage}", j.name);
+            j.stage = stage.to_string();
+        }
+        self.save(j)
+    }
+    async fn execute(
+        &self,
+        j: &mut Job,
+        mut stop: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<()> {
+        machine::ready(&self.image).await?;
+        let (branch, sha) = self.gh.inspect().await?;
+        j.sha = sha;
+        if *stop.borrow() {
+            j.result = Some("cancelled".into());
+            return Ok(());
+        }
+        self.step(j, "preparing")?;
+        machine::prepare(&self.image, &j.name).await?;
+        if *stop.borrow() {
+            j.result = Some("cancelled".into());
+            return Ok(());
+        }
+        self.step(j, "dispatching")?;
+        j.run_id = self.gh.dispatch(j, &branch).await?;
+        self.save(j)?;
+        let start = Instant::now();
+        let mut listener: Option<tokio::process::Child> = None;
+        let mut cancelled = false;
+        let mut exited = None;
+        let mut failures = 0;
+        loop {
+            ensure!(
+                start.elapsed() < Duration::from_secs(480),
+                "Check timed out"
+            );
+            let run = match self.gh.run(j).await {
+                Ok(Some(r)) => {
+                    failures = 0;
+                    r
+                }
+                Ok(None) => {
+                    ensure!(
+                        start.elapsed() < Duration::from_secs(60),
+                        "GitHub did not return a run"
+                    );
+                    sleep(Duration::from_secs(2)).await;
+                    continue;
+                }
+                Err(e) if failures < 3 => {
+                    failures += 1;
+                    eprintln!("Waiting for GitHub: {e}");
+                    sleep(Duration::from_secs(3)).await;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            let id = run["id"].as_u64().context("Missing run ID")?;
+            j.run_id = Some(id);
+            self.save(j)?;
+            if run["status"] == "completed" {
+                j.result = Some(run["conclusion"].as_str().unwrap_or("unknown").into());
+                if let Some(mut process) = listener.take() {
+                    let _ = tokio::time::timeout(Duration::from_secs(8), process.wait()).await;
+                }
+                return Ok(());
+            }
+            let auto_cancel =
+                j.scenario == Scenario::Cancellation && run["status"] == "in_progress";
+            if !cancelled && (*stop.borrow() || auto_cancel) {
+                self.step(j, "cancelling")?;
+                self.gh.cancel(id).await?;
+                cancelled = true;
+            }
+            if !cancelled && listener.is_none() {
+                self.step(j, "connecting")?;
+                let (runner, config) = self.gh.registration(&j.name).await?;
+                j.runner_id = Some(runner);
+                self.save(j)?;
+                listener = Some(machine::listen(&j.name, config).await?);
+            }
+            if !cancelled {
+                self.step(
+                    j,
+                    if run["status"] == "in_progress" {
+                        "running"
+                    } else {
+                        "queued"
+                    },
+                )?;
+            }
+            if let Some(child) = listener.as_mut()
+                && child.try_wait()?.is_some()
+            {
+                ensure!(
+                    exited.get_or_insert_with(Instant::now).elapsed() < Duration::from_secs(30),
+                    "Listener stopped before the result arrived"
+                );
+            }
+            tokio::select! {_=sleep(Duration::from_secs(3))=>{},_=stop.changed()=>{}}
+        }
+    }
+    async fn finish(&self, job: &mut Job) -> Result<()> {
+        self.step(job, "cleaning")?;
+        let (guest, runner) = tokio::join!(machine::dispose(&job.name), self.gh.remove(job));
+        if let Err(e) = guest.and(runner) {
+            eprintln!("Cleanup failed: {e}");
+            job.cleanup = "blocked".into();
+            job.stage = "attention".into();
+        } else {
+            job.cleanup = "clean".into();
+            job.stage = "finished".into();
+        }
+        job.finished = Some(now());
+        self.save(job)?;
+        Ok(())
+    }
+    async fn drive(&self, mut j: Job, stop: tokio::sync::watch::Receiver<bool>) -> Result<Job> {
+        if let Err(e) = self.execute(&mut j, stop).await {
+            eprintln!("Check stopped: {e}");
+            j.detail = Some(e.to_string());
+            j.result = Some("error".into());
+            if let Some(id) = j.run_id {
+                let _ = self.gh.cancel(id).await;
+            }
+        }
+        let result = self.finish(&mut j).await;
+        *self.active.lock().unwrap() = None;
+        result?;
+        eprintln!(
+            "{}  {} / {}",
+            j.name,
+            j.result.as_deref().unwrap_or("unknown"),
+            j.cleanup
+        );
+        Ok(j)
+    }
+    async fn recover(&self) -> Result<()> {
+        for mut j in self.jobs()?.into_iter().filter(|j| j.cleanup != "clean") {
+            ensure!(j.project == self.project, "Project mismatch");
+            if j.result.is_none() {
+                if (j.run_id.is_some() || j.stage == "dispatching")
+                    && let Some(run) = self.gh.run(&j).await?
+                {
+                    let id = run["id"].as_u64().context("Missing recovery ID")?;
+                    j.run_id = Some(id);
+                    if run["status"] != "completed" {
+                        self.gh.cancel(id).await?
+                    } else {
+                        j.result = run["conclusion"].as_str().map(String::from);
+                    }
+                }
+                j.result.get_or_insert("interrupted".into());
+            }
+            self.finish(&mut j).await?;
+            ensure!(j.cleanup == "clean", "Cleanup needs attention");
+        }
+        Ok(())
+    }
+}
+
+fn database(path: &std::path::Path) -> Result<Arc<Mutex<Connection>>> {
+    let db = Connection::open(path)?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS jobs(name TEXT PRIMARY KEY, project TEXT NOT NULL, body TEXT NOT NULL);")?;
+    Ok(Arc::new(Mutex::new(db)))
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let opts = Options::parse();
+    if matches!(opts.command, Action::Init) {
+        return machine::init().await;
+    }
+    let root = opts
+        .data
+        .or_else(|| dirs::data_local_dir().map(|p| p.join("gitterup")))
+        .context("Choose a data directory")?;
+    std::fs::create_dir_all(&root)?;
+    let status = matches!(opts.command, Action::Status);
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join("manager.lock"))?;
+    if !status {
+        fs2::FileExt::try_lock_exclusive(&lock).context("Another manager is already running")?;
+    }
+    let token = if status {
+        "offline".to_owned()
+    } else {
+        std::env::var("GH_TOKEN").context("A GitHub credential is required")?
+    };
+    let m = Manager {
+        db: database(&root.join("jobs.sqlite"))?,
+        gh: Github::new(&opts.project, token)?,
+        project: opts.project,
+        image: opts.image,
+        active: Default::default(),
+    };
+    match opts.command {
+        Action::Init => unreachable!(),
+        Action::Recover => m.recover().await?,
+        Action::Status => println!("{}", serde_json::to_string_pretty(&m.jobs()?)?),
+        Action::Doctor => {
+            machine::ready(&m.image).await?;
+            m.gh.inspect().await?;
+            println!("Ready for a private Linux machine check.");
+        }
+        Action::Run { scenario } => {
+            m.recover().await?;
+            let (j, s) = m.start(scenario)?;
+            let name = j.name.clone();
+            let cancel = m.clone();
+            tokio::spawn(async move {
+                let _ = tokio::signal::ctrl_c().await;
+                let _ = cancel.cancel(&name);
+            });
+            let result = m.drive(j, s).await?;
+            println!("{}", serde_json::to_string(&result)?);
+            if result.result.as_deref() != Some("success") || result.cleanup != "clean" {
+                bail!("Check did not pass")
+            }
+        }
+        Action::Serve { port } => {
+            m.recover().await?;
+            server::serve(m, port).await?
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> Manager {
+        Manager {
+            db: database(std::path::Path::new(":memory:")).unwrap(),
+            gh: Github::new("example/project", "unused".to_owned()).unwrap(),
+            project: "example/project".into(),
+            image: "test-image".into(),
+            active: Default::default(),
+        }
+    }
+
+    #[test]
+    fn ownership_and_exclusion() {
+        let m = fixture();
+        let (j, rx) = m.start(Scenario::Check).unwrap();
+        assert!(m.start(Scenario::Check).is_err());
+        assert!(m.cancel("other").is_err());
+        assert!(!*rx.borrow());
+        m.cancel(&j.name).unwrap();
+        assert!(*rx.borrow());
+        assert_eq!(m.jobs().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn incomplete_cleanup_prevents_reuse() {
+        let m = fixture();
+        let mut j = Job::new(&m.project, Scenario::Check);
+        j.result = Some("success".into());
+        j.cleanup = "blocked".into();
+        m.save(&j).unwrap();
+        assert!(m.start(Scenario::Check).is_err());
+        j.cleanup = "clean".into();
+        m.save(&j).unwrap();
+        assert!(m.start(Scenario::Check).is_ok());
+        assert_eq!(m.jobs().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn project_history_is_separate() {
+        let m = fixture();
+        let j = Job::new("example/other", Scenario::Check);
+        m.save(&j).unwrap();
+        assert!(m.jobs().unwrap().is_empty());
+    }
+}

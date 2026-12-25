@@ -1,0 +1,195 @@
+//! Disposable Lima guests. Commands never run through a shell on the host.
+use anyhow::{Context, Result, ensure};
+use std::process::Stdio;
+use tokio::{
+    io::AsyncWriteExt,
+    process::{Child, Command},
+    time::{Duration, timeout},
+};
+
+fn lima() -> Command {
+    let mut cmd = Command::new("limactl");
+    cmd.kill_on_drop(true)
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd
+}
+
+fn valid(name: &str) -> bool {
+    name.strip_prefix("gu-")
+        .is_some_and(|id| id.len() == 24 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+async fn exists(name: &str) -> Result<bool> {
+    let out = timeout(
+        Duration::from_secs(20),
+        lima()
+            .args(["list", "--format", "{{.Name}}"])
+            .stdout(Stdio::piped())
+            .output(),
+    )
+    .await??;
+    ensure!(out.status.success(), "Could not check local machines");
+    Ok(String::from_utf8(out.stdout)?
+        .lines()
+        .any(|row| row == name))
+}
+
+/// Check image presence and basic host requirements before attempting to clone.
+pub(crate) async fn ready(image: &str) -> Result<()> {
+    ensure!(
+        !image.is_empty()
+            && !image.starts_with('-')
+            && image
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)),
+        "Invalid image name"
+    );
+    ensure!(
+        exists(image)
+            .await
+            .context("Install Lima to manage build computers")?,
+        "The prepared Linux image is missing"
+    );
+    let free = fs2::available_space(dirs::home_dir().context("Home directory unavailable")?)?;
+    ensure!(
+        free >= 15 * 1024 * 1024 * 1024,
+        "Free at least 15 GiB of disk space before starting"
+    );
+    Ok(())
+}
+
+/// Start a fresh guest from a trusted, prepared template and verify isolation before registration.
+pub(crate) async fn prepare(image: &str, name: &str) -> Result<()> {
+    ensure!(
+        valid(name) && !exists(name).await?,
+        "Machine name unavailable"
+    );
+    let start = timeout(
+        Duration::from_secs(160),
+        lima().args(["clone", "--start", image, name]).status(),
+    )
+    .await??;
+    ensure!(start.success(), "Could not start a fresh Linux computer");
+    let status=timeout(Duration::from_secs(30),lima().args(["shell","--workdir=/",name,"sudo","bash","-ec",
+        "systemctl is-active --quiet nftables; nft list table inet build >/dev/null; test ! -d /Users; test ! -S /var/run/docker.sock; test -x /home/job/actions/bin/Runner.Listener; test $(uname -m) = aarch64; ! sudo -u job sudo -n true 2>/dev/null || exit 1"]).status()).await??;
+    ensure!(status.success(), "Machine isolation check failed");
+    Ok(())
+}
+
+/// Start the non-admin listener and deliver its one-job credential through standard input.
+pub(crate) async fn listen(name: &str, credential: String) -> Result<Child> {
+    ensure!(valid(name), "Invalid guest");
+    let mut child=lima().args(["shell","--workdir=/",name,"sudo","-u","job","-H","bash","-ec",
+        r#"cd /home/job/actions; export RUNNER_TOOL_CACHE=/opt/hostedtoolcache; read -r cfg; exec ./run.sh --jitconfig "$cfg""#])
+        .stdin(Stdio::piped()).spawn()?;
+    let mut input = child.stdin.take().context("Runner input unavailable")?;
+    input.write_all(credential.as_bytes()).await?;
+    input.write_all(b"\n").await?;
+    drop(input);
+    Ok(child)
+}
+
+/// Delete one owned guest and verify its absence. Refuse all unrelated names.
+pub(crate) async fn dispose(name: &str) -> Result<()> {
+    ensure!(
+        valid(name),
+        "Refusing to delete a machine outside this installation"
+    );
+    if exists(name).await? {
+        let status = timeout(
+            Duration::from_secs(90),
+            lima().args(["delete", "--force", name]).status(),
+        )
+        .await??;
+        ensure!(
+            status.success() && !exists(name).await?,
+            "Could not verify machine removal"
+        );
+    }
+    Ok(())
+}
+#[test]
+fn rejects_other_guests() {
+    assert!(valid("gu-1234567890abcdefabcdef12"));
+    for s in [
+        "--all",
+        "base",
+        "gu-",
+        "gu-../../../",
+        "gu-1234567890abcdefabcdef123",
+    ] {
+        assert!(!valid(s))
+    }
+}
+
+/// Create a new, unmounted Linux template. Returns an error without replacing an existing image.
+pub(crate) async fn init() -> Result<()> {
+    let image = "gitterup-base";
+    ensure!(
+        cfg!(all(target_os = "macos", target_arch = "aarch64")),
+        "The first image requires Apple Silicon"
+    );
+    ensure!(
+        !exists(image).await?,
+        "An image already exists. It was left unchanged."
+    );
+    let free = fs2::available_space(dirs::home_dir().context("Home directory unavailable")?)?;
+    ensure!(
+        free >= 24 * 1024 * 1024 * 1024,
+        "Free 24 GiB before installing the image"
+    );
+    eprintln!("Preparing Ubuntu for private checks…");
+    let status = timeout(
+        Duration::from_secs(600),
+        lima()
+            .args([
+                "start",
+                "-y",
+                "--name=gitterup-base",
+                "--cpus=3",
+                "--memory=5",
+                "--disk=36",
+                "--plain",
+                "--mount-none",
+                "--containerd=none",
+                "--vm-type=vz",
+                "--set",
+                ".ssh.loadDotSSHPubKeys = false | .ssh.forwardAgent = false",
+                "template:ubuntu-24.04",
+            ])
+            .stderr(Stdio::inherit())
+            .status(),
+    )
+    .await??;
+    ensure!(status.success(), "Could not create the image");
+    let result = async {
+        let mut process = lima()
+            .args(["shell", "--workdir=/", image, "sudo", "bash", "-s"])
+            .stdin(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()?;
+        process
+            .stdin
+            .take()
+            .context("No setup input")?
+            .write_all(include_bytes!("../images/ubuntu-arm64.sh"))
+            .await?;
+        let status = timeout(Duration::from_secs(600), process.wait()).await??;
+        ensure!(status.success(), "Image preparation failed");
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+    let stopped = timeout(
+        Duration::from_secs(90),
+        lima().args(["stop", image]).status(),
+    )
+    .await??;
+    ensure!(stopped.success(), "Image did not stop");
+    result?;
+    eprintln!("Linux image ready.");
+    Ok(())
+}

@@ -1,0 +1,133 @@
+//! Loopback dashboard. The local launcher supplies a random secret in a URL fragment.
+use crate::{Job, Manager, Scenario};
+use axum::{
+    Json, Router,
+    extract::{
+        Path, Request, State,
+        ws::{Message, WebSocketUpgrade},
+    },
+    http::{StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use rust_embed::RustEmbed;
+use serde_json::json;
+use std::time::Duration;
+
+#[derive(RustEmbed)]
+#[folder = "ui/dist"]
+struct Assets;
+
+#[derive(Clone)]
+struct App {
+    manager: Manager,
+    host: String,
+    secret: String,
+}
+async fn protect(State(app): State<App>, req: Request, next: Next) -> Response {
+    let h = req.headers();
+    if h.get(header::HOST).and_then(|v| v.to_str().ok()) != Some(&app.host)
+        || h.get(header::ORIGIN)
+            .is_some_and(|s| s != &format!("http://{}", app.host))
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if req.uri().path().starts_with("/api/") {
+        let token = h.get("x-gitterup").and_then(|h| h.to_str().ok());
+        let socket = req.uri().path() == "/api/events"
+            && h.get("sec-websocket-protocol")
+                .is_some_and(|v| v == &app.secret);
+        if !socket && token != Some(app.secret.as_str()) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+    }
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
+    h.insert(header::CONTENT_SECURITY_POLICY,
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; connect-src 'self' ws://127.0.0.1:*".parse().unwrap());
+    res
+}
+async fn asset(uri: axum::http::Uri) -> Response {
+    let path = uri.path().trim_start_matches('/');
+    let name = if path.is_empty() { "index.html" } else { path };
+    let Some(asset) = Assets::get(name) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let typ = match name.rsplit('.').next().unwrap_or("") {
+        "html" => "text/html; charset=utf-8",
+        "js" => "application/javascript",
+        "css" => "text/css",
+        "woff2" => "font/woff2",
+        "svg" => "image/svg+xml",
+        _ => "application/octet-stream",
+    };
+    ([(header::CONTENT_TYPE, typ)], asset.data.into_owned()).into_response()
+}
+type Error = (StatusCode, String);
+fn conflict(e: anyhow::Error) -> Error {
+    (StatusCode::CONFLICT, e.to_string())
+}
+async fn launch(State(app): State<App>) -> Result<Json<Job>, Error> {
+    let (job, rx) = app.manager.start(Scenario::Check).map_err(conflict)?;
+    let j = job.clone();
+    tokio::spawn(async move {
+        if let Err(e) = app.manager.drive(j, rx).await {
+            eprintln!("Could not save check: {e}");
+        }
+    });
+    Ok(Json(job))
+}
+async fn cancel(State(app): State<App>, Path(id): Path<String>) -> Result<StatusCode, Error> {
+    app.manager.cancel(&id).map_err(conflict)?;
+    Ok(StatusCode::ACCEPTED)
+}
+fn snapshot(m: &Manager) -> anyhow::Result<serde_json::Value> {
+    Ok(json!({"project":m.project,"jobs":m.jobs()?,"platform":"Ubuntu · ARM64"}))
+}
+async fn state(State(app): State<App>) -> Result<Json<serde_json::Value>, Error> {
+    Ok(Json(snapshot(&app.manager).map_err(conflict)?))
+}
+async fn events(State(app): State<App>, ws: WebSocketUpgrade) -> Response {
+    ws.protocols([app.secret]).on_upgrade(move|mut socket|async move{
+        let mut last=String::new();
+        let mut tick=tokio::time::interval(Duration::from_millis(600));
+        loop{
+            tokio::select!{
+                msg=socket.recv()=>if matches!(msg,None|Some(Err(_))|Some(Ok(Message::Close(_)))){break},
+                _=tick.tick()=>{
+                    let Ok(data)=snapshot(&app.manager) else{break};
+                    let text=data.to_string();
+                    if text!=last{
+                        if socket.send(Message::Text(text.clone().into())).await.is_err(){break}
+                        last=text;
+                    }
+                }
+            }
+        }
+    })
+}
+fn routes(app: App) -> Router {
+    Router::new()
+        .route("/api/status", get(state))
+        .route("/api/events", get(events))
+        .route("/api/jobs", post(launch))
+        .route("/api/jobs/{name}/cancel", post(cancel))
+        .fallback(get(asset))
+        .layer(middleware::from_fn_with_state(app.clone(), protect))
+        .with_state(app)
+}
+/// Bind an authenticated dashboard on a local port. Returns socket and server errors.
+pub(crate) async fn serve(manager: Manager, port: u16) -> anyhow::Result<()> {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    let app = App {
+        manager,
+        host: listener.local_addr()?.to_string(),
+        secret: uuid::Uuid::new_v4().simple().to_string(),
+    };
+    println!("http://{}/#{}", app.host, app.secret);
+    axum::serve(listener, routes(app)).await?;
+    Ok(())
+}
