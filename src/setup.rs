@@ -28,6 +28,8 @@ use uuid::Uuid;
 #[derive(Clone)]
 struct Setup {
     desktop: bool,
+    adding: bool,
+    base: PathBuf,
     host: String,
     root: PathBuf,
     path: String,
@@ -378,6 +380,20 @@ async fn choose(State(s): State<Setup>, Form(fields): Form<Vec<(String, String)>
     let summary = choices.join(", ");
     selected.project = choices.remove(0);
     selected.additional = choices;
+    if crate::organizations::validate(&s.base, &s.root, &selected).is_err() {
+        return page(
+            "Review the connection",
+            "This selection conflicts with an existing connection. Your current projects have not changed.",
+        );
+    }
+    if tokio::time::Instant::now() >= s.expires
+        || (s.adding && s.root.join("project.json").exists())
+    {
+        return page(
+            "Setup closed",
+            "Return to GitterUp and check your project list.",
+        );
+    }
     if s.write("project.json", &selected).is_err() {
         return page(
             "Couldn’t save your choice",
@@ -385,6 +401,12 @@ async fn choose(State(s): State<Setup>, Form(fields): Form<Vec<(String, String)>
         );
     }
     s.done.notify_one();
+    if s.adding {
+        return page(
+            "Organization connected",
+            "Return to GitterUp and choose a project. Automatic checks start off.",
+        );
+    }
     if s.desktop {
         return page(
             "Setup complete",
@@ -403,6 +425,29 @@ async fn choose(State(s): State<Setup>, Form(fields): Form<Vec<(String, String)>
 /// Serve local onboarding for a personal account or organization for ten minutes.
 /// Return startup, storage or networking errors. No browser is opened automatically.
 pub(crate) async fn connect(root: PathBuf, org: Option<String>, desktop: bool) -> Result<()> {
+    let (url, session) = begin(root, org, desktop, false).await?;
+    let intro = if desktop {
+        ""
+    } else {
+        "Open this private link on this computer within ten minutes\n"
+    };
+    println!("{intro}{url}");
+    session.await
+}
+
+/// Bind a temporary setup server for the requested account. Return its local
+/// link and the future that serves it. Fail on invalid registration or binding.
+pub(crate) async fn begin(
+    root: PathBuf,
+    org: Option<String>,
+    desktop: bool,
+    adding: bool,
+) -> Result<(
+    String,
+    impl std::future::Future<Output = Result<()>> + Send + 'static,
+)> {
+    let base = root;
+    let root = crate::organizations::folder(&base, org.as_deref(), adding)?;
     ensure!(
         cfg!(target_os = "macos"),
         "Guided setup requires macOS Keychain"
@@ -411,6 +456,8 @@ pub(crate) async fn connect(root: PathBuf, org: Option<String>, desktop: bool) -
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let s = Setup {
         desktop,
+        adding,
+        base,
         host: listener.local_addr()?.to_string(),
         path: format!("/{}", Uuid::new_v4().simple()),
         state: Uuid::new_v4().simple().to_string(),
@@ -429,12 +476,7 @@ pub(crate) async fn connect(root: PathBuf, org: Option<String>, desktop: bool) -
             "This data folder is connected to another account"
         );
     }
-    let intro = if desktop {
-        ""
-    } else {
-        "Open this private link on this computer within ten minutes\n"
-    };
-    println!("{intro}http://{}{}", s.host, s.path);
+    let url = format!("http://{}{}", s.host, s.path);
     let expires = s.expires;
     let done = s.done.clone();
     let router = Router::new()
@@ -444,12 +486,14 @@ pub(crate) async fn connect(root: PathBuf, org: Option<String>, desktop: bool) -
         .route(&format!("{}/choose", s.path), post(choose))
         .layer(middleware::from_fn_with_state(s.clone(), protect))
         .with_state(s);
-    axum::serve(listener, router)
-        .with_graceful_shutdown(async move {
-            tokio::select! { _=tokio::time::sleep_until(expires)=>(), _=done.notified()=>() }
-        })
-        .await?;
-    Ok(())
+    Ok((url, async move {
+        axum::serve(listener, router)
+            .with_graceful_shutdown(async move {
+                tokio::select! { _=tokio::time::sleep_until(expires)=>(), _=done.notified()=>() }
+            })
+            .await?;
+        Ok(())
+    }))
 }
 
 #[cfg(test)]
@@ -525,6 +569,8 @@ mod tests {
     fn setup() -> Setup {
         Setup {
             desktop: false,
+            adding: false,
+            base: PathBuf::new(),
             host: "127.0.0.1:45678".into(),
             path: "/setup".into(),
             root: std::env::temp_dir().join(Uuid::new_v4().to_string()),

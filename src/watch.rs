@@ -4,7 +4,11 @@ use crate::{Job, Manager, Scenario};
 use anyhow::{Context, Result, ensure};
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    sync::{Arc, RwLock},
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -19,6 +23,74 @@ pub(crate) struct Watch {
     sha: String,
     warning: Option<String>,
 }
+// Prefer the least recently served organization, then its least recently
+// served project. Only an accepted reservation consumes a turn.
+#[derive(Default)]
+struct Turns {
+    tick: u64,
+    owners: HashMap<String, u64>,
+    projects: HashMap<String, u64>,
+}
+fn owner(project: &str) -> String {
+    project.split_once('/').unwrap().0.to_ascii_lowercase()
+}
+impl Turns {
+    fn priority(&self, project: &str) -> (u64, u64) {
+        (
+            self.owners.get(&owner(project)).copied().unwrap_or(0),
+            self.projects.get(project).copied().unwrap_or(0),
+        )
+    }
+    fn record(&mut self, project: &str) {
+        self.tick += 1;
+        self.owners.insert(owner(project), self.tick);
+        self.projects.insert(project.to_owned(), self.tick);
+    }
+}
+
+/// Check enabled projects in the shared catalog while the manager is idle.
+/// Log individual failures and continue serving other organizations. Runs until
+/// the service stops, without holding a catalog or database lock across a wait.
+pub(crate) async fn monitor(catalog: Arc<RwLock<Vec<Manager>>>) {
+    let mut turns = Turns::default();
+    let mut last = HashMap::<String, (Uuid, Instant)>::new();
+    loop {
+        let mut projects = catalog.read().unwrap().clone();
+        projects.sort_by_cached_key(|m| turns.priority(&m.project));
+        let mut ran = false;
+        for manager in projects {
+            if manager.active.lock().unwrap().is_some() {
+                break;
+            }
+            let w = match manager.watch() {
+                Ok(Some(w)) => w,
+                Ok(None) => continue,
+                Err(e) => {
+                    eprintln!("Cannot read automatic settings: {e}");
+                    continue;
+                }
+            };
+            if last.get(&manager.project).is_some_and(|(version, at)| {
+                *version == w.version && at.elapsed() < Duration::from_secs(60)
+            }) {
+                continue;
+            }
+            last.insert(manager.project.clone(), (w.version, Instant::now()));
+            let before = turns.tick;
+            if let Err(e) = manager.poll(w, &mut turns).await {
+                eprintln!("Automatic check paused: {e}");
+            }
+            if turns.tick != before {
+                ran = true;
+                break;
+            }
+        }
+        if !ran {
+            tokio::time::sleep(Duration::from_secs(5)).await
+        }
+    }
+}
+
 impl Manager {
     /// Read this project's opt-in or return None. Report unreadable settings.
     pub(crate) fn watch(&self) -> Result<Option<Watch>> {
@@ -28,7 +100,7 @@ impl Manager {
             .unwrap()
             .query_row(
                 "SELECT body FROM watches WHERE project=?1",
-                [&self.project],
+                [self.storage_key()],
                 |row| row.get(0),
             )
             .optional()?;
@@ -37,7 +109,7 @@ impl Manager {
     fn write_watch(&self, w: &Watch) -> Result<()> {
         self.db.lock().unwrap().execute(
             "INSERT OR REPLACE INTO watches(project,body) VALUES(?1,?2)",
-            rusqlite::params![self.project, serde_json::to_string(w)?],
+            rusqlite::params![self.storage_key(), serde_json::to_string(w)?],
         )?;
         Ok(())
     }
@@ -81,7 +153,7 @@ impl Manager {
         self.db
             .lock()
             .unwrap()
-            .execute("DELETE FROM watches WHERE project=?1", [&self.project])?;
+            .execute("DELETE FROM watches WHERE project=?1", [self.storage_key()])?;
         Ok(())
     }
     fn warn(&self, version: Uuid, message: Option<&str>) -> Result<()> {
@@ -95,13 +167,7 @@ impl Manager {
         }
         Ok(())
     }
-    async fn poll(&self) -> Result<()> {
-        if self.active.lock().unwrap().is_some() {
-            return Ok(());
-        }
-        let Some(w) = self.watch()? else {
-            return Ok(());
-        };
+    async fn poll(&self, w: Watch, turns: &mut Turns) -> Result<()> {
         if self.is_paused(w.worker)? {
             return Ok(());
         }
@@ -152,21 +218,16 @@ impl Manager {
             w.worker.is_some(),
             Some((w.version, sha, ticket)),
         )?;
+        turns.record(&self.project);
         self.drive(job, rx).await?;
         Ok(())
     }
-    /// Poll once per minute while the dashboard service is running. Log failures locally
-    /// and return to polling without redispatching a previously claimed revision.
-    pub(crate) async fn monitor(self) {
-        loop {
-            if let Err(e) = self.poll().await {
-                eprintln!("Automatic check paused: {e}")
-            }
-            tokio::time::sleep(Duration::from_secs(60)).await;
-        }
-    }
     fn claimed(&self, run: u64) -> Result<bool> {
-        Ok(self.db.lock().unwrap().query_row("SELECT EXISTS(SELECT 1 FROM jobs WHERE project=?1 AND json_extract(body,'$.run_id')=?2)",rusqlite::params![self.project,run],|row|row.get(0))?)
+        Ok(self.db.lock().unwrap().query_row(
+            "SELECT EXISTS(SELECT 1 FROM jobs WHERE json_extract(body,'$.run_id')=?1)",
+            [run],
+            |row| row.get(0),
+        )?)
     }
     /// Record a new automatic job and advance the matching setting in one transaction.
     /// The caller holds the job lock. Fail if the setting changed during polling.
@@ -192,11 +253,11 @@ impl Manager {
         let tx = db.transaction()?;
         tx.execute(
             "INSERT INTO jobs(name,project,body) VALUES(?1,?2,?3)",
-            rusqlite::params![job.name, job.project, serde_json::to_string(job)?],
+            rusqlite::params![job.name, self.storage_key(), serde_json::to_string(job)?],
         )?;
         tx.execute(
             "UPDATE watches SET body=?1 WHERE project=?2",
-            rusqlite::params![serde_json::to_string(&w)?, job.project],
+            rusqlite::params![serde_json::to_string(&w)?, self.storage_key()],
         )?;
         tx.commit()?;
         Ok(())
@@ -205,6 +266,32 @@ impl Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn automatic_turns_rotate_by_owner_then_project() {
+        let mut turns = Turns::default();
+        let projects = ["alpha/one", "alpha/two", "alpha/three", "beta/one"];
+        let mut order = Vec::new();
+        for _ in 0..6 {
+            let next = projects
+                .iter()
+                .min_by_key(|name| turns.priority(name))
+                .unwrap();
+            turns.record(next);
+            order.push(*next);
+        }
+        assert_eq!(
+            order,
+            [
+                "alpha/one",
+                "beta/one",
+                "alpha/two",
+                "beta/one",
+                "alpha/three",
+                "beta/one"
+            ]
+        );
+    }
+
     #[test]
     fn queue_claim_survives_restart_and_rejects_an_old_setting() {
         use crate::github::queue::Ticket;

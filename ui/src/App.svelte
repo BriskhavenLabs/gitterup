@@ -1,11 +1,12 @@
 <script lang="ts">
   import {onMount} from 'svelte'
   import {ArrowUpRight, ArrowUp, Check, ChevronDown, Clock3, CircleAlert, CircleStop, LoaderCircle, Monitor, ShieldCheck} from '@lucide/svelte'
+  import Organizations from './Organizations.svelte'
   import Computers from './Computers.svelte'
   import Machine from './Machine.svelte'
 
   type Job = {queued_job?:number|null;worker_id:string|null;automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
-  type Snapshot={paused?:string[];projects?:string[];occupied?:string|null;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];watch:{worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
+  type Snapshot={addOrganization?:boolean;desktop?:boolean;paused?:string[];projects?:string[];occupied?:string|null;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];watch:{worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
   const token=location.hash.slice(1)||sessionStorage.getItem('session')||''
   if(location.hash){sessionStorage.removeItem('project');sessionStorage.setItem('session',token);history.replaceState(null,'',location.pathname)}
   let scope=locationScope()
@@ -18,6 +19,7 @@
     location.reload()
   }
   let data=$state<Snapshot|null>(null)
+  let owners=$derived([...new Set((data?.projects||[]).map(name=>name.split('/')[0]))])
   let error=$state('')
   let online=$state(false)
   let trigger=$state('changes')
@@ -85,7 +87,7 @@
       try{
         data=await (await api('status')).json()
         if(stopped)return
-        if(data?.projects && data.projects.length>1)scope='?project='+encodeURIComponent(data.project)
+        if(data?.addOrganization || (data?.projects && data.projects.length>1))scope='?project='+encodeURIComponent(data.project)
         ws=new WebSocket('ws://'+location.host+'/api/events'+scope,token)
         ws.onopen=()=>{online=true;error=''}
         ws.onmessage=e=>{data=JSON.parse(e.data)}
@@ -107,7 +109,11 @@
 {#if data.projects && data.projects.length>1}
   <label class="chooser">Project
     <select value={data.project} disabled={pending} onchange={e=>switchProject(e.currentTarget.value)}>
-      {#each data.projects as name}<option value={name}>{name}</option>{/each}
+      {#each owners as owner}
+        <optgroup label={owner}>
+          {#each data.projects.filter(name=>name.startsWith(owner+'/')) as name}<option value={name}>{name}</option>{/each}
+        </optgroup>
+      {/each}
     </select>
   </label>
 {/if}
@@ -153,6 +159,11 @@
   <p class="pause-note" role="status">{machine || 'This computer'} is paused for all projects. Active checks can finish. Resume to accept new checks.</p>
 {/if}
 {#if data.pairing}<Computers pairing={data.pairing} worker={data.worker} busy={busy||blocked} {token}/>{/if}
+{#if data.addOrganization}
+  <Organizations projects={data.projects||[]} desktop={!!data.desktop} {online}
+    connect={async name=>(await api('organizations/'+encodeURIComponent(name),'POST')).json()}
+    choose={switchProject}/>
+{/if}
 {#if data.watch || (project && !busy && !blocked)}
   <section class="watch" aria-label="Automatic checks">
     <div>

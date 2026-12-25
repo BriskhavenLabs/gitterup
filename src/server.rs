@@ -13,7 +13,12 @@ use axum::{
 };
 use rust_embed::RustEmbed;
 use serde_json::json;
-use std::time::Duration;
+use std::{
+    path::PathBuf,
+    sync::{Arc, RwLock},
+    time::Duration,
+};
+type PendingSetup = Arc<tokio::sync::Mutex<Option<(String, String)>>>;
 
 #[derive(RustEmbed)]
 #[folder = "ui/dist"]
@@ -22,7 +27,10 @@ struct Assets;
 #[derive(Clone)]
 struct App {
     manager: Manager,
-    projects: std::sync::Arc<Vec<Manager>>,
+    projects: Arc<RwLock<Vec<Manager>>>,
+    connections: Option<PathBuf>,
+    pending: PendingSetup,
+    desktop: bool,
     host: String,
     secret: String,
 }
@@ -54,11 +62,18 @@ async fn protect(
         }
     }
     if let Some(name) = scope.project {
-        let Some(manager) = app.projects.iter().find(|m| m.project == name) else {
+        let Some(manager) = app
+            .projects
+            .read()
+            .unwrap()
+            .iter()
+            .find(|m| m.project == name)
+            .cloned()
+        else {
             return StatusCode::FORBIDDEN.into_response();
         };
-        app.manager = manager.clone();
-    } else if app.projects.len() > 1
+        app.manager = manager;
+    } else if app.projects.read().unwrap().len() > 1
         && req.method() != axum::http::Method::GET
         && req.uri().path() != "/api/computers"
     {
@@ -196,11 +211,83 @@ async fn change(
     }
     Ok(StatusCode::NO_CONTENT)
 }
+impl App {
+    fn add_projects(&self, root: &std::path::Path, org: &str) -> anyhow::Result<()> {
+        let discovered = crate::organizations::projects(root)?;
+        let mut projects = self.projects.write().unwrap();
+        for (project, gh) in discovered {
+            if !project
+                .split_once('/')
+                .is_some_and(|(owner, _)| owner.eq_ignore_ascii_case(org))
+                || projects
+                    .iter()
+                    .any(|m| m.project.eq_ignore_ascii_case(&project))
+            {
+                continue;
+            }
+            let manager = Manager {
+                project,
+                gh,
+                ..self.manager.clone()
+            };
+            projects.push(manager);
+        }
+        projects.sort_by_key(|m| m.project.to_ascii_lowercase());
+        Ok(())
+    }
+}
+
+async fn organization(
+    axum::Extension(app): axum::Extension<App>,
+    Path(org): Path<String>,
+) -> Result<Json<serde_json::Value>, Error> {
+    let root = app
+        .connections
+        .clone()
+        .ok_or_else(|| (StatusCode::FORBIDDEN, "Connect a GitHub App first.".into()))?;
+    let mut pending = app.pending.lock().await;
+    let url = if let Some((owner, url)) = pending.as_ref() {
+        if !owner.eq_ignore_ascii_case(&org) {
+            return Err((StatusCode::CONFLICT,"Finish the current setup or wait ten minutes before connecting another organization.".into()));
+        }
+        url.clone()
+    } else {
+        let (url, session) = crate::setup::begin(root.clone(), Some(org.clone()), false, true)
+            .await
+            .map_err(conflict)?;
+        *pending = Some((org.clone(), url.clone()));
+        let dashboard = app.clone();
+        tokio::spawn(async move {
+            if session.await.is_ok() && dashboard.add_projects(&root, &org).is_err() {
+                eprintln!(
+                    "Could not load the new connection. Check the saved GitHub registrations."
+                );
+            }
+            *dashboard.pending.lock().await = None;
+        });
+        url
+    };
+    drop(pending);
+    if app.desktop {
+        // Only the explicit Open default browser button requests this handoff.
+        let opened = tokio::process::Command::new("/usr/bin/open")
+            .arg(&url)
+            .status()
+            .await
+            .is_ok_and(|s| s.success());
+        if opened {
+            return Ok(Json(json!({"opened":true})));
+        }
+    }
+    Ok(Json(json!({"url":url})))
+}
+
 fn snapshot(app: &App) -> anyhow::Result<serde_json::Value> {
     let m = &app.manager;
-    let projects = app.projects.iter().map(|m| &m.project).collect::<Vec<_>>();
+    let catalog = app.projects.read().unwrap();
+    let projects = catalog.iter().map(|m| &m.project).collect::<Vec<_>>();
     Ok(
-        json!({"paused":m.paused()?,"projects":projects,"occupied":m.occupied_by()?,"watch":m.watch()?,"pairing":m.computers.status(),"worker":m.computers.worker().map(|w|json!({"id":w.id,"name":w.name,"online":w.online(),"capacity":w.capacity()})),"project":m.project,"jobs":m.jobs()?,"platform":"Ubuntu · ARM64"}),
+        json!({"addOrganization":app.connections.is_some(),"desktop":app.desktop,"paused":m.paused()?,"projects":projects,"occupied":m.occupied_by()?,"watch":m.watch()?,"pairing":m.computers.status(),"worker":m.computers.worker().map(|w|json!({"id":w.id,"name":w.name,"online":w.online(),"capacity":w.capacity()})),"project":m.project,"jobs":m.jobs()?,"platform":"Ubuntu · ARM64"}),
     )
 }
 async fn state(
@@ -229,6 +316,7 @@ async fn events(axum::Extension(app): axum::Extension<App>, ws: WebSocketUpgrade
 }
 fn routes(app: App) -> Router {
     Router::new()
+        .route("/api/organizations/{name}", post(organization))
         .route("/api/computers", get(networks).post(change))
         .route("/api/computers/{computer}/{action}", post(availability))
         .route("/api/watch/{target}", post(watch))
@@ -247,17 +335,19 @@ pub(crate) async fn serve(
     managers: Vec<Manager>,
     port: u16,
     launcher: Option<std::path::PathBuf>,
+    connections: Option<PathBuf>,
 ) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
-    for manager in &managers {
-        tokio::spawn(manager.clone().monitor());
-    }
     let app = App {
         manager: managers[0].clone(),
-        projects: managers.into(),
+        projects: Arc::new(RwLock::new(managers)),
+        desktop: launcher.is_some(),
+        connections,
+        pending: Default::default(),
         host: listener.local_addr()?.to_string(),
         secret: uuid::Uuid::new_v4().simple().to_string(),
     };
+    tokio::spawn(crate::watch::monitor(app.projects.clone()));
     let address = format!("http://{}/#{}", app.host, app.secret);
     if let Some(path) = launcher {
         use std::io::Write;
@@ -278,4 +368,58 @@ pub(crate) async fn serve(
     }
     axum::serve(listener, routes(app)).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::connection::Selection;
+    #[test]
+    fn adding_a_connection_preserves_the_current_project_and_history() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&root).unwrap();
+        let first = json!({"app":{"id":1,"owner":{"login":"example"},"slug":"first"},"installation":10,"project":"example/site","ids":{"example/site":11}});
+        std::fs::write(root.join("project.json"), first.to_string()).unwrap();
+        let mut manager = crate::tests::fixture();
+        let (project, gh) = crate::organizations::projects(&root).unwrap().remove(0);
+        manager.project = project;
+        manager.gh = gh;
+        let mut previous = Job::new(&manager.project, Scenario::Check);
+        previous.cleanup = "clean".into();
+        manager.save(&previous).unwrap();
+        let app = App {
+            projects: Arc::new(RwLock::new(vec![manager.clone()])),
+            manager,
+            connections: Some(root.clone()),
+            pending: Default::default(),
+            desktop: false,
+            host: "localhost".into(),
+            secret: "test".into(),
+        };
+        let dir = crate::organizations::folder(&root, Some("another"), true).unwrap();
+        let mut next:Selection=serde_json::from_value(json!({"app":{"id":2,"owner":{"login":"another"},"slug":"second"},"installation":10,"project":"another/site","ids":{"another/site":22}})).unwrap();
+        assert!(crate::organizations::validate(&root, &dir, &next).is_err());
+        next.installation = 20;
+        crate::organizations::validate(&root, &dir, &next).unwrap();
+        std::fs::write(dir.join("project.json"), serde_json::to_vec(&next).unwrap()).unwrap();
+        app.add_projects(&root, "another").unwrap();
+        app.add_projects(&root, "another").unwrap();
+        let original = snapshot(&app).unwrap();
+        assert_eq!(original["project"], "example/site");
+        assert_eq!(
+            original["projects"],
+            json!(["another/site", "example/site"])
+        );
+        assert_eq!(original["jobs"][0]["name"], previous.name);
+        let other = app.projects.read().unwrap()[0].clone();
+        assert!(other.jobs().unwrap().is_empty());
+        assert!(other.watch().unwrap().is_none());
+        assert!(Arc::ptr_eq(&app.manager.active, &other.active));
+        let mut reinstalled = app.manager.clone();
+        let mut selection = Selection::load(&root).unwrap();
+        selection.installation = 99;
+        reinstalled.gh = crate::Github::installed(selection).unwrap();
+        assert!(reinstalled.jobs().unwrap().is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

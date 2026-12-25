@@ -1,12 +1,12 @@
 /**
- * Verify a saved two-project installation with two real dashboard tabs at phone
- * width. Uses a temporary database and fictional registration. No GitHub calls.
+ * Verify two saved organizations with two real dashboard tabs at phone
+ * width. Uses a temporary database and fictional registrations. No GitHub calls.
  * Exit nonzero on a scope, authorization, status stream or layout mismatch.
  */
 import assert from 'node:assert/strict'
 import {spawn,execFileSync} from 'node:child_process'
 import {once} from 'node:events'
-import {mkdtemp,writeFile,rm} from 'node:fs/promises'
+import {mkdir,mkdtemp,writeFile,rm} from 'node:fs/promises'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {chromium} from 'playwright'
@@ -17,6 +17,10 @@ for(const key of ['GH_TOKEN','GITHUB_TOKEN','GITTERUP_GH_USER','GITTERUP_PROJECT
 const a='example/Alpha',b='example/beta'
 const saved={app:{id:1,slug:'sample',owner:{login:'example'}},installation:1,project:b,additional:[a],ids:{[a]:11,[b]:22}}
 await writeFile(join(root,'project.json'),JSON.stringify(saved))
+const extra=join(root,'organizations','another')
+await mkdir(extra,{recursive:true})
+const third='another/Alpha'
+await writeFile(join(extra,'project.json'),JSON.stringify({app:{id:2,slug:'other',owner:{login:'another'}},installation:2,project:third,ids:{[third]:33}}))
 const service=spawn('../target/debug/gitterup',['--data',root,'serve','--port','0'],{env})
 let browser
 try {
@@ -29,7 +33,7 @@ try {
   assert.equal((await request('jobs','POST')).status,400)
   assert.equal((await request('watch/off?project=example/other','POST')).status,403)
   assert.equal((await request('status?project='+a+'&project='+b)).status,400)
-  assert.deepEqual((await (await request('status')).json()).projects,[a,b])
+  assert.deepEqual((await (await request('status')).json()).projects,[third,a,b])
   browser=await chromium.launch({channel:env.BROWSER_CHANNEL||undefined,headless:true,env})
   const context=await browser.newContext({viewport:{width:390,height:844}})
   const first=await context.newPage(),second=await context.newPage()
@@ -38,6 +42,8 @@ try {
     await page.goto(url)
     await page.getByText('Manager connected').waitFor()
   }
+  await first.getByRole('combobox',{name:'Project'}).selectOption(a)
+  await first.locator('.eyebrow').filter({hasText:'example'}).waitFor()
   await second.getByRole('combobox',{name:'Project'}).selectOption(b)
   await second.locator('.eyebrow b').getByText('beta').waitFor()
   await second.getByText('Manager connected').waitFor()
@@ -54,13 +60,31 @@ try {
   await button(second,'Pause').waitFor()
   assert.ok(await button(second,'Git it up!').isEnabled())
   const job={name:'demo',project:b,scenario:'check',stage:'finished',started:1,finished:2,sha:'',result:'success',cleanup:'clean'}
-  execFileSync('sqlite3',[join(root,'jobs.sqlite'),"INSERT INTO jobs VALUES ('demo','example/beta','"+JSON.stringify(job)+"')"])
+  execFileSync('sqlite3',[join(root,'jobs.sqlite'),"INSERT INTO jobs VALUES ('demo','app:1:1:22:example/beta','"+JSON.stringify(job)+"')"])
   await second.locator('summary').filter({hasText:'Machine check'}).waitFor()
   assert.equal(await first.locator('.eyebrow b').innerText(),'Alpha')
   assert.equal(await first.locator('summary').filter({hasText:'Machine check'}).count(),0)
   assert.equal(await second.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true)
   assert.equal((await (await request('status?project='+a)).json()).jobs.length,0)
-  console.log('Two projects passed · independent tabs, live history, denied requests and phone layout')
+  assert.equal((await (await request('status?project='+third)).json()).jobs.length,0)
+  if(process.platform==='darwin'){
+    assert.equal((await request('organizations/ANOTHER?project='+a,'POST')).status,409)
+    assert.equal((await request('organizations/bad_name?project='+a,'POST')).status,409)
+    await button(first,'Add organization').click()
+    await first.getByLabel('Organization name').fill('third')
+    await button(first,'Prepare private link').click()
+    const link=first.getByRole('link',{name:'Continue setup for third'})
+    await link.waitFor()
+    const setup=new URL(await link.getAttribute('href'))
+    assert.equal(setup.hostname,'127.0.0.1')
+    assert.equal(setup.search,'')
+    const local=await fetch(setup)
+    assert.equal(local.status,200)
+    assert.match(await local.text(),/organizations\/third\/settings\/apps\/new/)
+    assert.equal((await request('status?project=third/site')).status,403)
+    assert.equal(await first.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true)
+  }
+  console.log('Two organizations passed · separate history, rejected requests, shared pause and guided setup')
 }finally{
   await browser?.close()
   if(service.exitCode===null){service.kill();await once(service,'exit')}

@@ -47,9 +47,17 @@ Return to the setup tab and choose **Find my projects**. Select trusted projects
 
 Switch projects at the top of the dashboard. Each tab has its own selection. History and automatic checks belong to each project. All projects share the same computers, and one check runs at a time until cleanup finishes. Every dashboard user can operate all connected projects. For a terminal command, use `gitterup --selected example/site status` to choose one connected project.
 
-If installation approval takes longer, run the same command to resume. Use one account per data directory. The private key stays in macOS Keychain. To revoke access, uninstall the app on GitHub.
+If installation approval takes longer, run the same command to resume. The private key stays in macOS Keychain. To revoke access, uninstall the app on GitHub.
 
 Start `./target/release/gitterup serve` without setting `GITTERUP_PROJECT` or passing `--project`. An explicit `--project` selects the developer credential path below. For a development dashboard, pass a comma-separated list such as `--project example/site,example/docs`. This preview has local setup tests. Registration and a live check through a new GitHub App still need verification.
+
+### Add an organization
+
+After connecting your first GitHub App, choose **Add organization** in the dashboard. Enter the organization name. Choose **Open default browser** in the Mac app, or **Prepare private link** and follow the link in a browser dashboard. Finish the GitHub prompts and select trusted projects. Choose a project from the list grouped by owner. The dashboard stays available during setup. To use the terminal instead, stop the idle manager and repeat `gitterup connect --org example` for each organization.
+
+One administrator controls this installation. All connected projects share the computers and everyone with dashboard access can start checks. Each organization uses its own private GitHub App. Project history and automatic settings are tied to that app, installation and repository. New connections start with automatic checks off. If upgrading from a development build that stored results by name alone, finish all cleanup first. Older records remain in the database. They do not appear under a new authorization. Review automatic settings before enabling them again.
+
+When several projects have automatic work waiting, the manager gives the least recently served organization the next turn, then rotates among that owner’s projects. Restarting the manager resets the turn order. A project that loses access reports a warning while the others continue.
 
 ### Use an existing developer credential
 
@@ -79,7 +87,7 @@ node check-setup.mjs
 node check-live.mjs
 ```
 
-`node check-projects.mjs` uses the debug manager and the sqlite3 command to verify two projects in separate tabs with fictional local data. `check-welcome.mjs` simulates the first-run screens without installing anything. `check-dashboard.mjs` exercises a phone and desktop view with simulated job events. It needs no credentials or virtual machines. `check-setup.mjs` tests local forms on macOS without connecting to GitHub. `check-live.mjs` dispatches a real check using the configured private repository. It verifies request authentication, mode switching, duplicate prevention, dashboard reconnection, a narrow screen and completed cleanup. To run the same browser test against the project workflow in a trusted development copy of GitterUp, use `node check-live.mjs --project`. To exercise failure and cancellation reporting, use `gitterup run --scenario failure` or `gitterup run --scenario cancellation`. These deliberately produce unsuccessful checks and a nonzero exit status.
+`node check-projects.mjs` uses the debug manager and the sqlite3 command to verify three projects across two organizations in separate tabs with fictional local data. `check-welcome.mjs` simulates the first-run screens without installing anything. `check-dashboard.mjs` exercises a phone and desktop view with simulated job events. It needs no credentials or virtual machines. `check-setup.mjs` tests local forms on macOS without connecting to GitHub. `check-live.mjs` dispatches a real check using the configured private repository. It verifies request authentication, mode switching, duplicate prevention, dashboard reconnection, a narrow screen and completed cleanup. To run the same browser test against the project workflow in a trusted development copy of GitterUp, use `node check-live.mjs --project`. To exercise failure and cancellation reporting, use `gitterup run --scenario failure` or `gitterup run --scenario cancellation`. These deliberately produce unsuccessful checks and a nonzero exit status.
 
 ## Limits
 

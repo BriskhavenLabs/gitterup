@@ -54,6 +54,14 @@ pub(crate) fn valid_repo(repo: &str) -> bool {
 }
 
 impl Github {
+    /// Return the storage key for this authorization, preserving the supplied
+    /// project name for developer credentials. No network access or errors.
+    pub(crate) fn storage_key(&self, project: &str) -> String {
+        self.access
+            .as_ref()
+            .map(|a| a.storage_key())
+            .unwrap_or_else(|| project.to_owned())
+    }
     /// Scope a client to one repository. Reject malformed names and missing credentials.
     pub(crate) fn new(repo: &str, token: String) -> Result<Self> {
         ensure!(valid_repo(repo), "Expected owner/project");
@@ -80,25 +88,40 @@ impl Github {
         body: Option<Value>,
         raw: bool,
     ) -> Result<Value> {
-        let mut req = self
-            .client
-            .request(method.clone(), format!("{}{path}", self.base))
-            .bearer_auth(match &self.access {
+        let mut retried = false;
+        let res = loop {
+            let token = match &self.access {
                 Some(access) => access.token(&self.client).await?,
                 None => self.token.clone(),
-            })
-            .header(
-                "Accept",
-                if raw {
-                    "application/vnd.github.raw+json"
-                } else {
-                    "application/vnd.github+json"
-                },
-            );
-        if let Some(data) = body {
-            req = req.json(&data);
-        }
-        let res = req.send().await.context("Could not reach GitHub")?;
+            };
+            let mut req = self
+                .client
+                .request(method.clone(), format!("{}{path}", self.base))
+                .bearer_auth(&token)
+                .header(
+                    "Accept",
+                    if raw {
+                        "application/vnd.github.raw+json"
+                    } else {
+                        "application/vnd.github+json"
+                    },
+                );
+            if let Some(data) = &body {
+                req = req.json(data)
+            }
+            let response = req.send().await.context("Could not reach GitHub")?;
+            if response.status() == StatusCode::UNAUTHORIZED
+                && let Some(access) = &self.access
+            {
+                access.invalidate(&token).await;
+                // Retry a read once. Never repeat a dispatch or registration.
+                if !retried && method == Method::GET {
+                    retried = true;
+                    continue;
+                }
+            }
+            break response;
+        };
         if method == Method::DELETE && res.status() == StatusCode::NOT_FOUND {
             return Ok(Value::Null);
         }

@@ -3,6 +3,7 @@ mod connection;
 mod github;
 mod link;
 mod machine;
+mod organizations;
 mod preflight;
 mod server;
 mod setup;
@@ -201,16 +202,19 @@ impl Manager {
         self.db.lock().unwrap().execute(sql, [key])?;
         Ok(())
     }
+    fn storage_key(&self) -> String {
+        self.gh.storage_key(&self.project)
+    }
     fn save(&self, job: &Job) -> Result<()> {
         self.db.lock().unwrap().execute("INSERT INTO jobs(name,project,body) VALUES(?1,?2,?3) ON CONFLICT(name) DO UPDATE SET body=excluded.body",
-            rusqlite::params![job.name,job.project,serde_json::to_string(job)?])?;
+            rusqlite::params![job.name,self.gh.storage_key(&job.project),serde_json::to_string(job)?])?;
         Ok(())
     }
     fn jobs(&self) -> Result<Vec<Job>> {
         let db = self.db.lock().unwrap();
         let mut stmt =
             db.prepare("SELECT body FROM jobs WHERE project=?1 ORDER BY rowid DESC LIMIT 50")?;
-        let rows = stmt.query_map([&self.project], |r| r.get::<_, String>(0))?;
+        let rows = stmt.query_map([self.storage_key()], |r| r.get::<_, String>(0))?;
         rows.map(|s| Ok(serde_json::from_str(&s?)?)).collect()
     }
     fn paired(&self, id: Uuid) -> Result<link::Link> {
@@ -268,7 +272,7 @@ impl Manager {
     fn occupied_by(&self) -> Result<Option<String>> {
         use rusqlite::OptionalExtension;
         Ok(self.db.lock().unwrap().query_row(
-            "SELECT project FROM jobs WHERE json_extract(body,'$.cleanup') IS NOT 'clean' ORDER BY rowid DESC LIMIT 1",
+            "SELECT json_extract(body,'$.project') FROM jobs WHERE json_extract(body,'$.cleanup') IS NOT 'clean' ORDER BY rowid DESC LIMIT 1",
             [], |row| row.get(0)).optional()?)
     }
     fn cancel(&self, name: &str) -> Result<()> {
@@ -581,12 +585,9 @@ async fn main() -> Result<()> {
     if let Action::Connect { org, desktop } = opts.command {
         return setup::connect(root, org, desktop).await;
     }
+    let allow_add = opts.project.is_empty() && opts.selected.is_none() && cfg!(target_os = "macos");
     let mut projects = if opts.project.is_empty() {
-        let selected = connection::Selection::load(&root)?;
-        std::iter::once(&selected.project)
-            .chain(&selected.additional)
-            .map(|name| Ok((name.clone(), Github::installed(selected.scoped(name)?)?)))
-            .collect::<Result<Vec<_>>>()?
+        organizations::projects(&root)?
     } else {
         let token = if status {
             "offline".to_owned()
@@ -689,7 +690,13 @@ async fn main() -> Result<()> {
             for manager in &managers {
                 manager.recover().await?
             }
-            server::serve(managers, port, desktop.then(|| root.join("dashboard.url"))).await?
+            server::serve(
+                managers,
+                port,
+                desktop.then(|| root.join("dashboard.url")),
+                allow_add.then_some(root),
+            )
+            .await?
         }
     }
     Ok(())

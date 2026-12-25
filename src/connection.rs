@@ -224,24 +224,54 @@ impl Selection {
 }
 
 impl Access {
+    /// Build the local database key for this authorization. Uses only public
+    /// identifiers and the project name, with no credentials or network calls.
+    pub(crate) fn storage_key(&self) -> String {
+        let s = &self.selection;
+        format!(
+            "app:{}:{}:{}:{}",
+            s.app.id,
+            s.installation,
+            s.ids.get(&s.project).copied().unwrap_or(0),
+            s.project
+        )
+    }
+
     /// Return a cached project token or request a fresh one. Propagate signing and API failures.
     pub(crate) async fn token(&self, client: &Client) -> Result<String> {
+        let s = &self.selection;
+        self.cached(s.app.mint(
+            client,
+            s.installation,
+            Some((&s.project, s.ids.get(&s.project).copied())),
+        ))
+        .await
+    }
+
+    /// Discard a rejected credential only if it is still current. A concurrent
+    /// refresh or a different installation is unaffected. No return value or errors.
+    pub(crate) async fn invalidate(&self, rejected: &str) {
+        let mut cache = self.cache.lock().await;
+        if cache
+            .as_ref()
+            .is_some_and(|(_, current)| current == rejected)
+        {
+            *cache = None;
+        }
+    }
+
+    async fn cached(
+        &self,
+        mint: impl std::future::Future<Output = Result<String>>,
+    ) -> Result<String> {
         let mut cache = self.cache.lock().await;
         if let Some((start, token)) = cache.as_ref()
             && start.elapsed() < Duration::from_secs(3000)
         {
             return Ok(token.clone());
         }
-        let s = &self.selection;
         let start = std::time::Instant::now();
-        let token = s
-            .app
-            .mint(
-                client,
-                s.installation,
-                Some((&s.project, s.ids.get(&s.project).copied())),
-            )
-            .await?;
+        let token = mint.await?;
         *cache = Some((start, token.clone()));
         Ok(token)
     }
@@ -250,6 +280,27 @@ impl Access {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn renewal_is_scoped_and_serialized() {
+        let selection:Selection=serde_json::from_value(json!({"app":{"id":1,"slug":"sample","owner":{"login":"example"}},"installation":2,"project":"example/alpha"})).unwrap();
+        let mut second = selection.clone();
+        second.installation = 3;
+        let a = selection.access();
+        let b = second.access();
+        let mint = |value: &'static str| async move { Ok(value.to_owned()) };
+        a.cached(mint("old")).await.unwrap();
+        b.cached(mint("separate")).await.unwrap();
+        a.cache.lock().await.as_mut().unwrap().0 -= Duration::from_secs(3001);
+        let (one, two) = tokio::join!(a.cached(mint("renewed")), a.cached(mint("other")));
+        let current = one.unwrap();
+        assert_ne!(current, "old");
+        assert_eq!(current, two.unwrap());
+        a.invalidate("old").await;
+        assert_eq!(a.cached(mint("unused")).await.unwrap(), current);
+        a.invalidate(&current).await;
+        assert!(a.cached(async { anyhow::bail!("revoked") }).await.is_err());
+        assert_eq!(b.cached(mint("unused")).await.unwrap(), "separate");
+    }
     #[test]
     fn discovery_and_job_have_separate_permissions() {
         assert_eq!(
