@@ -34,4 +34,12 @@ The worker runs as a user service. It can stop after your last session ends. On 
 
 Check the service with `systemctl --user status gitterup-worker.service`. If setup stopped after pairing, rerun the same installer to finish. To stop, pause work and wait for cleanup, then run `systemctl --user disable --now gitterup-worker.service`. Restart with `systemctl --user enable --now gitterup-worker.service`.
 
-To retire the computer, also choose **Manage computer** and **Remove computer** on the manager. This revokes access. The stopped base machine, executable, service file and private pairing data remain on disk. Keep `~/.local/share/gitterup` private.
+## Move to another manager
+
+Wait for cleanup. On the old manager choose **Manage computer**, **Remove computer** and **Confirm removal** to revoke access. On the worker run this from the same installer folder.
+
+```sh
+./install-worker.sh --disconnect
+```
+
+This disables the login service and moves the private pairing to a dated backup in `~/.local/share/gitterup`. Keep that folder private. Disconnecting locally cannot revoke access on the old manager. The installer keeps the executable, service file and stopped base machine so you can run `./install-worker.sh` again and pair with a new code.

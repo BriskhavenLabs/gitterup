@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Prepare one Ubuntu ARM64 worker, pair it and start a per-user login service.
-# Run beside the bundled gitterup executable without arguments. Stop on a
+# Run beside the bundled gitterup executable without arguments to install,
+# or pass --disconnect to retire an idle worker. Stop on a
 # missing prerequisite, unconfirmed change, failed check or service error.
 set -euo pipefail
 umask 077
@@ -24,18 +25,47 @@ source /etc/os-release
 [[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 && "$(uname -m)" == aarch64 ]] ||
     stop "This preview requires Ubuntu 24.04 ARM64."
 [[ -x "$source_dir/gitterup" ]] || stop "Keep the installer and gitterup together."
-[[ -c /dev/kvm ]] || stop "Enable virtualization before continuing. This computer needs /dev/kvm."
 systemctl --user show-environment >/dev/null || stop "Sign in to a session with a user service manager."
 [[ ! -e "$data/project.json" && ! -e "$data/manager-link.json" ]] || stop "This account already manages projects."
 [[ ! -L "$app" && ! -L "$unit" ]] || stop "An existing symbolic link needs review."
 if [[ -e "$app" ]] && ! cmp -s "$app" "$source_dir/gitterup"; then
     stop "Another version is installed. It was left unchanged."
 fi
+if [[ $# == 1 && $1 == --disconnect ]]; then
+    [[ -f "$data/worker-link.json" && ! -L "$data/worker-link.json" ]] ||
+        stop "No paired worker found."
+    if [[ -e "$unit" ]]; then
+        cmp -s "$source_dir/gitterup-worker.service" "$unit" ||
+            stop "Existing service settings differ. They were left unchanged."
+    fi
+    echo "First remove this computer on the manager to revoke access."
+    echo "This stops login startup and saves the old private pairing separately."
+    confirm "Disconnect this worker?"
+    # The worker takes a shared lock when accepting a check. Hold the exclusive
+    # lock from the idle check until the service stops and the key moves.
+    exec 9>>"$data/upgrade.lock"
+    flock -n 9 || stop "A check or update is starting. Try again later."
+    [[ ! -e "$data/assigned-guest" && ! -e "$data/setup-guest" ]] ||
+        stop "Wait for checks and cleanup to finish before disconnecting."
+    if [[ -e "$unit" ]]; then
+        systemctl --user disable --now gitterup-worker.service
+    fi
+    if systemctl --user is-active --quiet gitterup-worker.service; then
+        stop "Worker is still running. Pairing was left unchanged."
+    fi
+    backup=$(mktemp -d "$data/quarantine-$(date +%F)-XXXXXX")
+    echo "Private worker-link.json from the parent folder, saved when disconnecting this worker." > "$backup/README.md"
+    mv "$data/worker-link.json" "$backup/worker-link.json"
+    echo "Disconnected. Run the installer again to join another manager."
+    exit 0
+fi
+[[ $# == 0 ]] || stop "Run without arguments to install or use --disconnect."
 if systemctl --user is-active --quiet gitterup-worker.service; then
     echo "The worker service is already running. Check its status on your manager."
     exit 0
 fi
 
+[[ -c /dev/kvm ]] || stop "Enable virtualization before continuing. This computer needs /dev/kvm."
 echo "This computer will run trusted checks in disposable Ubuntu virtual machines."
 echo "Setup needs 24 GiB of free space. Each check uses 3 cores and 5 GiB of memory."
 echo "Keep your GitHub credentials on the manager."
