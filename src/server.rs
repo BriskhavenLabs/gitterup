@@ -134,6 +134,13 @@ fn begin(app: App, scenario: Scenario, remote: bool) -> Result<Json<Job>, Error>
     });
     Ok(Json(job))
 }
+async fn retry_cleanup(
+    axum::Extension(app): axum::Extension<App>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, Error> {
+    app.manager.start_recovery(&id).map_err(conflict)?;
+    Ok(StatusCode::ACCEPTED)
+}
 async fn cancel(
     axum::Extension(app): axum::Extension<App>,
     Path(id): Path<String>,
@@ -200,7 +207,11 @@ async fn change(
         Change::Cancel => m.computers.cancel().map_err(conflict)?,
         Change::Remove { id } => {
             let active = m.active.lock().unwrap();
-            if active.is_some() || m.occupied_by().map_err(conflict)?.is_some() {
+            if active.contains_key(&Some(id))
+                || m.occupancy()
+                    .map_err(conflict)?
+                    .contains_key(&id.to_string())
+            {
                 return Err((
                     StatusCode::CONFLICT,
                     "Finish the current check and cleanup before removing a computer.".into(),
@@ -284,10 +295,18 @@ async fn organization(
 
 fn snapshot(app: &App) -> anyhow::Result<serde_json::Value> {
     let m = &app.manager;
+    let recovering = m
+        .active
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|r| r.stop.is_none() && r.project_key == m.storage_key())
+        .map(|r| r.job.clone())
+        .collect::<Vec<_>>();
     let catalog = app.projects.read().unwrap();
     let projects = catalog.iter().map(|m| &m.project).collect::<Vec<_>>();
     Ok(
-        json!({"addOrganization":app.connections.is_some(),"desktop":app.desktop,"paused":m.paused()?,"projects":projects,"occupied":m.occupied_by()?,"watch":m.watch()?,"pairing":m.computers.status(),"worker":m.computers.worker().map(|w|json!({"id":w.id,"name":w.name,"online":w.online(),"capacity":w.capacity()})),"project":m.project,"jobs":m.jobs()?,"platform":"Ubuntu · ARM64"}),
+        json!({"recovering":recovering,"addOrganization":app.connections.is_some(),"desktop":app.desktop,"paused":m.paused()?,"projects":projects,"occupancy":m.occupancy()?,"watch":m.watch()?,"pairing":m.computers.status(),"worker":m.computers.worker().map(|w|json!({"id":w.id,"name":w.name,"online":w.online(),"capacity":w.capacity()})),"project":m.project,"jobs":m.jobs()?,"platform":"Ubuntu · ARM64"}),
     )
 }
 async fn state(
@@ -325,6 +344,7 @@ fn routes(app: App) -> Router {
         .route("/api/remote/{kind}", post(remote))
         .route("/api/jobs", post(launch))
         .route("/api/project-check", post(project))
+        .route("/api/jobs/{name}/cleanup", post(retry_cleanup))
         .route("/api/jobs/{name}/cancel", post(cancel))
         .fallback(get(asset))
         .layer(middleware::from_fn_with_state(app.clone(), protect))

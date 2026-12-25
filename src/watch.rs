@@ -59,9 +59,6 @@ pub(crate) async fn monitor(catalog: Arc<RwLock<Vec<Manager>>>) {
         projects.sort_by_cached_key(|m| turns.priority(&m.project));
         let mut ran = false;
         for manager in projects {
-            if manager.active.lock().unwrap().is_some() {
-                break;
-            }
             let w = match manager.watch() {
                 Ok(Some(w)) => w,
                 Ok(None) => continue,
@@ -70,6 +67,13 @@ pub(crate) async fn monitor(catalog: Arc<RwLock<Vec<Manager>>>) {
                     continue;
                 }
             };
+            if manager.active.lock().unwrap().contains_key(&w.worker)
+                || !manager
+                    .occupancy()
+                    .is_ok_and(|slots| !slots.contains_key(&crate::computer_key(w.worker)))
+            {
+                continue;
+            }
             if last.get(&manager.project).is_some_and(|(version, at)| {
                 *version == w.version && at.elapsed() < Duration::from_secs(60)
             }) {
@@ -119,7 +123,7 @@ impl Manager {
         let (branch, sha, repo) = self.gh.inspect(Scenario::Project).await?;
         let lock = self.active.lock().unwrap();
         ensure!(
-            lock.is_none() && self.watch()?.is_none(),
+            self.watch()?.is_none(),
             "A check or automatic testing is already active"
         );
         let (worker, computer) = if remote {
@@ -133,8 +137,8 @@ impl Manager {
             (None, "This computer".into())
         };
         ensure!(
-            !self.is_paused(worker)?,
-            "Resume the computer before enabling automatic checks"
+            !lock.contains_key(&worker) && !self.is_paused(worker)?,
+            "Wait for the computer to finish or resume it before enabling checks"
         );
         self.write_watch(&Watch {
             queue,
@@ -219,7 +223,12 @@ impl Manager {
             Some((w.version, sha, ticket)),
         )?;
         turns.record(&self.project);
-        self.drive(job, rx).await?;
+        let manager = self.clone();
+        tokio::spawn(async move {
+            if let Err(error) = manager.drive(job, rx).await {
+                eprintln!("Automatic check could not finish: {error}");
+            }
+        });
         Ok(())
     }
     fn claimed(&self, run: u64) -> Result<bool> {
@@ -370,7 +379,7 @@ mod tests {
         assert_eq!(m.watch().unwrap().unwrap().sha, "two");
         job.cleanup = "clean".into();
         m.save(&job).unwrap();
-        *m.active.lock().unwrap() = None;
+        m.release(&job);
         assert!(reserve(&m, "two").is_err());
         let original = m.project.clone();
         m.project = "example/other".into();

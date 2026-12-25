@@ -499,6 +499,42 @@ mod tests {
         drop(m);
         assert!(task.await.unwrap().is_err());
     }
+    #[test]
+    fn separate_computers_hold_independent_reservations() {
+        let (tx, _rx) = mpsc::channel(1);
+        let link = Link {
+            listener: None,
+            capacity: Default::default(),
+            id: Uuid::new_v4(),
+            name: "Example".into(),
+            channel: Arc::new(Mutex::new(Some(tx))),
+        };
+        let mut a = crate::tests::fixture();
+        a.computers = pairing::Computers::new(Default::default(), Some(link));
+        let mut b = a.clone();
+        b.project = "another/project".into();
+        let (mut local, local_stop) = a.start(crate::Scenario::Check, false).unwrap();
+        let (mut remote, remote_stop) = b.start(crate::Scenario::Check, true).unwrap();
+        assert_eq!(a.occupancy().unwrap().len(), 2);
+        assert!(a.start(crate::Scenario::Check, true).is_err());
+        assert!(b.start(crate::Scenario::Check, false).is_err());
+        assert!(a.cancel(&remote.name).is_err());
+        assert!(b.start_recovery(&remote.name).is_err());
+        a.cancel(&local.name).unwrap();
+        assert!(*local_stop.borrow() && !*remote_stop.borrow());
+        local.cleanup = "clean".into();
+        a.save(&local).unwrap();
+        a.release(&local);
+        let (next, _) = b.start(crate::Scenario::Check, false).unwrap();
+        a.release(&local);
+        assert_ne!(next.name, local.name);
+        assert_eq!(a.active.lock().unwrap().len(), 2);
+        remote.cleanup = "blocked".into();
+        b.save(&remote).unwrap();
+        b.release(&remote);
+        assert!(a.start(crate::Scenario::Check, true).is_err());
+        assert_eq!(a.active.lock().unwrap().len(), 1);
+    }
     #[tokio::test]
     async fn reconnect_does_not_inherit_an_assignment() {
         let (tx, rx) = mpsc::channel(1);

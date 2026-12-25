@@ -15,6 +15,7 @@ use github::Github;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -159,7 +160,17 @@ impl Job {
     }
 }
 
-type Active = Arc<Mutex<Option<(String, tokio::sync::watch::Sender<bool>)>>>;
+struct Reservation {
+    project_key: String,
+    job: String,
+    stop: Option<tokio::sync::watch::Sender<bool>>,
+}
+type Active = Arc<Mutex<HashMap<Option<Uuid>, Reservation>>>;
+
+fn computer_key(id: Option<Uuid>) -> String {
+    id.map(|id| id.to_string())
+        .unwrap_or_else(|| "local".into())
+}
 
 #[derive(Clone)]
 struct Manager {
@@ -212,8 +223,12 @@ impl Manager {
     }
     fn jobs(&self) -> Result<Vec<Job>> {
         let db = self.db.lock().unwrap();
-        let mut stmt =
-            db.prepare("SELECT body FROM jobs WHERE project=?1 ORDER BY rowid DESC LIMIT 50")?;
+        let mut stmt = db.prepare(
+            "SELECT body FROM jobs WHERE project=?1 AND
+            (json_extract(body,'$.cleanup') IS NOT 'clean' OR rowid IN
+                (SELECT rowid FROM jobs WHERE project=?1 ORDER BY rowid DESC LIMIT 50))
+            ORDER BY rowid DESC",
+        )?;
         let rows = stmt.query_map([self.storage_key()], |r| r.get::<_, String>(0))?;
         rows.map(|s| Ok(serde_json::from_str(&s?)?)).collect()
     }
@@ -237,11 +252,6 @@ impl Manager {
         revision: Option<(Uuid, String, Option<github::queue::Ticket>)>,
     ) -> Result<(Job, tokio::sync::watch::Receiver<bool>)> {
         let mut lock = self.active.lock().unwrap();
-        ensure!(lock.is_none(), "A check is already running");
-        ensure!(
-            self.occupied_by()?.is_none(),
-            "Cleanup needs attention first"
-        );
         let mut job = Job::new(&self.project, scenario);
         if remote {
             let worker = self
@@ -252,6 +262,14 @@ impl Manager {
             job.worker_id = Some(worker.id);
             job.worker_name = Some(worker.name.clone());
         }
+        ensure!(
+            !lock.contains_key(&job.worker_id),
+            "This computer is running another check"
+        );
+        ensure!(
+            !self.occupancy()?.contains_key(&computer_key(job.worker_id)),
+            "This computer still needs cleanup"
+        );
         ensure!(
             !self.is_paused(job.worker_id)?,
             "Resume this computer before starting another check"
@@ -266,27 +284,46 @@ impl Manager {
         } else {
             self.save(&job)?
         }
-        *lock = Some((job.name.clone(), tx));
+        lock.insert(
+            job.worker_id,
+            Reservation {
+                project_key: self.storage_key(),
+                job: job.name.clone(),
+                stop: Some(tx),
+            },
+        );
         Ok((job, rx))
     }
-    fn occupied_by(&self) -> Result<Option<String>> {
-        use rusqlite::OptionalExtension;
-        Ok(self.db.lock().unwrap().query_row(
-            "SELECT json_extract(body,'$.project') FROM jobs WHERE json_extract(body,'$.cleanup') IS NOT 'clean' ORDER BY rowid DESC LIMIT 1",
-            [], |row| row.get(0)).optional()?)
+    // Include interrupted jobs even after the in-memory reservation disappears.
+    fn occupancy(&self) -> Result<HashMap<String, String>> {
+        let db = self.db.lock().unwrap();
+        let mut stmt=db.prepare("SELECT COALESCE(json_extract(body,'$.worker_id'),'local'),
+            json_extract(body,'$.project') FROM jobs WHERE json_extract(body,'$.cleanup') IS NOT 'clean'")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
     fn cancel(&self, name: &str) -> Result<()> {
+        let key = self.storage_key();
         let active = self.active.lock().unwrap();
-        ensure!(
-            self.occupied_by()?.as_ref() == Some(&self.project),
-            "No running job in this project"
-        );
-        let (_, sender) = active
+        let reservation = active
+            .values()
+            .find(|entry| entry.job == name && entry.project_key == key)
+            .context("That job is no longer running in this project")?;
+        reservation
+            .stop
             .as_ref()
-            .filter(|(id, _)| id == name)
-            .context("That job is no longer running")?;
-        sender.send(true)?;
+            .context("Cleanup is already running")?
+            .send(true)?;
         Ok(())
+    }
+    fn release(&self, job: &Job) {
+        let mut active = self.active.lock().unwrap();
+        if active
+            .get(&job.worker_id)
+            .is_some_and(|r| r.job == job.name && r.project_key == self.storage_key())
+        {
+            active.remove(&job.worker_id);
+        }
     }
     fn step(&self, j: &mut Job, stage: &str) -> Result<()> {
         if j.stage != stage {
@@ -457,6 +494,8 @@ impl Manager {
         }
     }
     async fn finish(&self, job: &mut Job) -> Result<()> {
+        job.finished = None;
+        job.cleanup = "pending".into();
         self.step(job, "cleaning")?;
         let dispose = async {
             if let Some(id) = job.worker_id {
@@ -498,7 +537,7 @@ impl Manager {
             }
         }
         let result = self.finish(&mut j).await;
-        *self.active.lock().unwrap() = None;
+        self.release(&j);
         result?;
         eprintln!(
             "{}  {} / {}",
@@ -508,42 +547,89 @@ impl Manager {
         );
         Ok(j)
     }
-    async fn recover(&self) -> Result<()> {
-        for mut j in self.jobs()?.into_iter().filter(|j| j.cleanup != "clean") {
-            ensure!(j.project == self.project, "Project mismatch");
-            if j.result.is_none() {
-                if (j.run_id.is_some() || j.stage == "dispatching")
-                    && let Some(run) = self.gh.run(&j).await?
-                {
-                    let id = run["id"].as_u64().context("Missing recovery ID")?;
-                    j.run_id = Some(id);
-                    if run["status"] != "completed" {
-                        if j.queued_job.is_none() {
-                            self.gh.cancel(id).await?
-                        }
-                    } else {
-                        j.result = run["conclusion"].as_str().map(String::from);
-                        if j.result.as_deref() == Some("success")
-                            && self.gh.progress(&j).await.is_err()
-                        {
-                            j.result = Some("error".into());
-                            j.detail =
-                                Some("Could not verify which computer ran this check".into());
-                        }
+    async fn reconcile(&self, j: &mut Job) -> Result<()> {
+        ensure!(j.project == self.project, "Project mismatch");
+        if j.result.is_none() {
+            if (j.run_id.is_some() || j.stage == "dispatching")
+                && let Some(run) = self.gh.run(j).await?
+            {
+                let id = run["id"].as_u64().context("Missing recovery ID")?;
+                j.run_id = Some(id);
+                if run["status"] != "completed" {
+                    if j.queued_job.is_none() {
+                        self.gh.cancel(id).await?
+                    }
+                } else {
+                    j.result = run["conclusion"].as_str().map(String::from);
+                    if j.result.as_deref() == Some("success") && self.gh.progress(j).await.is_err()
+                    {
+                        j.result = Some("error".into());
+                        j.detail = Some("Could not verify which computer ran this check".into());
                     }
                 }
-                j.result.get_or_insert("interrupted".into());
             }
-            self.finish(&mut j).await?;
-            ensure!(j.cleanup == "clean", "Cleanup needs attention");
+            j.result.get_or_insert("interrupted".into());
         }
+        self.finish(j).await?;
+        Ok(())
+    }
+    async fn recover_one(&self, mut job: Job) -> Result<()> {
+        if let Err(error) = self.reconcile(&mut job).await {
+            // Preserve the original stage for a later lookup by dispatch title.
+            job.cleanup = "blocked".into();
+            job.finished = Some(now());
+            self.save(&job)?;
+            return Err(error);
+        }
+        ensure!(job.cleanup == "clean", "Cleanup needs attention");
+        Ok(())
+    }
+    fn start_recovery(&self, name: &str) -> Result<()> {
+        let mut active = self.active.lock().unwrap();
+        let job = self
+            .jobs()?
+            .into_iter()
+            .find(|j| j.name == name && j.cleanup != "clean")
+            .context("No unfinished check for this project")?;
+        ensure!(
+            !active.contains_key(&job.worker_id),
+            "This computer is already working"
+        );
+        active.insert(
+            job.worker_id,
+            Reservation {
+                job: name.into(),
+                project_key: self.storage_key(),
+                stop: None,
+            },
+        );
+        let manager = self.clone();
+        tokio::spawn(async move {
+            let result = manager.recover_one(job.clone()).await;
+            manager.release(&job);
+            if let Err(error) = result {
+                eprintln!("Cleanup needs attention: {error}")
+            }
+        });
+        Ok(())
+    }
+    async fn recover(&self) -> Result<()> {
+        let mut failed = false;
+        for j in self.jobs()?.into_iter().filter(|j| j.cleanup != "clean") {
+            if let Err(error) = self.recover_one(j).await {
+                eprintln!("Cleanup needs attention: {error}");
+                failed = true;
+            }
+        }
+        ensure!(!failed, "Cleanup needs attention");
         Ok(())
     }
 }
 
 fn database(path: &std::path::Path) -> Result<Arc<Mutex<Connection>>> {
     let db = Connection::open(path)?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS paused(computer TEXT PRIMARY KEY);CREATE TABLE IF NOT EXISTS watches(project TEXT PRIMARY KEY, body TEXT NOT NULL);CREATE TABLE IF NOT EXISTS jobs(name TEXT PRIMARY KEY, project TEXT NOT NULL, body TEXT NOT NULL);")?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS paused(computer TEXT PRIMARY KEY);CREATE TABLE IF NOT EXISTS watches(project TEXT PRIMARY KEY, body TEXT NOT NULL);CREATE TABLE IF NOT EXISTS jobs(name TEXT PRIMARY KEY, project TEXT NOT NULL, body TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS jobs_unfinished ON jobs(project) WHERE json_extract(body,'$.cleanup') IS NOT 'clean';")?;
     Ok(Arc::new(Mutex::new(db)))
 }
 
@@ -688,7 +774,9 @@ async fn main() -> Result<()> {
         }
         Action::Serve { port, desktop } => {
             for manager in &managers {
-                manager.recover().await?
+                for job in manager.jobs()?.iter().filter(|j| j.cleanup != "clean") {
+                    manager.start_recovery(&job.name)?;
+                }
             }
             server::serve(
                 managers,
@@ -728,7 +816,7 @@ mod tests {
         assert!(!m.is_paused(Some(Uuid::new_v4())).unwrap());
         j.cleanup = "clean".into();
         m.save(&j).unwrap();
-        *m.active.lock().unwrap() = None;
+        m.release(&j);
         let mut other = m.clone();
         other.project = "example/other".into();
         assert!(other.start(Scenario::Check, false).is_err());

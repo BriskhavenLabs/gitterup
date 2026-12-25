@@ -45,7 +45,7 @@ With the manager stopped, run `./target/release/gitterup connect` for a personal
 
 Return to the setup tab and choose **Find my projects**. Select trusted projects or choose **Review all listed projects**. Review the names and choose **Connect**. Setup checks every machine check file before saving the list. No jobs run during setup. If a file is missing, review the starter file on GitHub and choose **Check again**. Future repositories stay disconnected until you repeat setup.
 
-Switch projects at the top of the dashboard. Each tab has its own selection. History and automatic checks belong to each project. All projects share the same computers, and one check runs at a time until cleanup finishes. Every dashboard user can operate all connected projects. For a terminal command, use `gitterup --selected example/site status` to choose one connected project.
+Switch projects at the top of the dashboard. Each tab has its own selection. History and automatic checks belong to each project. All projects share the same computers. Each computer runs one check at a time and becomes available again after cleanup. Every dashboard user can operate all connected projects. For a terminal command, use `gitterup --selected example/site status` to choose one connected project.
 
 If installation approval takes longer, run the same command to resume. The private key stays in macOS Keychain. To revoke access, uninstall the app on GitHub.
 
@@ -69,7 +69,9 @@ export GITTERUP_PROJECT=example/my-private-check
 ./target/release/gitterup serve
 ```
 
-Open the private address printed by the service on this computer. Keep the entire address private. Choose **Git it up!** to start a check. Expand a completed check for its cleanup result and GitHub link. Only one check runs at a time. Keep the manager running until cleanup finishes.
+Open the private address printed by the service on this computer. Keep the entire address private. Choose **Git it up!** to start a check. Expand a completed check for its cleanup result and GitHub link. You can run checks on the main Mac and a paired Mac at the same time. Choose another computer while a check runs to see its status or start a second check. Each tab remembers your selection. **Stop check** applies only to the selected check. Keep the manager running until cleanup finishes.
+
+After a restart the manager checks unfinished jobs on each computer. If a computer needs attention, reconnect it and choose **Retry cleanup**. This checks the original job without starting a new build. The other computer remains available.
 
 For terminal use, stop the idle dashboard service and run `gitterup run` from the build directory. Use `status` to inspect recent runs or `recover` after an interrupted check. Recovery reconciles the existing job without dispatching it again. Restarting the manager also runs recovery for the configured project.
 
@@ -152,3 +154,9 @@ Use this option for a trusted private copy of GitterUp with the matching [projec
 4. Look for **GitHub request** in the dashboard history. **Turn off** stops new pickups. **Stop check** requests cancellation of an active check.
 
 The manager checks once a minute when idle. It accepts only first attempts for the latest default branch revision, with one waiting verification job and the expected repository, workflow and labels. It records the run and job IDs before preparing a guest. Each run can be picked up once on this installation. If a request becomes stale or a build is interrupted, cancel any remaining request on GitHub and start a fresh one. Use only one manager per project. Repository runners can receive other matching jobs, so keep all workflows and collaborators trusted.
+
+## Verify parallel checks
+
+Use a dedicated idle manager with one authorized private development copy of GitterUp, both Macs connected and automatic checks off. Set `GITTERUP_PROJECT` to the exact owner and project name, and `GITTERUP_DASHBOARD` to the path of the manager’s private `dashboard.url` file. Keep its contents private.
+
+From `ui/`, run `node check-parallel.mjs` to start two real project builds. The test reloads both tabs, verifies the selected computers, checks for two distinct GitHub runs and runners working at the same time, then checks both cleanup results. Repeat with `--cancel-local` to stop the newly started local build while the paired computer finishes. If a test stops early, check the dashboard before retrying. Closing the test browser leaves checks running.

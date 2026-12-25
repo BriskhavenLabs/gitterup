@@ -54,10 +54,35 @@ try {
     await button('Turn off').waitFor({state:'detached'})
     assert.deepEqual(calls,['/api/watch/queue-paired','/api/watch/off','/api/watch/paired','/api/watch/off'])
     await button('Stop check').waitFor()
+    const local={...job,name:'local-job',scenario:'check',started:124,worker_id:null,worker_name:null,stage:'running',automatic:false}
+    state.jobs.unshift(local)
+    state.occupancy={local:project,[worker.id]:project}
+    update()
+    await page.getByRole('button',{name:/This computer is busy/}).waitFor()
+    await page.getByRole('heading',{name:'Waiting for GitHub'}).waitFor()
+    await page.getByLabel('Run on').selectOption('local')
+    await page.getByRole('heading',{name:'Running your check'}).waitFor()
+    await button('Stop check').click()
+    await page.waitForFunction(()=>document.querySelector('button.busy:not(:disabled)'))
+    assert.equal(calls.at(-1),'/api/jobs/local-job/cancel')
+    await page.getByRole('button',{name:/Build Mac is busy/}).click()
+    await page.getByRole('heading',{name:'Waiting for GitHub'}).waitFor()
+    state.jobs.shift()
+    state.occupancy={}
     job.stage='cleaning'
     update()
     await row.getByText('Cleaning up').waitFor()
     assert.ok(await button('Stop check').isDisabled())
+    Object.assign(job,{stage:'attention',finished:150,cleanup:'blocked'})
+    update()
+    await button('Retry cleanup').click()
+    await page.waitForFunction(()=>document.querySelector('.content button:not(:disabled)'))
+    assert.equal(calls.at(-1),'/api/jobs/test/cleanup')
+    state.recovering=['test']
+    update()
+    await page.getByRole('heading',{name:'Verifying cleanup'}).waitFor()
+    assert.ok(await button('Cleaning up…').isDisabled())
+    state.recovering=[]
     Object.assign(job,{stage:'finished',result:'success',finished:150,cleanup:'clean'})
     worker.online=false
     update()

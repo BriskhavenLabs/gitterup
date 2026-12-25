@@ -1,0 +1,96 @@
+/**
+ * Run two real project builds on an idle, installed manager. Requires the path
+ * to its private dashboard.url in GITTERUP_DASHBOARD and one authorized private
+ * development project in GITTERUP_PROJECT. With --cancel-local, stop only the
+ * new local build after both are running. Fail on a mismatch or timeout.
+ */
+import {chromium} from 'playwright'
+import {readFile} from 'node:fs/promises'
+import {setTimeout as delay} from 'node:timers/promises'
+import assert from 'node:assert/strict'
+
+const project=process.env.GITTERUP_PROJECT
+const cancel=process.argv[2]==='--cancel-local'
+assert.ok(process.argv.length===2||(process.argv.length===3&&cancel))
+assert.ok(project && !project.includes(',') && process.env.GITTERUP_DASHBOARD)
+const url=new URL((await readFile(process.env.GITTERUP_DASHBOARD,'utf8')).trim())
+assert.ok(url.protocol==='http:' && url.hostname==='127.0.0.1' && /^[a-f0-9]{32}$/.test(url.hash.slice(1)))
+const status=async()=>{
+  const res=await fetch(url.origin+'/api/status',{headers:{'X-GitterUp':url.hash.slice(1)},redirect:'error'})
+  assert.ok(res.ok)
+  const data=await res.json()
+  assert.equal(data.project,project)
+  return data
+}
+const initial=await status()
+assert.deepEqual(initial.projects,[project])
+assert.ok(initial.worker?.online && !initial.watch && !initial.paused.length)
+assert.deepEqual(initial.occupancy,{})
+const env={...process.env}
+for(const key of ['GH_TOKEN','GITHUB_TOKEN','GITTERUP_DASHBOARD'])delete env[key]
+const browser=await chromium.launch({channel:env.BROWSER_CHANNEL||undefined,headless:true,env})
+try{
+  const button=(page,name)=>page.getByRole('button',{name,exact:true})
+  const setup=async target=>{
+    const page=await browser.newPage({viewport:{width:390,height:844}})
+    page.setDefaultTimeout(12000)
+    await page.goto(url.href)
+    await page.getByText('Manager connected').waitFor()
+    await page.getByLabel('Run on').selectOption(target)
+    await button(page,'Project code').click()
+    return page
+  }
+  const start=async(page,path)=>{
+    const result=page.waitForResponse(res=>new URL(res.url()).pathname===path && res.request().method()==='POST')
+    await page.getByRole('button',{name:/^(Test project|Run again)$/}).click()
+    const response=await result
+    assert.equal(response.status(),200)
+    const job=await response.json()
+    assert.equal(job.scenario,'project')
+    assert.equal(job.project,project)
+    return job
+  }
+  const local=await setup('local'),paired=await setup('paired')
+  const a=await start(local,'/api/project-check')
+  const b=await start(paired,'/api/remote/project')
+  assert.equal(a.worker_id,null)
+  assert.equal(b.worker_id,initial.worker.id)
+  assert.notEqual(a.name,b.name)
+  for(const [page,target] of [[local,'local'],[paired,'paired']]){
+    await page.reload()
+    await button(page,'Stop check').waitFor()
+    assert.equal(await page.getByLabel('Run on').inputValue(),target)
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  }
+  let overlap=false
+  const end=Date.now()+1100000
+  while(Date.now()<end){
+    const data=await status()
+    const [x,y]=[a,b].map(job=>data.jobs.find(j=>j.name===job.name))
+    assert.ok(x && y)
+    if(!overlap && x.stage==='running' && y.stage==='running'){
+      assert.ok(x.runner_id && y.runner_id && x.run_id && y.run_id)
+      assert.notEqual(x.runner_id,y.runner_id)
+      assert.notEqual(x.run_id,y.run_id)
+      assert.equal(Object.keys(data.occupancy).length,2)
+      overlap=true
+      console.log('Both builds running',x.run_id,y.run_id)
+      if(cancel){
+        const stop=local.waitForResponse(res=>new URL(res.url()).pathname==='/api/jobs/'+a.name+'/cancel')
+        await button(local,'Stop check').click()
+        assert.equal((await stop).status(),202)
+      }
+    }
+    if(x.finished && y.finished){
+      assert.ok(overlap)
+      assert.equal(x.result,cancel?'cancelled':'success')
+      assert.equal(y.result,'success')
+      assert.ok(x.cleanup==='clean' && y.cleanup==='clean')
+      assert.deepEqual(data.occupancy,{})
+      console.log('Both computers released',x.result,y.result)
+      break
+    }
+    await delay(1200)
+  }
+  assert.ok(Date.now()<end,'Build timeout')
+}finally{await browser.close()}
