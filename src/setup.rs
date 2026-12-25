@@ -64,7 +64,7 @@ async fn protect(State(s): State<Setup>, req: Request, next: Next) -> Response {
     let mut res = next.run(req).await;
     let h = res.headers_mut();
     h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
-    h.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
+    h.insert(header::REFERRER_POLICY, "same-origin".parse().unwrap());
     h.insert(header::CONTENT_SECURITY_POLICY,"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://github.com".parse().unwrap());
     res
 }

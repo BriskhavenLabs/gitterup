@@ -1,5 +1,5 @@
 /**
- * Exercise a private machine check through the real local UI in a headless browser.
+ * Exercise a private machine or project check through the real local UI in a headless browser.
  * Requires a built binary, GH_TOKEN, GITTERUP_PROJECT and GITTERUP_IMAGE.
  * Exits nonzero on a manager, authorization, layout or check failure.
  */
@@ -10,6 +10,9 @@ import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
+const project = process.argv[2] === '--project'
+assert.ok(process.argv.length === 2 || (project && process.argv.length === 3), 'Expected no arguments or --project')
+const activeMode = project ? 'Project code' : 'This computer'
 const root = await mkdtemp(join(tmpdir(), 'gu-live-'))
 const service = spawn('../target/debug/gitterup', ['--data',root,'serve','--port','0'], {stdio:['ignore','pipe','inherit']})
 let browser
@@ -29,7 +32,13 @@ try {
   await page.getByText('Manager connected').waitFor()
   await page.screenshot({path:join(root,'start.png')})
   console.log(root)
-  await page.getByRole('button',{name:'Git it up!'}).click()
+  const mode = (view,name) => view.getByRole('button',{name,exact:true})
+  await mode(page,'Project code').click()
+  await mode(page,'Test project').waitFor()
+  await mode(page,'This computer').click()
+  await mode(page,'Git it up!').waitFor()
+  await mode(page,activeMode).click()
+  await mode(page,project?'Test project':'Git it up!').click()
   await page.getByRole('button',{name:'Stop check'}).waitFor()
   assert.equal((await fetch(origin+'/api/jobs',{method:'POST',headers:auth})).status,409)
   await page.close()
@@ -37,11 +46,20 @@ try {
   await other.goto(url)
   await other.getByText('Manager connected').waitFor()
   assert.ok(await other.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
-  await other.getByText('Your check passed').waitFor({timeout:500000})
+  await mode(other,'Stop check').waitFor()
+  assert.equal(await mode(other,activeMode).getAttribute('aria-pressed'),'true')
+  for(const name of ['This computer','Project code'])assert.ok(await mode(other,name).isDisabled())
+  await other.getByRole('heading',{name:/Your check passed|The check failed|Check interrupted|Cleanup needs attention/}).waitFor({timeout:project?1100000:500000})
+  assert.equal(await other.locator('h1').innerText(),'Your check passed')
+  await mode(other,project?'This computer':'Project code').click()
+  await mode(other,project?'Git it up!':'Test project').waitFor()
+  await mode(other,activeMode).click()
+  await mode(other,'Run again').waitFor()
   await other.locator('summary').first().click()
   await other.getByText('Cleanup · Verified').waitFor()
   await other.screenshot({path:join(root,'result.png'),fullPage:true})
-  console.log('Authentication, duplicate protection, reconnect, result and cleanup passed.')
+  console.log(await other.locator('details').first().getByRole('link').getAttribute('href'))
+  console.log('Authentication, mode switching, duplicate protection, reconnect, result and cleanup passed.')
 } finally {
   await browser?.close()
   service.kill('SIGTERM')

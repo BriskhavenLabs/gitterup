@@ -39,7 +39,7 @@ async fn private_setup_accepts_only_local_requests() {
         .build()
         .unwrap();
     let response = client.get(&url).send().await.unwrap();
-    assert_eq!(response.headers()["referrer-policy"], "no-referrer");
+    assert_eq!(response.headers()["referrer-policy"], "same-origin");
     assert_eq!(response.headers()["cache-control"], "no-store");
     let body = response.text().await.unwrap();
     assert!(body.contains("https://github.com/organizations/example/settings/apps/new?state="));
