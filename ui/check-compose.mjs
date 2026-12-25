@@ -20,6 +20,8 @@ const root=await mkdtemp(join(tmpdir(),'gu-compose-'))
 const env={PATH:process.env.PATH,HOME:process.env.HOME,TMPDIR:tmpdir()}
 const launch=command=>spawn('../target/debug/gitterup',['--data',root,command],{env})
 let browser,agent
+const original=process.env.COMPOSE_PROJECT_NAME
+let restored=false
 async function dashboard(previous){
   for(let i=0;i<40;i++){
     try{
@@ -82,13 +84,37 @@ try{
   await page.reload()
   await button('Manage computer').click()
   await page.getByText('Connected. Checks run here.').waitFor()
+  console.log('Restart, credential rotation, history and reconnection passed.')
+  if(process.argv.includes('--restore')){
+    // Keep the archive in memory. It contains the private worker identity.
+    compose('stop','manager')
+    const backup=execFileSync('docker',['compose','run','--rm','-T','--no-deps','--entrypoint','tar','manager','-C','/data','--exclude=dashboard.url','--exclude=manager.lock','-cf','-','.'],{stdio:['ignore','pipe','pipe']})
+    const fresh='gu-trial-'+crypto.randomUUID()
+    process.env.COMPOSE_PROJECT_NAME=fresh
+    restored=true
+    compose('build','manager')
+    execFileSync('docker',['compose','run','--rm','-T','--no-deps','--entrypoint','sh','manager','-ec','cd /data && test -z "$(ls -A)" && tar -xf -'],{input:backup,stdio:['pipe','ignore','pipe']})
+    compose('up','-d','--no-build')
+    const recovered=await dashboard(next)
+    assert.equal(recovered.state.worker.id,before.worker.id)
+    assert.deepEqual(recovered.state.jobs,before.jobs)
+    await page.goto(recovered.url.href)
+    await page.reload()
+    await button('Manage computer').click()
+    await page.getByText('Connected. Checks run here.').waitFor()
+    console.log('Restored pairing and history on a fresh volume. Worker reconnected.')
+  }
   await button('Remove computer').click()
   await button('Confirm removal').click()
   await button('Add computer').waitFor()
-  console.log('Restart, credential rotation, history, reconnection and removal passed.')
+  console.log('Removal passed.')
 }finally{
   await browser?.close()
   agent?.kill()
+  if(restored){
+    compose('down','--volumes','--rmi','local')
+    process.env.COMPOSE_PROJECT_NAME=original
+  }
   const busy=await access(join(root,'assigned-guest')).then(()=>true,()=>false)
   if(!busy)await rm(root,{recursive:true,force:true})
   else console.error('Keep worker state for cleanup at',root)

@@ -29,6 +29,36 @@ The manager accepts one paired worker. To run a native manager with the same res
 
 Let checks finish first. Use `docker compose down` to stop the stack. Keep the named volume containing pairing keys, settings and job history private. Removing it loses the pairing and history. Use the same Compose project and variables when starting again. To rotate the credential, replace the file and run `docker compose up -d --force-recreate`.
 
+## Back up and restore
+
+Turn off automatic checks and wait until every job shows verified cleanup. Keep the credential file, project list, worker address and source revision separately. On a Mac or Linux host, use a private encrypted location outside the checkout. This archive includes the pairing key and job history. Anyone with the archive could impersonate the manager.
+
+```sh
+umask 077
+backup_dir=$(mktemp -d "$HOME/gitterup-backup.XXXXXXXX") &&
+docker compose stop manager &&
+docker compose run --rm -T --no-deps --entrypoint tar manager \
+  -C /data --exclude=dashboard.url --exclude=manager.lock -cf - . > "$backup_dir/state.tar" &&
+tar -tf "$backup_dir/state.tar" >/dev/null
+```
+
+If a command fails, keep the original volume. Run `docker compose start manager` to resume the original installation when finished backing up.
+
+For a restore, keep the original manager stopped. Use only an archive you trust. Start from the same source revision and settings. Choose a new Compose project name to leave the original volume intact. Set `backup_dir` to the directory above if using another shell.
+
+```sh
+export COMPOSE_PROJECT_NAME=gitterup-restored
+docker compose build manager &&
+docker compose run --rm -T --no-deps --entrypoint sh manager \
+  -ec 'cd /data && test -z "$(ls -A)" && tar -xf -' < "$backup_dir/state.tar" &&
+docker compose up -d --no-build &&
+docker compose exec -T manager cat /data/dashboard.url
+```
+
+Verify the expected job history and worker connection before resuming checks. Keep using the restored project name for subsequent commands. To roll back before accepting new work, stop the restored stack, return to the original Compose project name and start its manager. Never run two managers with the same pairing key.
+
 ## Verify a disposable installation
 
 With the [development build](README.md#build-from-source) and browser test dependencies installed, set `COMPOSE_PROJECT_NAME=gu-trial-local` in the environment before starting an empty stack on the default ports. For an offline check, use a file containing the word `offline` and a fictional project. Run `(cd ui && node check-compose.mjs)`. It pairs a temporary native worker, restarts the manager, verifies reconnection and removes the pairing. Add `--live` only with a prepared worker, a real credential and an authorized private test project. This dispatches a machine check and verifies the saved result after restart.
+
+Add `--restore` to exercise backup and recovery on a new temporary volume. This stops the trial manager, restores its data into a second stack, verifies history and reconnection, then deletes the second stack. The original trial stays stopped and retains its pairing. Discard its volume only after confirming the trial is complete and no jobs need cleanup.
