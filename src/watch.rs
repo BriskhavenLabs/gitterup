@@ -64,6 +64,11 @@ pub(crate) async fn monitor(catalog: Arc<RwLock<Vec<Manager>>>) {
     let mut last = HashMap::<String, (Uuid, Instant)>::new();
     loop {
         let mut projects = catalog.read().unwrap().clone();
+        for manager in &projects {
+            if let Err(error) = manager.resume_cleanup() {
+                eprintln!("Could not resume worker cleanup: {error}");
+            }
+        }
         projects.sort_by_cached_key(|m| turns.priority(&m.project));
         let mut ran = false;
         for manager in projects {

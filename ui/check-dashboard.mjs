@@ -120,6 +120,15 @@ try {
     update()
     await row.getByText('Cleaning up').waitFor()
     assert.ok(await button('Stop check').isDisabled())
+    Object.assign(job,{stage:'reconnect',finished:150,cleanup:'blocked',result:'error'})
+    worker.online=false
+    update()
+    await page.getByRole('heading',{name:'Waiting for the computer'}).waitFor()
+    await page.getByText(/Cleanup will resume automatically when Build Mac reconnects/).waitFor()
+    assert.ok(await button('Waiting to reconnect…').isDisabled())
+    assert.equal(await button('Retry cleanup').count(),0)
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+    worker.online=true
     Object.assign(job,{stage:'attention',finished:150,cleanup:'blocked'})
     update()
     await button('Retry cleanup').click()

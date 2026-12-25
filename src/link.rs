@@ -691,6 +691,71 @@ mod tests {
         assert!(manager.start(crate::Scenario::Check, true).is_ok());
         server.abort();
     }
+    #[tokio::test]
+    async fn reconnect_only_disposes_the_original_guest_once() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut manager = crate::tests::fixture();
+        manager
+            .gh
+            .use_test_server(listener.local_addr().unwrap().port());
+        let routes = axum::Router::new().route(
+            "/actions/runners",
+            axum::routing::get(|| async { axum::Json(serde_json::json!({"runners":[]})) }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        let worker = Link::reported(Uuid::new_v4(), false, 30, false);
+        manager.computers = pairing::Computers::new(Default::default(), Some(worker.clone()), None);
+        let mut job = crate::Job::new(&manager.project, crate::Scenario::Check);
+        job.worker_id = Some(worker.id);
+        job.result = Some("error".into());
+        job.finished = Some(crate::now());
+        job.cleanup = "blocked".into();
+        job.stage = "reconnect".into();
+        manager.save(&job).unwrap();
+        manager.resume_cleanup().unwrap();
+        assert!(manager.active.lock().unwrap().is_empty());
+
+        let (tx, mut rx) = mpsc::channel(1);
+        *worker.channel.lock().unwrap() = Some(tx);
+        job.worker_id = Some(Uuid::new_v4());
+        manager.save(&job).unwrap();
+        manager.resume_cleanup().unwrap();
+        assert!(manager.active.lock().unwrap().is_empty());
+        job.worker_id = Some(worker.id);
+        job.stage = "attention".into();
+        manager.save(&job).unwrap();
+        manager.resume_cleanup().unwrap();
+        assert!(manager.active.lock().unwrap().is_empty());
+
+        job.stage = "reconnect".into();
+        manager.save(&job).unwrap();
+        manager.set_checks(false).unwrap();
+        manager.resume_cleanup().unwrap();
+        manager.resume_cleanup().unwrap();
+        assert!(manager.start_recovery(&job.name).is_err());
+        let (cmd, reply) = timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(cmd,Command::Dispose(name) if name==job.name));
+        reply.send(true).unwrap();
+        timeout(Duration::from_secs(3), async {
+            while !manager.active.lock().unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        manager.resume_cleanup().unwrap();
+        assert!(rx.try_recv().is_err());
+        let saved = manager.jobs().unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].cleanup, "clean");
+        assert_eq!(saved[0].result.as_deref(), Some("error"));
+        assert!(manager.checks_disabled().unwrap());
+        server.abort();
+    }
+
     #[test]
     fn separate_computers_hold_independent_reservations() {
         let (tx, _rx) = mpsc::channel(1);

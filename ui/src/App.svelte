@@ -62,11 +62,12 @@
   let machine=$derived(busy?current?.worker_name:remote?data?.worker?.name:null)
   let offline=$derived(remote&&!data?.worker?.online)
   let blocked=$derived(current?.cleanup==='blocked')
+  let reconnecting=$derived(blocked && current?.stage==='reconnect' && !recovering)
   let releasing=$derived(current?.stage==='releasing' && busy)
   const stages:Record<string,string>={checking:'Checking access',preparing:'Preparing a clean computer',dispatching:'Sending the check to GitHub',connecting:'Connecting to GitHub',queued:'Waiting for GitHub',running:'Running your check',confirming:'Confirming the result',cleaning:'Removing the temporary computer',cancelling:'Stopping the check'}
   const progress:Record<string,string>={checking:'Checking access',preparing:'Preparing',dispatching:'Sending',connecting:'Connecting',queued:'Waiting',running:'Running',confirming:'Confirming',cleaning:'Cleaning up',releasing:'Waiting for GitHub',cancelling:'Stopping'}
   const results:Record<string,string>={success:'Passed',failure:'Failed',cancelled:'Stopped',interrupted:'Interrupted',error:'Could not run'}
-  let title=$derived(releasing?'Waiting for GitHub':recovering?'Verifying cleanup':busy?stages[current!.stage]:blocked?'Cleanup needs attention':offline?'Computer offline':current?.result==='success'?'Your check passed':current?.result==='failure'?'The check failed':current?.result==='cancelled'?'Check stopped':current?'Check interrupted':'Ready to run?')
+  let title=$derived(releasing?'Waiting for GitHub':recovering?'Verifying cleanup':busy?stages[current!.stage]:reconnecting?'Waiting for the computer':blocked?'Cleanup needs attention':offline?'Computer offline':current?.result==='success'?'Your check passed':current?.result==='failure'?'The check failed':current?.result==='cancelled'?'Check stopped':current?'Check interrupted':'Ready to run?')
   const phaseNames=['Prepare', 'Connect', 'Run', 'Clean up']
   const phaseIndex:Record<string,number>={checking:0,preparing:0,dispatching:1,connecting:1,queued:1,running:2,confirming:2,cleaning:3,releasing:3}
   const description=$derived(offline?'The selected computer is offline. Wait for it to reconnect.':project?'Run the latest code from GitHub on a temporary computer. Only test projects and dependencies you trust.':'Build and run a small test program on '+(machine||'this computer')+'. Your project stays unchanged.')
@@ -101,6 +102,7 @@
   let caption=$derived.by(()=>{
     if(releasing)return 'The temporary computer is gone. GitHub can take a few minutes to release it. We’ll keep checking automatically.'
     if(recovering)return 'Checking the previous run and removing its temporary computer.'
+    if(reconnecting)return 'Cleanup will resume automatically when '+(current?.worker_name||'the paired computer')+' reconnects. The check won’t run again.'
     if(blocked)return offline?'Reconnect this computer before retrying cleanup.':'Retry cleanup to release this computer. This won’t start another check.'
     if(busy && current?.stage==='confirming')return 'The build process has ended. We’re waiting for GitHub to report the result.'
     if(busy && current?.stage==='running' && current.step_name)return current.step_name+'…'
@@ -259,9 +261,9 @@
         {/each}
       </ol>
     {/if}
-    <button class={{busy}} onclick={action} disabled={pending||!online||(data.checksDisabled&&!activeJob)||Boolean(occupied && !activeJob)||recovering||releasing||(!busy&&(offline||(!blocked&&paused)))||(busy&&(current?.stage==='cleaning'||current?.stage==='cancelling'))}>
+    <button class={{busy}} onclick={action} disabled={pending||!online||(data.checksDisabled&&!activeJob)||Boolean(occupied && !activeJob)||recovering||releasing||reconnecting||(!busy&&(offline||(!blocked&&paused)))||(busy&&(current?.stage==='cleaning'||current?.stage==='cancelling'))}>
       {#if pending}<LoaderCircle size={19}/>{:else if busy}<CircleStop size={19}/>{:else}<ArrowUp size={21} strokeWidth={2.7}/>{/if}
-      {recovering||releasing?'Cleaning up…':blocked?'Retry cleanup':busy?'Stop check':current?'Run again':project?'Test project':'Git it up!'}
+      {recovering||releasing?'Cleaning up…':reconnecting?'Waiting to reconnect…':blocked?'Retry cleanup':busy?'Stop check':current?'Run again':project?'Test project':'Git it up!'}
     </button>
     {#if data.worker && !data.managerOnly && !busy && !blocked && !data.checksDisabled}
       <button class="anywhere" disabled={pending||!online} onclick={()=>runOnce(data!.worker!.id)}>
@@ -372,7 +374,7 @@
       <div class="detail">
         <span>{j.worker_name || "This computer"}</span>
         {#if j.automatic}<span>{j.queued_job?'Requested on GitHub':'Automatic check'}</span>{/if}
-        <span>Cleanup · {j.cleanup==='clean'?'Verified':j.cleanup==='blocked'?'Needs attention':'Pending'}</span>
+        <span>Cleanup · {j.cleanup==='clean'?'Verified':j.stage==='reconnect'?'Waiting to reconnect':j.cleanup==='blocked'?'Needs attention':'Pending'}</span>
         {#if j.sha}<span>Commit · {j.sha.slice(0,8)}</span>{/if}
         {#if j.run_id}<a href={runUrl(j)} target="_blank" rel="noreferrer">{j.failed_job?'View failed job':'View GitHub run'} <ArrowUpRight size={14}/></a>{/if}
         {#if j.result==='failure'}<span>{failureHelp(j)}</span>{/if}

@@ -620,20 +620,28 @@ impl Manager {
             tokio::select! {_=sleep(Duration::from_secs(3))=>{},_=stop.changed()=>{}}
         }
     }
-    async fn dispose_guest(&self, job: &Job) -> Result<()> {
+    // False means we lost contact. A rejection from an online worker is
+    // a different failure and needs review instead of an automatic retry.
+    async fn dispose_guest(&self, job: &Job) -> Result<bool> {
         if let Some(id) = job.worker_id {
             let worker = self.paired(id)?;
             for _ in 0..45 {
                 if let Ok(current) = worker.assignment() {
-                    return current
+                    return match current
                         .request(link::Command::Dispose(job.name.clone()))
-                        .await;
+                        .await
+                    {
+                        Ok(()) => Ok(true),
+                        Err(_) if !current.connected() => Ok(false),
+                        Err(error) => Err(error),
+                    };
                 }
                 sleep(Duration::from_secs(1)).await;
             }
-            bail!("Reconnect the paired computer to verify cleanup")
+            return Ok(false);
         }
-        machine::dispose(&job.name).await
+        machine::dispose(&job.name).await?;
+        Ok(true)
     }
     async fn finish(&self, job: &mut Job) -> Result<()> {
         job.finished = None;
@@ -643,17 +651,27 @@ impl Manager {
         // Keep the slot reserved until both operations have completed.
         let registration = job.clone();
         let dispose = async {
-            self.dispose_guest(job).await?;
-            self.step(job, "releasing")
+            let removed = self.dispose_guest(job).await?;
+            if removed {
+                self.step(job, "releasing")?;
+            }
+            Ok::<_, anyhow::Error>(removed)
         };
         let (guest, runner) = tokio::join!(dispose, self.gh.remove(&registration));
-        if let Err(e) = guest.and(runner) {
-            eprintln!("Cleanup failed: {e}");
-            job.cleanup = "blocked".into();
-            job.stage = "attention".into();
-        } else {
-            job.cleanup = "clean".into();
-            job.stage = "finished".into();
+        match (guest, runner) {
+            (Ok(true), Ok(())) => {
+                job.cleanup = "clean".into();
+                job.stage = "finished".into();
+            }
+            (Ok(false), Ok(())) => {
+                job.cleanup = "blocked".into();
+                job.stage = "reconnect".into();
+            }
+            (Err(e), _) | (_, Err(e)) => {
+                eprintln!("Cleanup failed: {e}");
+                job.cleanup = "blocked".into();
+                job.stage = "attention".into();
+            }
         }
         job.finished = Some(now());
         self.save(job)?;
@@ -759,10 +777,51 @@ impl Manager {
             !active.contains_key(&job.worker_id),
             "This computer is already working"
         );
+        self.reserve_recovery(job, &mut active);
+        Ok(())
+    }
+
+    // Retry only the lost connection case. Hold the same lock as manual
+    // recovery from the database read through reserving the worker.
+    fn resume_cleanup(&self) -> Result<()> {
+        use rusqlite::OptionalExtension;
+        let mut active = self.active.lock().unwrap();
+        let Some(worker) = self.computers.worker() else {
+            return Ok(());
+        };
+        if active.contains_key(&Some(worker.id)) || !worker.online() {
+            return Ok(());
+        }
+        // Match the unfinished-jobs index so idle checks skip completed history.
+        let body: Option<String> = self
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT body FROM jobs WHERE project=?1
+             AND json_extract(body,'$.cleanup') IS NOT 'clean'
+             AND json_extract(body,'$.cleanup')='blocked'
+             AND json_extract(body,'$.stage')='reconnect'
+             AND json_extract(body,'$.worker_id')=?2 LIMIT 1",
+                rusqlite::params![self.storage_key(), worker.id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(body) = body {
+            let job: Job = serde_json::from_str(&body)?;
+            ensure!(
+                job.result.is_some(),
+                "Cannot resume cleanup without the original result"
+            );
+            self.reserve_recovery(job, &mut active);
+        }
+        Ok(())
+    }
+    fn reserve_recovery(&self, job: Job, active: &mut HashMap<Option<Uuid>, Reservation>) {
         active.insert(
             job.worker_id,
             Reservation {
-                job: name.into(),
+                job: job.name.clone(),
                 project_key: self.storage_key(),
                 stop: None,
             },
@@ -775,7 +834,6 @@ impl Manager {
                 eprintln!("Cleanup needs attention: {error}")
             }
         });
-        Ok(())
     }
     async fn recover(&self) -> Result<()> {
         let mut failed = false;
