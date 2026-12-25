@@ -32,6 +32,8 @@ struct Options {
 enum Action {
     /// Prepare a clean Linux image for this Mac.
     Init,
+    /// Accept one registration over a trusted pipe. No management credential required.
+    Worker,
     /// Check access and the machine without starting a workflow.
     Doctor,
     /// Start one disposable worker and follow the result.
@@ -43,6 +45,9 @@ enum Action {
     Serve {
         #[arg(long, default_value_t = 5783)]
         port: u16,
+        /// Write the local window address to the private data directory.
+        #[arg(long)]
+        desktop: bool,
     },
     /// Reconcile a check after the manager was interrupted. Never replay it.
     Recover,
@@ -318,6 +323,9 @@ async fn main() -> Result<()> {
     if matches!(opts.command, Action::Init) {
         return machine::init().await;
     }
+    if matches!(opts.command, Action::Worker) {
+        return machine::one_job(&opts.image).await;
+    }
     let root = opts
         .data
         .or_else(|| dirs::data_local_dir().map(|p| p.join("gitterup")))
@@ -336,7 +344,21 @@ async fn main() -> Result<()> {
     let token = if status {
         "offline".to_owned()
     } else {
-        std::env::var("GH_TOKEN").context("A GitHub credential is required")?
+        match std::env::var("GITTERUP_GH_USER") {
+            Ok(user) => {
+                let out = std::process::Command::new("gh")
+                    .args(["auth", "token", "--user", &user])
+                    .env_remove("GH_TOKEN")
+                    .env_remove("GITHUB_TOKEN")
+                    .output()?;
+                ensure!(
+                    out.status.success(),
+                    "Sign in to the selected GitHub account first"
+                );
+                String::from_utf8(out.stdout)?.trim().into()
+            }
+            Err(_) => std::env::var("GH_TOKEN").context("A GitHub credential is required")?,
+        }
     };
     let m = Manager {
         db: database(&root.join("jobs.sqlite"))?,
@@ -346,7 +368,7 @@ async fn main() -> Result<()> {
         active: Default::default(),
     };
     match opts.command {
-        Action::Init => unreachable!(),
+        Action::Init | Action::Worker => unreachable!(),
         Action::Recover => m.recover().await?,
         Action::Status => println!("{}", serde_json::to_string_pretty(&m.jobs()?)?),
         Action::Doctor => {
@@ -369,9 +391,9 @@ async fn main() -> Result<()> {
                 bail!("Check did not pass")
             }
         }
-        Action::Serve { port } => {
+        Action::Serve { port, desktop } => {
             m.recover().await?;
-            server::serve(m, port).await?
+            server::serve(m, port, desktop.then(|| root.join("dashboard.url"))).await?
         }
     }
     Ok(())

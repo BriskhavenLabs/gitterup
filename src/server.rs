@@ -120,14 +120,35 @@ fn routes(app: App) -> Router {
         .with_state(app)
 }
 /// Bind an authenticated dashboard on a local port. Returns socket and server errors.
-pub(crate) async fn serve(manager: Manager, port: u16) -> anyhow::Result<()> {
+pub(crate) async fn serve(
+    manager: Manager,
+    port: u16,
+    launcher: Option<std::path::PathBuf>,
+) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let app = App {
         manager,
         host: listener.local_addr()?.to_string(),
         secret: uuid::Uuid::new_v4().simple().to_string(),
     };
-    println!("http://{}/#{}", app.host, app.secret);
+    let address = format!("http://{}/#{}", app.host, app.secret);
+    if let Some(path) = launcher {
+        use std::io::Write;
+        let tmp = path.with_extension(uuid::Uuid::new_v4().simple().to_string());
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp)?;
+        file.write_all(address.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(tmp, path)?;
+    } else {
+        println!("{address}");
+    }
     axum::serve(listener, routes(app)).await?;
     Ok(())
 }

@@ -1,0 +1,11 @@
+{
+  "name": "gitterup-desktop",
+  "version": "0.1.0-dev",
+  "private": true,
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1"
+  },
+  "scripts": {
+    "build": "tauri build --bundles app"
+  }
+}

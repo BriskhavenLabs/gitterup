@@ -6,3 +6,5 @@
 *.pem
 *.log
 .DS_Store
+/desktop/target/
+/desktop/gen/

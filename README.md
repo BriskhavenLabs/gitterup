@@ -55,3 +55,11 @@ The browser test dispatches a real check using the configured private repository
 - Use only a project with trusted collaborators and trusted workflows. Runner labels select compatible machines and do not authorize jobs. The guest is for a single low-risk check. Keep production secrets, publishing and signing off this worker.
 - This build uses an existing local credential and a prepared host. Anyone with access to the private dashboard address can control the check. The server accepts local loopback connections only.
 - If cleanup is incomplete, inspect the job result, GitHub runner registration and Lima inventory before retrying recovery. Leave unrelated workers and templates alone. Do not use this build for unattended production deployments.
+
+## macOS desktop preview
+
+After building the manager and interface above, run `npm ci` and `npm run build` in `desktop/`. This produces a development application in the Tauri release bundle directory. For a local development build, sign your copy of the bundle before running it. This preview has no public installer or distributed signing identity.
+
+Start `gitterup serve --desktop --port 0` with the default data directory. Then launch the desktop application. It reads a private address from the local application data directory. Keep this file private. The manager runs independently of the window. Closing the window does not stop a check. An existing GitHub CLI login can supply the manager credential when you set `GITTERUP_GH_USER` to the intended GitHub login. This takes precedence over `GH_TOKEN`.
+
+The experimental `worker` command consumes exactly one registration from a trusted management pipe on standard input. It requires its own prepared image and never needs the manager's API credential. The operator must verify the run and registration at the manager after the worker exits. Do not accept registrations from unknown sources.

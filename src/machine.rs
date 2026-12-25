@@ -193,3 +193,40 @@ pub(crate) async fn init() -> Result<()> {
     eprintln!("Linux image ready.");
     Ok(())
 }
+
+/// Run an authorized single-job registration received on stdin, then tear down the guest.
+/// Requires an operator-controlled pipe and a prepared image. Fails on timeout or cleanup error.
+pub(crate) async fn one_job(image: &str) -> Result<()> {
+    use tokio::io::AsyncReadExt;
+    ready(image).await?;
+    let mut credential = String::new();
+    timeout(
+        Duration::from_secs(30),
+        tokio::io::stdin()
+            .take(262145)
+            .read_to_string(&mut credential),
+    )
+    .await??;
+    let config = credential.trim();
+    ensure!(
+        !config.is_empty()
+            && config.len() < 262144
+            && config
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"+/=".contains(&c)),
+        "Invalid one-job registration"
+    );
+    let guest = format!("gu-{:.24}", uuid::Uuid::new_v4().simple().to_string());
+    eprintln!("Preparing guest {guest}");
+    let task = async {
+        prepare(image, &guest).await?;
+        let mut child = listen(&guest, config.into()).await?;
+        let status = timeout(Duration::from_secs(480), child.wait()).await??;
+        ensure!(status.success(), "Listener stopped unexpectedly");
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+    dispose(&guest).await.context("Worker cleanup failed")?;
+    eprintln!("Removed guest {guest}");
+    task
+}
