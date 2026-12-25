@@ -8,7 +8,7 @@
   import Machine from './Machine.svelte'
 
   type Job = {queued_job?:number|null;worker_id:string|null;automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
-  type Snapshot={revision?:number;checksDisabled?:boolean;managerOnly?:boolean;container?:boolean;recovering?:string[];addOrganization?:boolean;desktop?:boolean;paused?:string[];projects?:string[];occupancy?:Record<string,string>;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];watch:{worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
+  type Snapshot={revision?:number;checksDisabled?:boolean;managerOnly?:boolean;container?:boolean;recovering?:string[];addOrganization?:boolean;desktop?:boolean;paused?:string[];projects?:string[];occupancy?:Record<string,string>;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];watch:{either?:boolean;worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
   const token=location.hash.slice(1)||sessionStorage.getItem('session')||''
   if(location.hash){sessionStorage.removeItem('project');sessionStorage.setItem('session',token);history.replaceState(null,'',location.pathname)}
   let scope=locationScope()
@@ -25,6 +25,8 @@
   let error=$state('')
   let online=$state(false)
   let trigger=$state('changes')
+  let eitherId=$state('')
+  let either=$derived(!!data?.worker && !data.managerOnly && eitherId===data.worker.id)
   let pending=$state(false)
   let selected=$state<'check'|'project'|null>(null)
   let setup=$state<import('svelte').ComponentProps<typeof ProjectSetup>['info']|null>(null)
@@ -56,7 +58,7 @@
   let otherBusy=$derived(otherId&&data?.occupancy?.[otherId])
   let otherName=$derived(remote?'This computer':data?.worker?.name)
   let paused=$derived(data?.paused?.includes(computerId))
-  let watchPaused=$derived(data?.watch && data.paused?.includes(data.watch.worker||'local'))
+  let watchPaused=$derived(data?.watch && !data.watch.either && data.paused?.includes(data.watch.worker||'local'))
   let machine=$derived(busy?current?.worker_name:remote?data?.worker?.name:null)
   let offline=$derived(remote&&!data?.worker?.online)
   let blocked=$derived(current?.cleanup==='blocked')
@@ -98,7 +100,9 @@
     if(pending||!online)return
     pending=true;error=''
     try {
-      await api('watch/'+(data?.watch?'off':(trigger==='queue'?'queue-':'')+(remote?'paired':'local')),'POST')
+      const computer=either?'either-'+eitherId:remote?'paired':'local'
+      await api('watch/'+(data?.watch?'off':(trigger==='queue'?'queue-':'')+computer),'POST')
+      eitherId=''
       update(await (await api('status')).json())
     }catch(e){error=(e as Error).message}finally{pending=false}
   }
@@ -242,10 +246,17 @@
             <option value="queue">When requested on GitHub</option>
           </select>
         </label>
-        <p>{trigger==='queue'?'Pick up waiting and future Test project requests for the latest default branch revision. Leave the ticket blank on GitHub.':'Every minute, look for new code on the default branch.'} Run on {machine || 'this computer'}. Only enable this for a project you trust.</p>
+        {#if data.worker && !data.managerOnly}
+          <label class="either">
+            <input type="checkbox" checked={either} disabled={pending||(!either&&!data.worker.online)}
+              onchange={event=>eitherId=event.currentTarget.checked?data!.worker!.id:''}/>
+            Use either computer
+          </label>
+        {/if}
+        <p>{trigger==='queue'?'Pick up waiting and future Test project requests for the latest default branch revision. Leave the ticket blank on GitHub.':'Every minute, look for new code on the default branch.'} {#if either}Try {data.worker?.name} first. If it’s unavailable, this computer can run the check.{:else}Run on {machine || 'this computer'}.{/if} Only enable this for a project you trust.</p>
       {/if}
     </div>
-    <button disabled={pending||!online||(!data.watch&&(offline||paused))} onclick={toggleWatch}>{data.watch?'Turn off':'Turn on'}</button>
+    <button disabled={pending||!online||(!data.watch&&(either?!data.worker?.online:offline||paused))} onclick={toggleWatch}>{data.watch?'Turn off':'Turn on'}</button>
   </section>
 {/if}
 <section class="history">
@@ -282,6 +293,8 @@
   .item {overflow-wrap:anywhere}
   .availability {font-size:14px;margin:0;padding:6px 12px;background:#fff;width:auto;box-shadow:none;border:1px solid #c4ccc5;border-radius:8px}
   .pause-note {font-size:14px;color:#374f42;background:#edf3ea;border-radius:12px;padding:14px}
+  .watch .either{display:flex;align-items:center;gap:8px;margin-top:10px;cursor:pointer}
+  .either input{width:16px;height:16px;accent-color:#183e35}
   .watch select {font:inherit;max-width:100%;border-radius:6px;padding:4px;background:white;color:#25231f}
   .chooser {display:flex;align-items:center;gap:1rem;margin:1rem 0;font-weight:600}
   .chooser select {min-width:0;flex:1;border:1px solid #cbc4bd;border-radius:12px;padding:.65rem;background:white;color:#25231f;font:inherit}

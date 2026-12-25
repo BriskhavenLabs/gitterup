@@ -183,7 +183,14 @@ pub(crate) struct Capacity {
     busy: bool,
 }
 impl Capacity {
-    fn current(busy: bool) -> Self {
+    /// Check the last report against the minimum host requirements. No I/O or errors.
+    pub(crate) fn available(&self) -> bool {
+        !self.busy && self.cores >= 4 && self.free_gib >= 15
+    }
+
+    /// Report capacity for the current host and its supplied busy state.
+    /// An unavailable measurement reports zero, preventing automatic placement.
+    pub(crate) fn current(busy: bool) -> Self {
         Self {
             cores: std::thread::available_parallelism()
                 .map(usize::from)
@@ -206,6 +213,22 @@ pub(crate) struct Link {
     capacity: Arc<Mutex<Option<Capacity>>>,
 }
 impl Link {
+    /// Simulate a paired host with the supplied identity, connection and disk
+    /// report for scheduling tests. Does not start a listener or perform I/O.
+    #[cfg(test)]
+    pub(crate) fn reported(id: Uuid, online: bool, free_gib: u64, busy: bool) -> Self {
+        Self {
+            id,
+            listener: None,
+            name: "Test computer".into(),
+            channel: Arc::new(Mutex::new(online.then(|| mpsc::channel(1).0))),
+            capacity: Arc::new(Mutex::new(Some(Capacity {
+                cores: 4,
+                free_gib,
+                busy,
+            }))),
+        }
+    }
     fn stop(&self) {
         if let Some(task) = &self.listener {
             task.abort()

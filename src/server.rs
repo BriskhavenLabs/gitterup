@@ -189,15 +189,27 @@ async fn watch(
     axum::Extension(app): axum::Extension<App>,
     Path(target): Path<String>,
 ) -> Result<StatusCode, Error> {
-    match target.as_str() {
-        "off" => app.manager.disable().map_err(conflict)?,
-        "local" | "paired" | "queue-local" | "queue-paired" => app
-            .manager
-            .enable(target.ends_with("paired"), target.starts_with("queue-"))
-            .await
-            .map_err(conflict)?,
-        _ => return Err((StatusCode::BAD_REQUEST, "Unknown computer".into())),
+    use crate::watch::Target;
+    if target == "off" {
+        app.manager.disable().map_err(conflict)?;
+        return Ok(StatusCode::NO_CONTENT);
     }
+    let name = target.strip_prefix("queue-").unwrap_or(&target);
+    let choice = match name {
+        "local" => Target::Local,
+        "paired" => Target::Paired,
+        _ => {
+            let id = name
+                .strip_prefix("either-")
+                .and_then(|s| s.parse().ok())
+                .ok_or((StatusCode::BAD_REQUEST, "Unknown computer".into()))?;
+            Target::Either(id)
+        }
+    };
+    app.manager
+        .enable(choice, name != target)
+        .await
+        .map_err(conflict)?;
     Ok(StatusCode::NO_CONTENT)
 }
 #[derive(serde::Deserialize)]

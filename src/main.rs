@@ -952,7 +952,7 @@ mod tests {
         assert!(m.reserve(Scenario::Check, false, None).is_err());
         assert!(m.set_paused("local", true).is_err());
         assert!(
-            m.enable(false, false)
+            m.enable(watch::Target::Local, false)
                 .await
                 .unwrap_err()
                 .to_string()

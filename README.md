@@ -180,6 +180,10 @@ Select the computer under **Run on** and choose **Pause**. This affects every pr
 
 For a trusted private project with the test workflow, choose **Project code**, choose the computer and press **Turn on** under automatic checks. This setting starts off. The current revision becomes the starting point. Press **Test project** or **Run again** to test it immediately.
 
+With a paired worker, you can select **Use either computer** before turning on either automatic mode. This permits both computers to read and run the project. Leave it unchecked to keep checks on the selected computer. Manual runs still use **Run on**.
+
+GitterUp prefers the paired worker. If it is busy, offline, paused, awaiting cleanup or lacks capacity, the manager can run the check locally. Each computer needs at least four cores and 15 GiB of free space. If neither can run it, the manager waits and checks again. A job already assigned stays on its computer. Replacing or removing the paired worker stops new assignments under this setting until you turn it off and choose again. Dashboard-only managers cannot use this option.
+
 While the manager is running it checks the default branch once a minute when idle. Several changes between polls produce one build of the latest revision. The manager remembers the project identity, branch, computer and last claimed revision across restarts. It waits for the chosen computer to reconnect and verifies the project workflow before running. It never automatically retries a failed or interrupted build. Open the check details to see the revision and whether it started automatically.
 
 Choose **Turn off** to stop future checks. An active check can finish or you can stop it separately. If the project or default branch changes, review the new target before turning checks back on.

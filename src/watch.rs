@@ -15,6 +15,8 @@ use uuid::Uuid;
 pub(crate) struct Watch {
     #[serde(default)]
     queue: bool,
+    #[serde(default)]
+    either: bool,
     version: Uuid,
     repo: u64,
     branch: String,
@@ -23,6 +25,20 @@ pub(crate) struct Watch {
     sha: String,
     warning: Option<String>,
 }
+/// Computers approved for automatic work. Either pins the paired identity
+/// shown on the dashboard and also permits local execution.
+pub(crate) enum Target {
+    Local,
+    Paired,
+    Either(Uuid),
+}
+
+impl Watch {
+    fn allows(&self, worker: Option<Uuid>) -> bool {
+        self.worker == worker || (self.either && self.worker.is_some() && worker.is_none())
+    }
+}
+
 // Prefer the least recently served organization, then its least recently
 // served project. Only an accepted reservation consumes a turn.
 #[derive(Default)]
@@ -67,10 +83,11 @@ pub(crate) async fn monitor(catalog: Arc<RwLock<Vec<Manager>>>) {
                     continue;
                 }
             };
-            if manager.active.lock().unwrap().contains_key(&w.worker)
-                || !manager
-                    .occupancy()
-                    .is_ok_and(|slots| !slots.contains_key(&crate::computer_key(w.worker)))
+            if !w.either
+                && (manager.active.lock().unwrap().contains_key(&w.worker)
+                    || !manager
+                        .occupancy()
+                        .is_ok_and(|slots| !slots.contains_key(&crate::computer_key(w.worker))))
             {
                 continue;
             }
@@ -119,8 +136,11 @@ impl Manager {
     }
     /// Set the current tip as a baseline for future project checks. Reject an unavailable
     /// target, changed workflow, existing watch or concurrent job.
-    pub(crate) async fn enable(&self, remote: bool, queue: bool) -> Result<()> {
-        ensure!(remote || !self.manager_only, "Choose a paired computer");
+    pub(crate) async fn enable(&self, target: Target, queue: bool) -> Result<()> {
+        ensure!(
+            matches!(target, Target::Paired) || !self.manager_only,
+            "Choose a paired computer"
+        );
         self.require_checks()?;
         let (branch, sha, repo) = self.gh.inspect(Scenario::Project).await?;
         let lock = self.active.lock().unwrap();
@@ -129,22 +149,32 @@ impl Manager {
             self.watch()?.is_none(),
             "A check or automatic testing is already active"
         );
-        let (worker, computer) = if remote {
+        let either = matches!(target, Target::Either(_));
+        let (worker, computer) = if !matches!(target, Target::Local) {
             let w = self
                 .computers
                 .worker()
                 .filter(|w| w.online())
                 .context("Connect the selected computer first")?;
-            (Some(w.id), w.name.clone())
+            if let Target::Either(id) = target {
+                ensure!(
+                    id == w.id,
+                    "The paired computer changed. Review your choice."
+                );
+                (Some(id), format!("{} or this computer", w.name))
+            } else {
+                (Some(w.id), w.name.clone())
+            }
         } else {
             (None, "This computer".into())
         };
         ensure!(
-            !lock.contains_key(&worker) && !self.is_paused(worker)?,
+            either || (!lock.contains_key(&worker) && !self.is_paused(worker)?),
             "Wait for the computer to finish or resume it before enabling checks"
         );
         self.write_watch(&Watch {
             queue,
+            either,
             version: Uuid::new_v4(),
             repo,
             branch,
@@ -174,11 +204,41 @@ impl Manager {
         }
         Ok(())
     }
+    // Prefer the paired worker so the owner's computer stays free. This is
+    // only a candidate. Reservation checks both the identity and slot again.
+    fn choose_available(&self, w: &Watch, local_ready: bool) -> Result<bool> {
+        ensure!(
+            !self.manager_only,
+            "Review this setting on the dedicated manager."
+        );
+        let paired = self
+            .computers
+            .worker()
+            .filter(|p| Some(p.id) == w.worker)
+            .context("Pairing changed. Turn off automatic checks and choose computers again.")?;
+        let active = self.active.lock().unwrap();
+        let occupied = self.occupancy()?;
+        let paused = self.paused()?;
+        let free = |id| {
+            let key = crate::computer_key(id);
+            !active.contains_key(&id) && !occupied.contains_key(&key) && !paused.contains(&key)
+        };
+        if free(w.worker) && paired.capacity().is_some_and(|info| info.available()) {
+            return Ok(true);
+        }
+        ensure!(
+            free(None) && local_ready,
+            "Waiting for a free computer. Check pauses and available disk space."
+        );
+        Ok(false)
+    }
+
     async fn poll(&self, w: Watch, turns: &mut Turns) -> Result<()> {
-        if self.is_paused(w.worker)? {
+        if !w.either && self.is_paused(w.worker)? {
             return Ok(());
         }
-        if let Some(id) = w.worker
+        if !w.either
+            && let Some(id) = w.worker
             && !self
                 .computers
                 .worker()
@@ -189,6 +249,14 @@ impl Manager {
                 Some("Waiting for the selected computer to reconnect."),
             );
         }
+        let remote = if w.either {
+            match self.choose_available(&w, crate::link::Capacity::current(false).available()) {
+                Ok(paired) => paired,
+                Err(error) => return self.warn(w.version, Some(&error.to_string())),
+            }
+        } else {
+            w.worker.is_some()
+        };
         let Ok((branch, sha, repo)) = self.gh.inspect(Scenario::Project).await else {
             return self.warn(
                 w.version,
@@ -220,11 +288,13 @@ impl Manager {
         if !w.queue && sha == w.sha {
             return Ok(());
         }
-        let (job, rx) = self.reserve(
-            Scenario::Project,
-            w.worker.is_some(),
-            Some((w.version, sha, ticket)),
-        )?;
+        if w.either && !remote && crate::machine::ready(&self.image).await.is_err() {
+            return self.warn(
+                w.version,
+                Some("Prepare this computer or wait for the paired worker."),
+            );
+        }
+        let (job, rx) = self.reserve(Scenario::Project, remote, Some((w.version, sha, ticket)))?;
         turns.record(&self.project);
         let manager = self.clone();
         tokio::spawn(async move {
@@ -252,8 +322,19 @@ impl Manager {
             (false, None, None) => w.sha != sha,
             _ => false,
         };
+        if w.either {
+            ensure!(
+                !self.manager_only
+                    && w.worker.is_some()
+                    && self
+                        .computers
+                        .worker()
+                        .is_some_and(|p| Some(p.id) == w.worker),
+                "The paired computer changed. Review your choice."
+            );
+        }
         ensure!(
-            w.version == version && pending && w.worker == job.worker_id,
+            w.version == version && pending && w.allows(job.worker_id),
             "This change is no longer pending"
         );
         job.automatic = true;
@@ -278,6 +359,92 @@ impl Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn either_watch(id: Uuid) -> Watch {
+        Watch {
+            worker: Some(id),
+            either: true,
+            queue: false,
+            version: Uuid::new_v4(),
+            repo: 1,
+            branch: "main".into(),
+            computer: "Pair".into(),
+            sha: "previous".into(),
+            warning: None,
+        }
+    }
+    fn pair(m: &mut Manager, id: Uuid, online: bool, free: u64, busy: bool) {
+        let worker = crate::link::Link::reported(id, online, free, busy);
+        m.computers = crate::link::pairing::Computers::new(Default::default(), Some(worker), None);
+    }
+
+    #[test]
+    fn either_prefers_the_pair_and_skips_busy_paused_and_unavailable_hosts() {
+        let mut m = crate::tests::fixture();
+        let id = Uuid::new_v4();
+        let w = either_watch(id);
+        for (online, free, busy) in [(false, 30, false), (true, 14, false), (true, 20, true)] {
+            pair(&mut m, id, online, free, busy);
+            assert!(!m.choose_available(&w, true).unwrap());
+            assert!(m.choose_available(&w, false).is_err());
+        }
+        pair(&mut m, id, true, 15, false);
+        assert!(m.choose_available(&w, true).unwrap());
+        m.set_paused(&id.to_string(), true).unwrap();
+        assert!(!m.choose_available(&w, true).unwrap());
+        m.set_paused("local", true).unwrap();
+        assert!(m.choose_available(&w, true).is_err());
+        m.set_paused(&id.to_string(), false).unwrap();
+        assert!(m.choose_available(&w, false).unwrap());
+        m.set_paused("local", false).unwrap();
+        let (job, _) = m.start(Scenario::Check, true).unwrap();
+        assert!(!m.choose_available(&w, true).unwrap());
+        m.release(&job);
+        // A crash can release the in-memory reservation before cleanup.
+        assert!(!m.choose_available(&w, true).unwrap());
+        m.manager_only = true;
+        assert!(m.choose_available(&w, true).is_err());
+    }
+    #[test]
+    fn either_pins_identity_and_claims_a_revision_only_once() {
+        let mut m = crate::tests::fixture();
+        let id = Uuid::new_v4();
+        let w = either_watch(id);
+        let mut legacy = serde_json::to_value(&w).unwrap();
+        legacy.as_object_mut().unwrap().remove("either");
+        let pinned: Watch = serde_json::from_value(legacy).unwrap();
+        assert!(!pinned.allows(None));
+        assert!(pinned.allows(Some(id)));
+        m.write_watch(&w).unwrap();
+        pair(&mut m, id, true, 20, false);
+        let reserve = |m: &Manager, remote, sha: &str| {
+            m.reserve(
+                Scenario::Project,
+                remote,
+                Some((w.version, sha.into(), None)),
+            )
+        };
+        let (job, _) = reserve(&m, false, "a").unwrap();
+        assert_eq!(job.worker_id, None);
+        assert!(reserve(&m, true, "a").is_err());
+        let (job, _) = reserve(&m, true, "b").unwrap();
+        assert_eq!(job.worker_id, Some(id));
+        let mut restored = crate::tests::fixture();
+        restored.db = m.db.clone();
+        pair(&mut restored, Uuid::new_v4(), true, 30, false);
+        assert!(restored.choose_available(&w, true).is_err());
+        // Even if an earlier poll chose the local machine, replacement
+        // invalidates both choices before the transaction can claim new work.
+        let mut late = Job::new(&m.project, Scenario::Project);
+        assert!(
+            restored
+                .claim(w.version, "later".into(), &mut late)
+                .is_err()
+        );
+        assert!(!w.allows(Some(Uuid::new_v4())));
+        assert_eq!(restored.watch().unwrap().unwrap().sha, "b");
+        assert_eq!(restored.jobs().unwrap().len(), 2);
+    }
+
     #[test]
     fn automatic_turns_rotate_by_owner_then_project() {
         let mut turns = Turns::default();
@@ -313,6 +480,7 @@ mod tests {
         other.project = "example/other".into();
         let version = Uuid::new_v4();
         let watch = Watch {
+            either: false,
             version,
             queue: true,
             repo: 1,
@@ -339,7 +507,10 @@ mod tests {
                 .is_err()
         );
         assert_eq!(
-            m.enable(false, false).await.unwrap_err().to_string(),
+            m.enable(Target::Local, false)
+                .await
+                .unwrap_err()
+                .to_string(),
             "Checks are off for this project"
         );
         assert!(other.watch().unwrap().is_some());
@@ -366,6 +537,7 @@ mod tests {
         m.db = crate::database(&path).unwrap();
         let version = Uuid::new_v4();
         let mut w = Watch {
+            either: false,
             version,
             queue: true,
             repo: 5,
@@ -416,6 +588,7 @@ mod tests {
         assert!(m.watch().unwrap().is_none());
         let version = Uuid::new_v4();
         let w = Watch {
+            either: false,
             queue: false,
             version,
             repo: 1,

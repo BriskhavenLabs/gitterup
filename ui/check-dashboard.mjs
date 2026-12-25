@@ -26,6 +26,7 @@ try {
       if(path==='/api/status')return route.fulfill({json:state})
       if(path==='/api/project-setup')return route.fulfill({json:review})
       calls.push(path)
+      if(path==='/api/watch/queue-either-worker-1')state.watch={branch:'main',computer:'Build Mac or this computer',worker:worker.id,queue:true,either:true}
       if(path==='/api/watch/paired')state.watch={branch:'main',computer:worker.name}
       if(path==='/api/watch/queue-paired')state.watch={queue:true,branch:'main',computer:worker.name}
       if(path==='/api/watch/off')state.watch=null
@@ -50,6 +51,16 @@ try {
     review={state:'ready'}
     await button('Check again').click()
     await page.getByLabel('Run automatically').selectOption('queue')
+    const either=page.getByLabel('Use either computer')
+    assert.equal(await either.isChecked(),false)
+    await either.check()
+    await page.getByText(/Try Build Mac first/).waitFor()
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+    await button('Turn on').click()
+    await page.getByText('GitHub queue on · Build Mac or this computer').waitFor()
+    await button('Turn off').click()
+    await either.waitFor()
+    assert.equal(await either.isChecked(),false)
     await button('Turn on').click()
     await page.getByText('GitHub queue on · Build Mac').waitFor()
     await button('Turn off').click()
@@ -66,7 +77,7 @@ try {
     assert.ok(await button('Machine check').isDisabled())
     await button('Turn off').click()
     await button('Turn off').waitFor({state:'detached'})
-    assert.deepEqual(calls,['/api/watch/queue-paired','/api/watch/off','/api/watch/paired','/api/watch/off'])
+    assert.deepEqual(calls,['/api/watch/queue-either-worker-1','/api/watch/off','/api/watch/queue-paired','/api/watch/off','/api/watch/paired','/api/watch/off'])
     await button('Stop check').waitFor()
     const local={...job,name:'local-job',scenario:'check',started:124,worker_id:null,worker_name:null,stage:'running',automatic:false}
     state.jobs.unshift(local)
