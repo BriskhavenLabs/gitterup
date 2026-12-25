@@ -89,6 +89,10 @@ If a check fails, read the explanation above **Run again**. For example, a probl
 
 **Cleanup verified** means the temporary computer and its registration are gone. A check can pass while cleanup still needs attention. Choose **Retry cleanup** to release the computer without running your tests again.
 
+**Confirming the result** means the build process ended before GitHub reported the outcome. GitterUp keeps the computer reserved and gives GitHub 30 seconds to catch up. If the result is still missing, GitterUp reports an interruption and starts cleanup. Review the run on GitHub before choosing **Run again**. That button starts a new job.
+
+Update both the manager and the paired worker to detect a stopped process on another computer. Older workers can still run checks but cannot report an early exit.
+
 The Mac window reconnects automatically when the manager restarts. If you opened the dashboard in a browser, use the new private address. After a restart the manager checks unfinished jobs on each computer. During cleanup, **Waiting for GitHub** means the temporary computer is already gone and the manager is checking whether GitHub released the runner. If GitHub still reports a busy runner, the manager checks again every ten seconds for up to seven minutes. After an interruption, **Run again** starts a new check. The manager never repeats the interrupted check automatically. The computer stays reserved until cleanup is verified. If a computer needs attention, reconnect it and choose **Retry cleanup**. This checks the original job without starting a new build. The other computer remains available.
 
 For terminal use, stop the idle dashboard service and run `gitterup run` from the build directory. Use `status` to inspect recent runs or `recover` after an interrupted check. Recovery reconciles the existing job without dispatching it again. Restarting the manager also runs recovery for the configured project.

@@ -290,6 +290,8 @@ impl Github {
         }
         ensure!(
             run["display_title"] == title
+                && run["run_attempt"] == 1
+                && job.run_id.is_none_or(|id| run["id"] == id)
                 && run["event"] == "workflow_dispatch"
                 && run["path"] == format!(".github/workflows/{file}")
                 && run["head_sha"] == job.sha,
@@ -323,6 +325,24 @@ impl Github {
                 .to_owned(),
         ))
     }
+    /// Recheck the original workflow before cancelling a failed assignment.
+    /// Leave unclaimed GitHub requests alone. A changed run, unverified worker
+    /// or failed API request returns an error without retrying the build.
+    pub(crate) async fn cancel_after_error(&self, job: &Job) -> Result<()> {
+        let id = job.run_id.context("Missing run")?;
+        if job.queued_job.is_some() && job.runner_id.is_none() {
+            return Ok(());
+        }
+        let run = self.run(job).await?.context("Run disappeared")?;
+        if run["status"] == "completed" {
+            return Ok(());
+        }
+        if job.queued_job.is_some() {
+            self.progress(job).await?;
+        }
+        self.cancel(id).await
+    }
+
     /// Cancel an owned workflow run by ID unless it has already concluded.
     pub(crate) async fn cancel(&self, id: u64) -> Result<()> {
         self.request(
@@ -464,6 +484,60 @@ fn verify_assignment() {
     v["jobs"][0]["runner_id"] = json!(19);
     assert!(assignment(&job, &v).is_err());
     assert!(assignment(&job, &json!({"total_count":0,"jobs":[]})).is_err());
+}
+
+#[tokio::test]
+async fn only_cancel_a_verified_queue_assignment_after_listener_loss() {
+    use axum::{
+        Json, Router,
+        routing::{get, post},
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut gh = Github::new("example/demo", "unused".into()).unwrap();
+    gh.use_test_server(listener.local_addr().unwrap().port());
+    let mut job = Job::new("example/demo", Scenario::Project);
+    job.run_id = Some(42);
+    job.queued_job = Some(18);
+    job.repo_id = Some(5);
+    job.sha = "abc".into();
+    job.branch = Some("main".into());
+    let name = job.name.clone();
+    let attempts = Arc::new(AtomicUsize::new(1));
+    let attempt = attempts.clone();
+    let count = Arc::new(AtomicUsize::new(0));
+    let cancelled = count.clone();
+    let routes=Router::new()
+        .route("/actions/runs/42",get(move || {
+            let run=json!({"id":42,"status":"in_progress","display_title":"GitterUp project check",
+                "event":"workflow_dispatch","path":".github/workflows/gitterup-project.yml",
+                "run_attempt":attempt.load(Ordering::SeqCst),"head_branch":"main","head_sha":"abc",
+                "repository":{"id":5},"head_repository":{"id":5}});
+            async move {Json(run)}
+        }))
+        .route("/actions/runs/42/jobs",get(move || {
+            let jobs=json!({"total_count":1,"jobs":[{"id":18,"runner_id":77,"runner_name":name}]});
+            async move {Json(jobs)}
+        }))
+        .route("/actions/runs/42/cancel",post(move || {
+            cancelled.fetch_add(1,Ordering::SeqCst);
+            async {StatusCode::NO_CONTENT}
+        }));
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    gh.cancel_after_error(&job).await.unwrap();
+    job.runner_id = Some(76);
+    assert!(gh.cancel_after_error(&job).await.is_err());
+    job.runner_id = Some(77);
+    attempts.store(2, Ordering::SeqCst);
+    assert!(gh.cancel_after_error(&job).await.is_err());
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    attempts.store(1, Ordering::SeqCst);
+    gh.cancel_after_error(&job).await.unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    server.abort();
 }
 
 #[tokio::test]

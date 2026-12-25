@@ -209,6 +209,8 @@ impl Architecture {
 pub(crate) struct Capacity {
     #[serde(default)]
     pub(crate) arch: Architecture,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stopped_guest: Option<String>,
     cores: usize,
     free_gib: u64,
     busy: bool,
@@ -219,11 +221,24 @@ impl Capacity {
         !self.busy && self.cores >= 4 && self.free_gib >= 15
     }
 
+    // Keep reporting an exited listener until disposal. Exit alone says nothing
+    // about the outcome, which only GitHub can confirm.
+    fn heartbeat(active: Option<&str>, child: Option<&mut tokio::process::Child>) -> Result<Self> {
+        let mut info = Self::current(active.is_some());
+        if let Some(child) = child
+            && child.try_wait()?.is_some()
+        {
+            info.stopped_guest = active.map(String::from);
+        }
+        Ok(info)
+    }
+
     /// Report capacity for the current host and its supplied busy state.
     /// An unavailable measurement reports zero, preventing automatic placement.
     pub(crate) fn current(busy: bool) -> Self {
         Self {
             arch: Architecture::native(),
+            stopped_guest: None,
             cores: std::thread::available_parallelism()
                 .map(usize::from)
                 .unwrap_or_default(),
@@ -256,6 +271,7 @@ impl Link {
             channel: Arc::new(Mutex::new(online.then(|| mpsc::channel(1).0))),
             capacity: Arc::new(Mutex::new(Some(Capacity {
                 arch: Architecture::Arm64,
+                stopped_guest: None,
                 cores: 4,
                 free_gib,
                 busy,
@@ -282,24 +298,39 @@ impl Link {
     }
     /// Capture this connection for one assignment. Fail when the worker is offline.
     pub(crate) fn assignment(&self) -> Result<Assignment> {
-        Ok(Assignment(
-            self.channel
+        Ok(Assignment {
+            capacity: self.capacity.clone(),
+            channel: self
+                .channel
                 .lock()
                 .unwrap()
                 .clone()
                 .context("The paired computer is offline")?,
-        ))
+        })
     }
 }
-pub(crate) struct Assignment(mpsc::Sender<Request>);
+pub(crate) struct Assignment {
+    channel: mpsc::Sender<Request>,
+    capacity: Arc<Mutex<Option<Capacity>>>,
+}
 impl Assignment {
     /// Return whether the original connection is still active, even if the worker reconnected.
     pub(crate) fn connected(&self) -> bool {
-        !self.0.is_closed()
+        !self.channel.is_closed()
+    }
+    /// Return true only for an exit reported for this guest on the original
+    /// connection. Missing and legacy reports return false without I/O.
+    pub(crate) fn stopped(&self, name: &str) -> bool {
+        let report = self.capacity.lock().unwrap();
+        self.connected()
+            && report
+                .as_ref()
+                .and_then(|info| info.stopped_guest.as_deref())
+                == Some(name)
     }
     /// Send one command on this connection. Fail on disconnect or worker rejection.
     pub(crate) async fn request(&self, cmd: Command) -> Result<()> {
-        let tx = &self.0;
+        let tx = &self.channel;
         let (answer, rx) = oneshot::channel();
         tx.try_send((cmd, answer))
             .map_err(|_| anyhow::anyhow!("The paired computer is busy"))?;
@@ -428,7 +459,7 @@ async fn work(
     loop {
         let cmd: Command = timeout(Duration::from_secs(25), receive(stream)).await??;
         if matches!(cmd, Command::Ping) {
-            let info = Reply::Capacity(Capacity::current(active.is_some()));
+            let info = Reply::Capacity(Capacity::heartbeat(active.as_deref(), child.as_mut())?);
             timeout(Duration::from_secs(8), send(stream, &info)).await??;
             continue;
         }
@@ -696,6 +727,33 @@ mod tests {
         assert!(a.start(crate::Scenario::Check, true).is_err());
         assert_eq!(a.active.lock().unwrap().len(), 1);
     }
+    #[tokio::test]
+    async fn stopped_listener_keeps_its_slot_until_disposal() {
+        let link = Link::reported(Uuid::new_v4(), true, 32, false);
+        let (tx, rx) = mpsc::channel(1);
+        *link.channel.lock().unwrap() = Some(tx);
+        let assignment = link.assignment().unwrap();
+        let mut child = tokio::process::Command::new("false").spawn().unwrap();
+        child.wait().await.unwrap();
+        assert!(!assignment.stopped("first"));
+        for _ in 0..2 {
+            let info = Capacity::heartbeat(Some("first"), Some(&mut child)).unwrap();
+            assert!(info.busy && !info.available());
+            let wire = serde_json::to_vec(&info).unwrap();
+            *link.capacity.lock().unwrap() = Some(serde_json::from_slice(&wire).unwrap());
+            assert!(assignment.stopped("first"));
+            assert!(!assignment.stopped("next"));
+        }
+        drop(rx);
+        assert!(!assignment.stopped("first"));
+        assert!(
+            Capacity::heartbeat(None, None)
+                .unwrap()
+                .stopped_guest
+                .is_none()
+        );
+    }
+
     #[tokio::test]
     async fn reconnect_does_not_inherit_an_assignment() {
         let (tx, rx) = mpsc::channel(1);

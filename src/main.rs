@@ -585,7 +585,20 @@ impl Manager {
                     listener = Some(machine::listen(&j.name, config).await?);
                 }
             }
-            if !cancelled {
+            let stopped = match (&remote, listener.as_mut()) {
+                (Some(worker), _) => worker.stopped(&j.name),
+                (_, Some(child)) => child.try_wait()?.is_some(),
+                _ => false,
+            };
+            if stopped || exited.is_some() {
+                ensure!(
+                    exited.get_or_insert_with(Instant::now).elapsed() < Duration::from_secs(30),
+                    "The build process stopped before GitHub confirmed the result. Review the run before trying again."
+                );
+                if !cancelled {
+                    self.step(j, "confirming")?;
+                }
+            } else if !cancelled {
                 if run["status"] == "in_progress"
                     && refreshed
                         .is_none_or(|last: Instant| last.elapsed() >= Duration::from_secs(8))
@@ -603,14 +616,6 @@ impl Manager {
                         "queued"
                     },
                 )?;
-            }
-            if let Some(child) = listener.as_mut()
-                && child.try_wait()?.is_some()
-            {
-                ensure!(
-                    exited.get_or_insert_with(Instant::now).elapsed() < Duration::from_secs(30),
-                    "Listener stopped before the result arrived"
-                );
             }
             tokio::select! {_=sleep(Duration::from_secs(3))=>{},_=stop.changed()=>{}}
         }
@@ -659,10 +664,13 @@ impl Manager {
             eprintln!("Check stopped: {e}");
             j.detail = Some(e.to_string());
             j.result = Some("error".into());
-            if j.queued_job.is_none()
-                && let Some(id) = j.run_id
+            if j.run_id.is_some()
+                && let Err(error) = self.gh.cancel_after_error(&j).await
             {
-                let _ = self.gh.cancel(id).await;
+                eprintln!("Could not confirm cancellation: {error}");
+                j.detail = Some(format!(
+                    "{e} Check the run on GitHub. Cancellation could not be confirmed."
+                ));
             }
         }
         let result = self.finish(&mut j).await;

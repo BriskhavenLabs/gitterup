@@ -63,12 +63,12 @@
   let offline=$derived(remote&&!data?.worker?.online)
   let blocked=$derived(current?.cleanup==='blocked')
   let releasing=$derived(current?.stage==='releasing' && busy)
-  const stages:Record<string,string>={checking:'Checking access',preparing:'Preparing a clean computer',dispatching:'Sending the check to GitHub',connecting:'Connecting to GitHub',queued:'Waiting for GitHub',running:'Running your check',cleaning:'Removing the temporary computer',cancelling:'Stopping the check'}
-  const progress:Record<string,string>={checking:'Checking access',preparing:'Preparing',dispatching:'Sending',connecting:'Connecting',queued:'Waiting',running:'Running',cleaning:'Cleaning up',releasing:'Waiting for GitHub',cancelling:'Stopping'}
+  const stages:Record<string,string>={checking:'Checking access',preparing:'Preparing a clean computer',dispatching:'Sending the check to GitHub',connecting:'Connecting to GitHub',queued:'Waiting for GitHub',running:'Running your check',confirming:'Confirming the result',cleaning:'Removing the temporary computer',cancelling:'Stopping the check'}
+  const progress:Record<string,string>={checking:'Checking access',preparing:'Preparing',dispatching:'Sending',connecting:'Connecting',queued:'Waiting',running:'Running',confirming:'Confirming',cleaning:'Cleaning up',releasing:'Waiting for GitHub',cancelling:'Stopping'}
   const results:Record<string,string>={success:'Passed',failure:'Failed',cancelled:'Stopped',interrupted:'Interrupted',error:'Could not run'}
   let title=$derived(releasing?'Waiting for GitHub':recovering?'Verifying cleanup':busy?stages[current!.stage]:blocked?'Cleanup needs attention':offline?'Computer offline':current?.result==='success'?'Your check passed':current?.result==='failure'?'The check failed':current?.result==='cancelled'?'Check stopped':current?'Check interrupted':'Ready to run?')
   const phaseNames=['Prepare', 'Connect', 'Run', 'Clean up']
-  const phaseIndex:Record<string,number>={checking:0,preparing:0,dispatching:1,connecting:1,queued:1,running:2,cleaning:3,releasing:3}
+  const phaseIndex:Record<string,number>={checking:0,preparing:0,dispatching:1,connecting:1,queued:1,running:2,confirming:2,cleaning:3,releasing:3}
   const description=$derived(offline?'The selected computer is offline. Wait for it to reconnect.':project?'Run the latest code from GitHub on a temporary computer. Only test projects and dependencies you trust.':'Build and run a small test program on '+(machine||'this computer')+'. Your project stays unchanged.')
   function runUrl(job:Job){
     const run='https://github.com/'+job.project+'/actions/runs/'+job.run_id
@@ -102,6 +102,7 @@
     if(releasing)return 'The temporary computer is gone. GitHub can take a few minutes to release it. We’ll keep checking automatically.'
     if(recovering)return 'Checking the previous run and removing its temporary computer.'
     if(blocked)return offline?'Reconnect this computer before retrying cleanup.':'Retry cleanup to release this computer. This won’t start another check.'
+    if(busy && current?.stage==='confirming')return 'The build process has ended. We’re waiting for GitHub to report the result.'
     if(busy && current?.stage==='running' && current.step_name)return current.step_name+'…'
     if(busy)return 'You can close this window. The check will continue on '+(machine||'this computer')+'.'
     if(offline || !current)return description

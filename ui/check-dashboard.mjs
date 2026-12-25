@@ -110,6 +110,12 @@ try {
     await page.getByRole('heading',{name:'Waiting for GitHub'}).waitFor()
     state.jobs.shift()
     state.occupancy={}
+    job.stage='confirming'
+    update()
+    await page.getByRole('heading',{name:'Confirming the result'}).waitFor()
+    await page.getByText(/waiting for GitHub to report the result/).waitFor()
+    await row.getByText('Confirming',{exact:true}).waitFor()
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
     job.stage='cleaning'
     update()
     await row.getByText('Cleaning up').waitFor()
