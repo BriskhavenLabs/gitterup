@@ -12,6 +12,7 @@ use std::{
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 const LABEL: &str = "app.gitterup.manager";
+const WORKER: &str = "app.gitterup.worker";
 const PATH: &str = "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
 fn root() -> Result<PathBuf> {
@@ -95,19 +96,27 @@ fn install_binary(source: &Path, dir: &Path) -> Result<PathBuf> {
     }
     Ok(path)
 }
-fn service(dir: &Path) -> Result<Vec<u8>> {
+fn service(dir: &Path, worker: bool) -> Result<Vec<u8>> {
     let file = dir.join("bin/gitterup");
+    let (label, arguments, log) = if worker {
+        (WORKER, json!([file, "--data", dir, "agent"]), "worker.log")
+    } else {
+        (
+            LABEL,
+            json!([file, "--data", dir, "serve", "--desktop", "--port", "0"]),
+            "manager.log",
+        )
+    };
     let config = json!({
-        "Label":LABEL,"ProgramArguments":[file,"--data",dir,"serve","--desktop","--port","0"],
+        "Label":label,"ProgramArguments":arguments,
         "EnvironmentVariables":{"PATH":PATH},"RunAtLoad":true,"KeepAlive":true,
-        "ThrottleInterval":15,"StandardErrorPath":dir.join("manager.log")
+        "ThrottleInterval":15,"StandardErrorPath":dir.join(log)
     });
     let mut bytes = Vec::new();
     plist::to_writer_xml(&mut bytes, &config)?;
     Ok(bytes)
 }
 fn start(dir: &Path) -> Result<tauri::Url> {
-    use std::os::unix::fs::OpenOptionsExt;
     if let Ok(url) = dashboard(dir) {
         return Ok(url);
     }
@@ -115,15 +124,102 @@ fn start(dir: &Path) -> Result<tauri::Url> {
         dir.join("project.json").is_file(),
         "Connect a project first."
     );
+    register(dir, false)?;
+    for _ in 0..100 {
+        if let Ok(url) = dashboard(dir) {
+            return Ok(url);
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    bail!("The manager hasn’t started yet. Check Login Items in System Settings and retry.")
+}
+
+fn same_service(path: &Path, expected: &[u8]) -> Result<bool> {
+    let saved: Value = plist::from_file(path)?;
+    let required: Value = plist::from_bytes(expected)?;
+    Ok(saved == required)
+}
+fn worker_running(dir: &Path) -> Result<bool> {
+    let path = dirs::home_dir()
+        .context("Home folder unavailable")?
+        .join("Library/LaunchAgents")
+        .join(format!("{WORKER}.plist"));
+    if !path.try_exists()? || !same_service(&path, &service(dir, true)?)? {
+        return Ok(false);
+    }
+    let uid = String::from_utf8(Command::new("/usr/bin/id").arg("-u").output()?.stdout)?;
+    let target = format!("gui/{}/{WORKER}", uid.trim());
+    let result = Command::new("/bin/launchctl")
+        .args(["print", &target])
+        .output()?;
+    Ok(result.status.success()
+        && String::from_utf8_lossy(&result.stdout)
+            .lines()
+            .any(|line| line.trim() == "state = running"))
+}
+fn forget_worker(dir: &Path) -> Result<()> {
+    let folder = dirs::home_dir()
+        .context("Home folder unavailable")?
+        .join("Library/LaunchAgents");
+    let path = folder.join(format!("{WORKER}.plist"));
+    let key = dir.join("worker-link.json");
+    ensure!(key.is_file(), "The worker has no saved pairing.");
+    let installed = path.try_exists()?;
+    if installed {
+        ensure!(
+            same_service(&path, &service(dir, true)?)?,
+            "Another worker owns this login service. It was left unchanged."
+        );
+    }
+    let marker = dir.join("disconnecting");
+    fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&marker)?;
+    let result = (|| -> Result<()> {
+        ensure!(
+            !dir.join("assigned-guest").try_exists()?,
+            "Let the current check finish before disconnecting."
+        );
+        if installed {
+            let uid = String::from_utf8(Command::new("/usr/bin/id").arg("-u").output()?.stdout)?;
+            let target = format!("gui/{}/{WORKER}", uid.trim());
+            if Command::new("/bin/launchctl")
+                .args(["print", &target])
+                .output()?
+                .status
+                .success()
+            {
+                ensure!(
+                    Command::new("/bin/launchctl")
+                        .args(["bootout", &target])
+                        .status()?
+                        .success(),
+                    "Could not stop this worker."
+                );
+            }
+            fs::remove_file(&path)?;
+        }
+        fs::remove_file(&key)?;
+        Ok(())
+    })();
+    fs::remove_file(marker)?;
+    result
+}
+
+fn register(dir: &Path, worker: bool) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let label = if worker { WORKER } else { LABEL };
     let folder = dirs::home_dir()
         .context("Home folder unavailable")?
         .join("Library/LaunchAgents");
     fs::create_dir_all(&folder)?;
-    let path = folder.join(format!("{LABEL}.plist"));
-    let bytes = service(dir)?;
+    let path = folder.join(format!("{label}.plist"));
+    let bytes = service(dir, worker)?;
     if path.exists() {
         ensure!(
-            fs::read(&path)? == bytes,
+            same_service(&path, &bytes)?,
             "An existing login service needs attention. It was left unchanged."
         );
     } else {
@@ -137,7 +233,7 @@ fn start(dir: &Path) -> Result<tauri::Url> {
     }
     let uid = String::from_utf8(Command::new("/usr/bin/id").arg("-u").output()?.stdout)?;
     let domain = format!("gui/{}", uid.trim());
-    let target = format!("{domain}/{LABEL}");
+    let target = format!("{domain}/{label}");
     let mut launch = Command::new("/bin/launchctl");
     if Command::new("/bin/launchctl")
         .args(["print", &target])
@@ -153,13 +249,7 @@ fn start(dir: &Path) -> Result<tauri::Url> {
         launch.status()?.success(),
         "Allow GitterUp in System Settings under Login Items, then retry."
     );
-    for _ in 0..100 {
-        if let Ok(url) = dashboard(dir) {
-            return Ok(url);
-        }
-        std::thread::sleep(Duration::from_millis(150));
-    }
-    bail!("The manager hasn’t started yet. Check Login Items in System Settings and retry.")
+    Ok(())
 }
 
 #[derive(Default)]
@@ -178,10 +268,80 @@ impl Setup {
         &mut self,
         action: &str,
         org: Option<String>,
+        enrollment: Option<Value>,
         dir: &Path,
         source: &Path,
     ) -> Result<Value> {
         match action {
+            "enroll" => {
+                ensure!(self.verified, "Verify this Mac first.");
+                ensure!(
+                    !dir.join("project.json").exists() && !dir.join("manager-link.json").exists(),
+                    "This Mac is already a manager."
+                );
+                self.stop();
+                let request = enrollment.context("Enter the pairing details.")?;
+                let binary = install_binary(source, dir)?;
+                let mut child = manager(&binary, dir)
+                    .arg("enroll")
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()?;
+                child
+                    .stdin
+                    .take()
+                    .context("Could not start pairing")?
+                    .write_all(&serde_json::to_vec(&request)?)?;
+                self.child = Some(child);
+                Ok(Value::Null)
+            }
+            "pair_status" => {
+                let child = self.child.as_mut().context("Restart pairing.")?;
+                if child.try_wait()?.is_none() {
+                    return Ok(Value::Null);
+                }
+                let output = self.child.take().unwrap().wait_with_output()?;
+                if !output.status.success() {
+                    let errors = String::from_utf8_lossy(&output.stderr);
+                    let reason = errors
+                        .lines()
+                        .find_map(|line| line.strip_prefix("Error: "))
+                        .unwrap_or("Check the code and try again.");
+                    bail!("{reason}")
+                }
+                Ok(serde_json::from_slice(&output.stdout)?)
+            }
+            "cancel_pair" => {
+                self.stop();
+                Ok(Value::Null)
+            }
+            "forget_worker" => {
+                self.stop();
+                forget_worker(dir)?;
+                Ok(Value::Null)
+            }
+            "worker_state" => Ok(Value::Bool(worker_running(dir)?)),
+            "start_worker" => {
+                ensure!(
+                    dir.join("worker-link.json").is_file(),
+                    "Connect this Mac first."
+                );
+                ensure!(
+                    dir.join("bin/gitterup").is_file(),
+                    "The worker needs to be reinstalled."
+                );
+                register(dir, true)?;
+                for _ in 0..30 {
+                    if worker_running(dir)? {
+                        return Ok(Value::Null);
+                    }
+                    std::thread::sleep(Duration::from_millis(300));
+                }
+                bail!(
+                    "The worker did not start. Check Login Items in System Settings and try again."
+                )
+            }
             "inspect" => {
                 let result = manager(source, dir).arg("preflight").output()?;
                 ensure!(
@@ -204,7 +364,7 @@ impl Setup {
                 }
                 self.verified = true;
                 Ok(
-                    json!({"connected":dir.join("project.json").is_file(),"registered":dir.join("app.json").is_file()}),
+                    json!({"worker":dir.join("worker-link.json").is_file(),"connected":dir.join("project.json").is_file(),"registered":dir.join("app.json").is_file()}),
                 )
             }
             "connect" => {
@@ -271,6 +431,7 @@ async fn first_run(
     state: tauri::State<'_, Shared>,
     action: String,
     org: Option<String>,
+    enrollment: Option<Value>,
 ) -> Result<Value, String> {
     if window.label() != "welcome" {
         return Err("Open the setup window first".into());
@@ -294,7 +455,7 @@ async fn first_run(
             window.close()?;
             return Ok(Value::Null);
         }
-        guard.action(&action, org, &dir, &source)
+        guard.action(&action, org, enrollment, &dir, &source)
     })
     .await
     .map_err(|_| "Setup stopped. Reopen the app and retry.".to_string())?
@@ -313,7 +474,11 @@ fn main() {
                 WebviewWindowBuilder::new(
                     app,
                     "welcome",
-                    WebviewUrl::App("index.html?welcome".into()),
+                    WebviewUrl::App(if dir.join("worker-link.json").is_file() {
+                        "index.html?welcome&worker".into()
+                    } else {
+                        "index.html?welcome".into()
+                    }),
                 )
                 .title("Set up GitterUp")
                 .inner_size(940., 740.)
@@ -344,12 +509,23 @@ mod tests {
     #[test]
     fn launch_agent_uses_separate_arguments() {
         let dir = Path::new("/Example/Folder with spaces");
-        let bytes = service(dir).unwrap();
+        let bytes = service(dir, false).unwrap();
         let config: Value = plist::from_bytes(&bytes).unwrap();
         assert_eq!(config["ProgramArguments"][2], dir.to_str().unwrap());
         assert_eq!(config["ProgramArguments"][3], "serve");
         assert_eq!(config["RunAtLoad"], true);
         assert_eq!(config["EnvironmentVariables"], json!({"PATH":PATH}));
+    }
+    #[test]
+    fn worker_service_has_no_manager_or_github_arguments() {
+        let bytes = service(Path::new("/Example"), true).unwrap();
+        let cfg: Value = plist::from_bytes(&bytes).unwrap();
+        assert_eq!(cfg["Label"], WORKER);
+        assert_eq!(
+            cfg["ProgramArguments"],
+            json!(["/Example/bin/gitterup", "--data", "/Example", "agent"])
+        );
+        assert_eq!(cfg["EnvironmentVariables"], json!({"PATH":PATH}));
     }
     #[test]
     fn existing_binaries_are_preserved() {
@@ -392,7 +568,7 @@ mod service_test {
         install_binary(source, &dir).unwrap();
         let sample = json!({"app":{"id":0,"slug":"example","owner":{"login":"example"}},"installation":0,"project":"example/sample"});
         fs::write(dir.join("project.json"), sample.to_string()).unwrap();
-        let mut settings: Value = plist::from_bytes(&service(&dir).unwrap()).unwrap();
+        let mut settings: Value = plist::from_bytes(&service(&dir, false).unwrap()).unwrap();
         let label = format!("app.gitterup.test.{}", std::process::id());
         settings["Label"] = json!(label);
         let file = dir.join("test.plist");

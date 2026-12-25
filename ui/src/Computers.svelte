@@ -1,0 +1,93 @@
+<script lang="ts">
+  import { Monitor, Plus, X } from '@lucide/svelte'
+  type Invitation={id?:string;code?:string;address?:string;name?:string;remaining?:number;candidate?:string;failed?:number;message?:string;committing?:boolean}
+  let {pairing,worker,busy,token}:{pairing:Invitation;worker:{id:string;name:string;online:boolean;capacity?:{cores:number;free_gib:number;busy:boolean}|null}|null;busy:boolean;token:string}=$props()
+  let expanded=$state(false)
+  let pending=$state(false)
+  let removing=$state(false)
+  let error=$state('')
+  let name=$state('Main Mac')
+  let networks=$state<string[]>([])
+  let ip=$state('')
+  const headers=$derived({'X-GitterUp':token,'Content-Type':'application/json'})
+  async function show(){
+    expanded=true;error='';removing=false
+    if(worker||pairing.code)return
+    try{
+      const res=await fetch('/api/computers',{headers})
+      if(!res.ok)throw Error('Reconnect to the manager.')
+      networks=await res.json()
+      ip=networks[0]||''
+    }catch(e){error=String(e)}
+  }
+  async function change(action:string){
+    pending=true;error=''
+    try{
+      const res=await fetch('/api/computers',{method:'POST',headers,body:JSON.stringify({
+        action, name:action==='confirm'?pairing.candidate:name.trim(),ip:ip||null,id:action==='confirm'?pairing.id:worker?.id
+      })})
+      if(!res.ok)throw Error(await res.text())
+      if(action==='cancel'||action==='remove'){expanded=false;removing=false}
+    }catch(e){error=(e as Error).message}finally{pending=false}
+  }
+  const remaining=$derived(pairing.remaining||0)
+</script>
+{#if !expanded}
+  <button class="subtle" onclick={show}>
+    {#if worker}<Monitor size={16}/>Manage computer{:else}<Plus size={16}/>{pairing.code?'Show pairing code':'Add computer'}{/if}
+  </button>
+{:else}
+  <section aria-label="Computers">
+    <button class="close subtle" aria-label="Close computer settings" onclick={()=>expanded=false}><X size={18}/></button>
+    {#if error}<p role="alert">{error}</p>{/if}
+    {#if worker}
+      <h2>{worker.name}</h2>
+      <p>{worker.online?'Connected. Choose this computer in the list above to run a check.':'Offline. Open GitterUp on this computer to reconnect.'}</p>
+      {#if worker.online && worker.capacity}
+        <p>{worker.capacity.cores} cores · {worker.capacity.free_gib} GiB free · {worker.capacity.busy?'In use':worker.capacity.free_gib<15?'Needs more disk space':'One check at a time'}</p>
+      {/if}
+      {#if removing}
+        <p>This removes access for {worker.name}. To connect it again you’ll need to pair it again. Its local files stay on that computer.</p>
+        <button disabled={busy||pending} onclick={()=>change('remove')}>Confirm removal</button>
+        <button class="subtle" onclick={()=>removing=false}>Keep computer</button>
+      {:else}
+        <button class="subtle" disabled={busy||pending} onclick={()=>removing=true}>Remove computer</button>
+      {/if}
+    {:else if pairing.code}
+      {#if pairing.candidate}
+        <h2>Connect {pairing.candidate}?</h2>
+        <p>Confirm only if you entered the code on this computer. It can run checks and read the project code you send it.</p>
+        <button disabled={pending||pairing.committing} onclick={()=>change('confirm')}>Confirm computer</button>
+      {:else}
+        <h2>Join {pairing.name}</h2>
+        <p>On the other Mac, open GitterUp, choose <b>Join an existing installation</b> and enter this code. Keep it private.</p>
+        <output>{pairing.code.slice(0,4)} {pairing.code.slice(4)}</output>
+        <p>Expires in {Math.floor(remaining/60)}:{String(remaining%60).padStart(2,'0')}</p>
+        {#if pairing.failed}<p>Unsuccessful attempts · {pairing.failed} of 5</p>{/if}
+        <details><summary>Can’t find this Mac?</summary><p>Enter <b>{pairing.address}</b> in the other Mac’s address field. Both computers need access to the same network.</p></details>
+      {/if}
+      <button class="subtle" disabled={pending||pairing.committing} onclick={()=>change('cancel')}>Cancel pairing</button>
+    {:else}
+      <h2>Add a computer</h2>
+      {#if pairing.message}<p role="alert">{pairing.message}</p>{/if}
+      <p>On the other Mac, choose Join an existing installation and finish preparation first. Give this Mac a name you’ll recognize. We’ll make it discoverable on your private network for five minutes.</p>
+      <label>This Mac’s name<input maxlength="48" bind:value={name}/></label>
+      {#if networks.length>1}
+        <details><summary>Choose a different network</summary>
+          <select aria-label="Private network" bind:value={ip}>{#each networks as address}<option value={address}>{address}</option>{/each}</select>
+        </details>
+      {/if}
+      <button disabled={pending||!name.trim()} onclick={()=>change('invite')}>Create code</button>
+    {/if}
+  </section>
+{/if}
+<style>
+  section{margin-top:14px;background:#fff;border:1px solid #dae1d9;border-radius:18px;padding:22px;overflow-wrap:anywhere}
+  .subtle{box-shadow:none;background:none;padding:5px 0;font-size:14px;color:#385449;margin:12px 0 0 auto;width:fit-content}
+  .close{float:right;margin:0;padding:4px}
+  section button{font-size:15px;margin:15px 0 0}
+  p,label,details{display:block;font-size:15px;margin:12px 0;color:#4a5c53}
+  input,select{display:block;padding:9px;border:1px solid #b5bfb8;border-radius:9px;width:min(100%,320px);margin-top:6px}
+  output{font-size:clamp(24px,6vw,38px);font-weight:800;letter-spacing:.11em;font-variant-numeric:tabular-nums}
+  summary{display:block;padding:3px 0;text-decoration:underline}
+</style>

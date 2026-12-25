@@ -50,8 +50,8 @@ impl Manager {
         );
         let (worker, computer) = if remote {
             let w = self
-                .worker
-                .as_ref()
+                .computers
+                .worker()
                 .filter(|w| w.online())
                 .context("Connect the selected computer first")?;
             (Some(w.id), w.name.clone())
@@ -97,8 +97,8 @@ impl Manager {
         };
         if let Some(id) = w.worker
             && !self
-                .worker
-                .as_ref()
+                .computers
+                .worker()
                 .is_some_and(|x| x.id == id && x.online())
         {
             return self.warn(

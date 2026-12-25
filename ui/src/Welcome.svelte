@@ -5,8 +5,15 @@
   import Machine from './Machine.svelte'
 
   type Report={system:string;cores:number;memory:number;free:number;virtualization:boolean;lima:boolean;template:boolean;issue:string|null}
-  type Step='welcome'|'inspect'|'connect'|'waiting'|'start'
-  let step=$state<Step>('welcome')
+  type Step='enroll'|'approval'|'worker'|'joined'|'welcome'|'inspect'|'connect'|'waiting'|'start'
+  let disconnecting=$state(false)
+  let joining=$state(new URLSearchParams(location.search).has('worker'))
+  let step=$state<Step>(new URLSearchParams(location.search).has('worker')?'worker':'welcome')
+  let name=$state('Build Mac')
+  let code=$state('')
+  let address=$state('')
+  let manager=$state('')
+  let advanced=$state(false)
   let report=$state<Report|null>(null)
   let org=$state('')
   let organization=$state(false)
@@ -14,9 +21,9 @@
   let busy=$state('')
   let error=$state('')
   let timer:number
-  const stages=['This Mac','GitHub','Finish']
-  const index=$derived(step==='start'?2:step==='connect'||step==='waiting'?1:0)
-  const title=$derived(step==='welcome'?'Welcome to GitterUp':step==='inspect'?report?.issue?'One thing to fix':'Prepare this Mac':step==='connect'?'Connect GitHub':step==='waiting'?'Choose your project':'Ready to open')
+  const stages=$derived(['This Mac',joining?'Pair':'GitHub','Finish'])
+  const index=$derived(['start','worker','joined'].includes(step)?2:['connect','waiting','enroll','approval'].includes(step)?1:0)
+  const title=$derived(step==='enroll'?'Join your manager':step==='approval'?'Check the other Mac':step==='worker'?'Start this worker':step==='joined'?'Worker started':step==='welcome'?'Welcome to GitterUp':step==='inspect'?report?.issue?'One thing to fix':'Prepare this Mac':step==='connect'?'Connect GitHub':step==='waiting'?'Choose your project':'Ready to open')
   const send=<T,>(action:string,org:string|null=null)=>invoke<T>('first_run',{action,org})
   function failure(e:unknown){error=String(e);busy=''}
   async function inspect(){
@@ -26,9 +33,9 @@
   async function prepare(){
     busy=report?.template?'Testing a temporary computer':'Downloading and testing Linux';error=''
     try{
-      const result=await send<{connected:boolean;registered:boolean}>('prepare')
+      const result=await send<{connected:boolean;registered:boolean;worker:boolean}>('prepare')
       registered=result.registered
-      step=result.connected?'start':'connect';busy=''
+      step=result.worker?'worker':result.connected?'start':joining?'enroll':'connect';busy=''
     }catch(e){failure(e)}
   }
   async function poll(){
@@ -38,6 +45,36 @@
       if(!result.running){step='connect';error='The connection closed. Start again to continue.';return}
       timer=window.setTimeout(poll,1500)
     }catch(e){step='connect';failure(e)}
+  }
+  async function enroll(){
+    error='';busy='Looking for the manager'
+    try{
+      await invoke('first_run',{action:'enroll',enrollment:{name:name.trim(),code:code.replace(/\s/g,''),address:advanced&&address.trim()?address.trim():null}})
+      code='';busy='';step='approval';timer=window.setTimeout(pairStatus,600)
+    }catch(e){failure(e)}
+  }
+  async function pairStatus(){
+    try{
+      const result=await send<{manager:string}|null>('pair_status')
+      if(step!=='approval')return
+      if(!result){timer=window.setTimeout(pairStatus,800);return}
+      manager=result.manager;step='worker'
+    }catch(e){step='enroll';advanced=true;failure(e)}
+  }
+  async function cancelPair(){
+    clearTimeout(timer);step='enroll'
+    try{await send('cancel_pair')}catch(e){failure(e)}
+  }
+  async function forgetWorker(){
+    busy='Disconnecting';error=''
+    try{
+      await send('forget_worker')
+      step='welcome';joining=false;disconnecting=false;manager='';address='';busy=''
+    }catch(e){failure(e)}
+  }
+  async function startWorker(){
+    busy='Starting the worker';error=''
+    try{await send('start_worker');busy='';step='joined'}catch(e){failure(e)}
   }
   async function connect(){
     busy='Opening your default browser';error=''
@@ -50,7 +87,12 @@
     busy='Opening GitterUp';error=''
     try{await send(action)}catch(e){failure(e)}
   }
-  onMount(()=>()=>clearTimeout(timer))
+  onMount(()=>{
+    if(step==='worker'){
+      send<boolean>('worker_state').then(running=>{if(running)step='joined'}).catch(failure)
+    }
+    return ()=>clearTimeout(timer)
+  })
 </script>
 
 <div class="wrap welcome">
@@ -73,6 +115,7 @@
         <p>Run checks on your own Mac. Each check gets a clean Linux computer that disappears when the work is done.</p>
         <button disabled={!!busy} onclick={inspect}>Get started <ArrowUp size={19}/></button>
         <p class="hint">First we’ll check your Mac. Nothing downloads yet.</p>
+        <button class="quiet" disabled={!!busy} onclick={()=>{joining=true;inspect()}}>Join an existing installation</button>
         <button class="quiet" disabled={!!busy} onclick={()=>open('reopen')}>Already set up? Reconnect</button>
       {:else if step==='inspect' && report}
         <div class="specs">
@@ -88,6 +131,23 @@
           <p class="hint">Each check can use 3 cores and 5 GiB of memory. Your personal folders stay outside the temporary computer.</p>
           <button disabled={!!busy} onclick={prepare}>{report.template?'Verify this Mac':'Prepare this Mac'}</button>
         {/if}
+      {:else if step==='enroll'}
+        <p>On your main Mac, choose <b>Add computer</b> and create a code.</p>
+        <label>This Mac’s name<input bind:value={name} maxlength="48"/></label>
+        <label>Pairing code<input inputmode="numeric" autocomplete="off" placeholder="0000 0000" maxlength="9" bind:value={code}/></label>
+        <details bind:open={advanced}>
+          <summary>Enter the manager address</summary>
+          <label>Address shown beside the code<input bind:value={address} autocomplete="off"/></label>
+        </details>
+        <button disabled={!!busy||!name.trim()||!/^\d{8}$/.test(code.replace(/\s/g,''))} onclick={enroll}>Connect</button>
+      {:else if step==='approval'}
+        <p>Confirm <b>{name}</b> on your main Mac. If it doesn’t appear, check that both computers are on the same network.</p>
+        <button class="quiet" onclick={cancelPair}>Cancel pairing</button>
+      {:else if step==='worker'}
+        <p>{manager?'Connected to '+manager+'. ':''}This Mac can run checks for the paired manager in isolated Linux computers. The worker starts at login. It doesn’t need a GitHub sign-in.</p>
+        <button disabled={!!busy} onclick={startWorker}>Start worker at login</button>
+      {:else if step==='joined'}
+        <p>Check the computer list on your main Mac. When this Mac is online, choose it and run a machine check. You can close this window.</p>
       {:else if step==='connect'}
         <p>{registered?'Continue with the private GitHub App you created.':'Connect a personal account or an organization. You’ll choose which private projects to share in your browser.'}</p>
         {#if !registered}
@@ -110,9 +170,18 @@
         <p class="hint">Automatic checks start off. You choose when to run the first check.</p>
         <button disabled={!!busy} onclick={()=>open('start')}><Check size={20}/>Start at login and open</button>
       {/if}
+      {#if step==='worker'||step==='joined'}
+        {#if disconnecting}
+          <p class="hint">First remove this computer on the manager. Disconnecting stops the worker, removes its login service and deletes this pairing. The Linux image stays here.</p>
+          <button class="quiet" disabled={!!busy} onclick={forgetWorker}>Confirm disconnection</button>
+          <button class="quiet" onclick={()=>disconnecting=false}>Stay connected</button>
+        {:else}
+          <button class="quiet" disabled={!!busy} onclick={()=>disconnecting=true}>Disconnect this Mac</button>
+        {/if}
+      {/if}
       {#if busy}<p class="waiting" role="status"><LoaderCircle class="motion-safe:animate-spin" size={18}/>{busy}…</p>{/if}
     </div>
-    <div class="art"><Machine running={!!busy||step==='waiting'} passed={step==='start'}/></div>
+    <div class="art"><Machine running={!!busy||step==='waiting'||step==='approval'} passed={step==='start'||step==='joined'}/></div>
   </section>
 </div>
 
@@ -122,6 +191,7 @@
   .specs{padding:14px 18px;background:#edeee8;border-radius:14px;margin:18px 0;font-size:15px;line-height:1.8}
   .quiet{background:none;color:#375245;font-size:14px;padding:6px 0;box-shadow:none;text-decoration:underline}
   .waiting,.alert{display:flex;align-items:center;gap:9px;margin-top:16px;font-size:14px}
+  summary{display:block;text-decoration:underline;padding:4px 0}
   label{display:block;margin:15px 0;font-size:14px;font-weight:700}
   input{display:block;padding:11px;border-radius:10px;border:1px solid #c8d3cb;width:100%;background:white;margin-top:4px;font-size:16px}
   @media(max-width:660px){.welcome .hero{min-height:0}.waiting,.alert{justify-content:center}}

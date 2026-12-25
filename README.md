@@ -6,7 +6,7 @@ Run a GitHub Actions check on your own computer. Follow the result and watch the
 
 The first working path is a **private machine check** on an Apple Silicon Mac. It compiles a tiny C program on a disposable Ubuntu ARM64 virtual machine. It does not check out your code, publish an artifact, approve changes or deploy anything. The local Rust manager can serve a Svelte dashboard and keeps recent results in SQLite. Closing the dashboard leaves the service running.
 
-This is an early developer build. The Mac app includes the manager. Additional platforms and guided pairing are still in development.
+This is an early developer build. The Mac app includes the manager. Guided pairing is available for one additional Mac. Other platforms are still in development.
 
 ## First Mac
 
@@ -103,18 +103,20 @@ Run `gitterup run --scenario project` for the terminal equivalent. The manager v
 
 This developer preview supports one additional Apple Silicon Mac and one active job across both machines. The dashboard stays on the manager. The second Mac connects to a separate port over mutually authenticated Transport Layer Security (TLS). Both computers check the other computer’s certificate. Only the manager needs GitHub access.
 
-1. Prepare the image on both Macs with `gitterup init`. Choose two trusted computers and a private network or private virtual network (VPN) between them. Keep the manager address stable. Never forward the worker port to the internet.
-2. Stop the idle manager. For this preview, use an existing trusted encrypted pipe between the computers. The example below assumes you already have secure shell (SSH) access and have verified the other computer’s identity. Set `MANAGER_IP` to the manager’s private IPv4 address and `WORKER_HOST` to the second Mac's SSH alias. The pipe carries the worker’s permanent private key. Never print, record, paste or save its contents.
+1. Open GitterUp on the second Mac. Choose **Join an existing installation** and finish preparing the computer. No GitHub login is needed there.
+2. On your main Mac choose **Add computer**. Enter a name you recognize and choose **Create code**. Keep the eight digits private. The code works once, expires after five minutes and closes after five failed attempts.
+3. On the second Mac enter a name and the code, then choose **Connect**. Check the name on your main Mac before choosing **Confirm computer**. Confirm the manager name on the second Mac and choose **Start worker at login**. Pair only computers you trust to read the projects you assign to them.
+4. On the main Mac, check **Manage computer** for connection, core count and free space. Select the new Mac using **Run on**, choose **Machine check** and press **Git it up!**. Open the result to verify cleanup.
 
-   ```sh
-   gitterup invite --listen "$MANAGER_IP:45973" --name "Build Mac" | ssh -T "$WORKER_HOST" gitterup join
-   ```
+**If discovery fails**, choose **Can’t find this Mac?** under the code. On the second Mac choose **Enter the manager address** and enter the displayed address including the port. If your Macs share a private virtual network, cancel the first invitation and choose that network under **Choose a different network** before creating a new code. The connection needs a stable private address. Never forward the worker port to the internet.
 
-3. Start `gitterup serve` on the manager and `gitterup agent` on the second Mac. Use the same data directories as in step 2. Keep both processes running. The agent connects automatically, including after a network interruption.
-4. In the dashboard choose **Build Mac** in the computer selector, choose **Machine check** and press **Git it up!**. Open the completed check to confirm the computer and cleanup status. Each job receives a single-use runner registration. A disconnected worker removes its guest before reconnecting. If cleanup needs attention, reconnect the worker and restart the idle manager to reconcile the job.
-5. To remove access, let any active job finish and verify cleanup. Stop both services. Move `manager-link.json` and `worker-link.json` out of the respective data directories into protected offline storage. Restart the manager. The worker port stays closed without the manager identity. Create a fresh pair to replace a lost or compromised identity.
+Discovery uses a local UDP broadcast on port 45974 during pairing. Discovery alone grants no access. A password-authenticated key exchange (SPAKE2) protects the exchange of public certificates. Each computer creates its own private key and keeps it locally. After enrollment the worker connects to the manager over mutually authenticated TLS. Each job receives a single-use GitHub registration. The worker removes an interrupted guest before reconnecting. If cleanup is incomplete, reconnect the worker and restart the idle manager to reconcile the job.
 
-Treat both link files as private keys. They are created with owner-only permissions on macOS. The default data directory on each Mac is `~/Library/Application Support/gitterup`. Guided pairing without a terminal remains in development.
+**Remove a computer** after active work and cleanup finish. On the main Mac choose **Manage computer**, **Remove computer**, then **Confirm removal**. On a worker installed with the desktop app choose **Disconnect this Mac** and confirm. This stops the worker and removes its login service and pairing. The Linux image remains available. To reconnect, create a new code. Any automatic checks tied to the old identity need to be turned off and enabled again for the new computer.
+
+For development, the older `invite` and `join` commands require a trusted encrypted pipe between the computers. This path transfers a permanent private key. Use guided pairing for normal installation. Keep `manager-link.json` and `worker-link.json` private. They are created with owner-only permissions on macOS. The default data directory on each Mac is `~/Library/Application Support/gitterup`.
+
+The optional browser tests `node check-pairing.mjs` and `node check-pairing.mjs --discover` run from `ui/` after a debug build. They require a private network interface and start temporary profiles on the same computer. The first exercises address entry and the second uses broadcast discovery. Both verify a real paired connection and removal. They simulate desktop controls and do not install services, contact GitHub or run a guest.
 
 ## Automatically test new changes
 

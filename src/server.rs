@@ -109,9 +109,52 @@ async fn watch(State(app): State<App>, Path(target): Path<String>) -> Result<Sta
     }
     Ok(StatusCode::NO_CONTENT)
 }
+#[derive(serde::Deserialize)]
+#[serde(tag = "action", rename_all = "lowercase")]
+enum Change {
+    Invite {
+        name: String,
+        ip: Option<std::net::Ipv4Addr>,
+    },
+    Confirm {
+        id: uuid::Uuid,
+        name: String,
+    },
+    Cancel,
+    Remove {
+        id: uuid::Uuid,
+    },
+}
+async fn networks(State(app): State<App>) -> Json<Vec<std::net::Ipv4Addr>> {
+    Json(app.manager.computers.networks())
+}
+async fn change(State(app): State<App>, Json(change): Json<Change>) -> Result<StatusCode, Error> {
+    let m = &app.manager;
+    match change {
+        Change::Invite { name, ip } => m.computers.begin(name, ip).await.map_err(conflict)?,
+        Change::Confirm { id, name } => m.computers.confirm(id, &name).map_err(conflict)?,
+        Change::Cancel => m.computers.cancel().map_err(conflict)?,
+        Change::Remove { id } => {
+            let active = m.active.lock().unwrap();
+            if active.is_some()
+                || m.jobs()
+                    .map_err(conflict)?
+                    .iter()
+                    .any(|j| j.cleanup != "clean")
+            {
+                return Err((
+                    StatusCode::CONFLICT,
+                    "Finish the current check and cleanup before removing a computer.".into(),
+                ));
+            }
+            m.computers.remove(id).map_err(conflict)?;
+        }
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
 fn snapshot(m: &Manager) -> anyhow::Result<serde_json::Value> {
     Ok(
-        json!({"watch":m.watch()?,"worker":m.worker.as_ref().map(|w|json!({"name":w.name,"online":w.online()})),"project":m.project,"jobs":m.jobs()?,"platform":"Ubuntu · ARM64"}),
+        json!({"watch":m.watch()?,"pairing":m.computers.status(),"worker":m.computers.worker().map(|w|json!({"id":w.id,"name":w.name,"online":w.online(),"capacity":w.capacity()})),"project":m.project,"jobs":m.jobs()?,"platform":"Ubuntu · ARM64"}),
     )
 }
 async fn state(State(app): State<App>) -> Result<Json<serde_json::Value>, Error> {
@@ -138,6 +181,7 @@ async fn events(State(app): State<App>, ws: WebSocketUpgrade) -> Response {
 }
 fn routes(app: App) -> Router {
     Router::new()
+        .route("/api/computers", get(networks).post(change))
         .route("/api/watch/{target}", post(watch))
         .route("/api/status", get(state))
         .route("/api/events", get(events))

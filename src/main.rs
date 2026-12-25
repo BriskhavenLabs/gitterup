@@ -35,6 +35,8 @@ struct Options {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Join a manager using the installer’s one-time code on standard input.
+    Enroll,
     /// Check hardware and optionally prepare and verify the default image.
     Preflight {
         #[arg(long)]
@@ -159,7 +161,7 @@ struct Manager {
     project: String,
     image: String,
     active: Active,
-    worker: Option<link::Link>,
+    computers: link::pairing::Computers,
 }
 impl Manager {
     fn save(&self, job: &Job) -> Result<()> {
@@ -174,9 +176,9 @@ impl Manager {
         let rows = stmt.query_map([&self.project], |r| r.get::<_, String>(0))?;
         rows.map(|s| Ok(serde_json::from_str(&s?)?)).collect()
     }
-    fn paired(&self, id: Uuid) -> Result<&link::Link> {
-        self.worker
-            .as_ref()
+    fn paired(&self, id: Uuid) -> Result<link::Link> {
+        self.computers
+            .worker()
             .filter(|w| w.id == id)
             .context("The paired computer has changed")
     }
@@ -202,8 +204,8 @@ impl Manager {
         let mut job = Job::new(&self.project, scenario);
         if remote {
             let worker = self
-                .worker
-                .as_ref()
+                .computers
+                .worker()
                 .filter(|w| w.online())
                 .context("The paired computer is offline")?;
             job.worker_id = Some(worker.id);
@@ -492,6 +494,7 @@ async fn main() -> Result<()> {
     match opts.command {
         Action::Preflight { prepare } => return preflight::run(&root, prepare).await,
         Action::Invite { listen, name } => return link::invite(&root, listen, name),
+        Action::Enroll => return link::pairing::from_input(&root).await,
         Action::Join => return link::join(&root).await,
         Action::Agent => return link::agent(&root, &opts.image).await,
         _ => (),
@@ -534,7 +537,7 @@ async fn main() -> Result<()> {
         None
     };
     let m = Manager {
-        worker,
+        computers: link::pairing::Computers::new(root.clone(), worker),
         db: database(&root.join("jobs.sqlite"))?,
         gh,
         project,
@@ -545,6 +548,7 @@ async fn main() -> Result<()> {
         Action::Preflight { .. }
         | Action::Invite { .. }
         | Action::Join
+        | Action::Enroll
         | Action::Agent
         | Action::Connect { .. }
         | Action::Init
@@ -586,7 +590,7 @@ mod tests {
     /// Create an isolated, in-memory manager for tests. Panics if the test database cannot open.
     pub(super) fn fixture() -> Manager {
         Manager {
-            worker: None,
+            computers: Default::default(),
             db: database(std::path::Path::new(":memory:")).unwrap(),
             gh: Github::new("example/project", "unused".to_owned()).unwrap(),
             project: "example/project".into(),

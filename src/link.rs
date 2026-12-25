@@ -1,5 +1,6 @@
 //! A single paired computer initiates a mutually authenticated TLS connection.
 //! This port accepts only worker replies. It never serves dashboard requests.
+pub(crate) mod pairing;
 use crate::machine;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -155,6 +156,7 @@ pub(crate) enum Command {
 }
 #[derive(Serialize, Deserialize, PartialEq)]
 enum Reply {
+    Capacity(Capacity),
     Ok,
     Failed,
 }
@@ -174,17 +176,53 @@ async fn receive<T: DeserializeOwned>(stream: &mut (impl AsyncRead + Unpin)) -> 
     Ok(serde_json::from_slice(&bytes)?)
 }
 
+#[derive(Serialize, Deserialize, PartialEq, Clone)]
+pub(crate) struct Capacity {
+    cores: usize,
+    free_gib: u64,
+    busy: bool,
+}
+impl Capacity {
+    fn current(busy: bool) -> Self {
+        Self {
+            cores: std::thread::available_parallelism()
+                .map(usize::from)
+                .unwrap_or_default(),
+            free_gib: dirs::home_dir()
+                .and_then(|p| fs2::available_space(p).ok())
+                .unwrap_or_default()
+                / (1024 * 1024 * 1024),
+            busy,
+        }
+    }
+}
 type Request = (Command, oneshot::Sender<bool>);
 #[derive(Clone)]
 pub(crate) struct Link {
     pub(crate) id: Uuid,
     pub(crate) name: String,
     channel: Arc<Mutex<Option<mpsc::Sender<Request>>>>,
+    listener: Option<tokio::task::AbortHandle>,
+    capacity: Arc<Mutex<Option<Capacity>>>,
 }
 impl Link {
+    fn stop(&self) {
+        if let Some(task) = &self.listener {
+            task.abort()
+        }
+        *self.channel.lock().unwrap() = None;
+    }
     /// Report whether the authenticated computer has an active session.
     pub(crate) fn online(&self) -> bool {
         self.channel.lock().unwrap().is_some()
+    }
+    /// Return the latest capacity reported by this computer, or None when offline or unknown.
+    pub(crate) fn capacity(&self) -> Option<Capacity> {
+        if self.online() {
+            self.capacity.lock().unwrap().clone()
+        } else {
+            None
+        }
     }
     /// Capture this connection for one assignment. Fail when the worker is offline.
     pub(crate) fn assignment(&self) -> Result<Assignment> {
@@ -238,7 +276,12 @@ impl Link {
             if let Some(answer) = answer {
                 let _ = answer.send(reply == Reply::Ok);
             } else {
-                ensure!(reply == Reply::Ok, "Worker unavailable");
+                let capacity = match reply {
+                    Reply::Ok => None,
+                    Reply::Capacity(info) => Some(info),
+                    Reply::Failed => anyhow::bail!("Worker unavailable"),
+                };
+                *self.capacity.lock().unwrap() = capacity;
                 *self.channel.lock().unwrap() = Some(tx.clone());
             }
         }
@@ -258,13 +301,15 @@ impl Link {
             Err(e) => return Err(e.into()),
         };
         let acceptor = identity.server()?;
-        let link = Self {
+        let mut link = Self {
+            listener: None,
+            capacity: Default::default(),
             id: identity.id,
             name: identity.name,
             channel: Default::default(),
         };
         let active = link.clone();
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let listener = if let Some(listener) = initial {
                 listener
             } else {
@@ -294,6 +339,7 @@ impl Link {
                 }
             }
         });
+        link.listener = Some(task.abort_handle());
         Ok(Some(link))
     }
 }
@@ -315,14 +361,25 @@ async fn work(
     let mut child = None;
     loop {
         let cmd: Command = timeout(Duration::from_secs(25), receive(stream)).await??;
+        if matches!(cmd, Command::Ping) {
+            let info = Reply::Capacity(Capacity::current(active.is_some()));
+            timeout(Duration::from_secs(8), send(stream, &info)).await??;
+            continue;
+        }
         let result: Result<()> = async {
             match cmd {
                 Command::Ping => (),
                 Command::Prepare(name) => {
                     ensure!(active.is_none(), "Already busy");
+                    let drain = marker.with_file_name("disconnecting");
+                    ensure!(!drain.try_exists()?, "Worker is disconnecting");
                     machine::ready(image).await?;
                     machine::available(&name).await?;
                     create(marker, name.as_bytes())?;
+                    if drain.try_exists()? {
+                        std::fs::remove_file(marker)?;
+                        anyhow::bail!("Worker is disconnecting");
+                    }
                     active = Some(name.clone());
                     machine::prepare(image, &name).await?;
                 }
@@ -446,6 +503,8 @@ mod tests {
     async fn reconnect_does_not_inherit_an_assignment() {
         let (tx, rx) = mpsc::channel(1);
         let link = Link {
+            listener: None,
+            capacity: Default::default(),
             id: Uuid::new_v4(),
             name: "Example".into(),
             channel: Arc::new(Mutex::new(Some(tx))),

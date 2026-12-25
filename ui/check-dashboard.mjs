@@ -15,9 +15,9 @@ try {
     const page = await browser.newPage({viewport:{width,height:844}})
     page.setDefaultTimeout(5000)
     const project='example/sample'
-    const worker={name:'Build Mac',online:true}
+    const worker={id:'worker-1',name:'Build Mac',online:true}
     const state={worker,project,platform:'Linux',jobs:[],watch:null}
-    const job={name:'test',worker_name:worker.name,project,scenario:'project',stage:'queued',started:123,finished:null,automatic:true,cleanup:'pending'}
+    const job={worker_id:worker.id,name:'test',worker_name:worker.name,project,scenario:'project',stage:'queued',started:123,finished:null,automatic:true,cleanup:'pending'}
     const calls=[]
     let socket
     await page.route('**/api/**',async route=>{

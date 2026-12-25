@@ -1,10 +1,11 @@
 <script lang="ts">
   import {onMount} from 'svelte'
   import {ArrowUpRight, ArrowUp, Check, ChevronDown, Clock3, CircleAlert, CircleStop, LoaderCircle, Monitor, ShieldCheck} from '@lucide/svelte'
+  import Computers from './Computers.svelte'
   import Machine from './Machine.svelte'
 
-  type Job = {automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
-  type Snapshot={watch:{branch:string;computer:string;warning:string|null}|null;worker:{name:string;online:boolean}|null;project:string;platform:string;jobs:Job[]}
+  type Job = {worker_id:string|null;automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
+  type Snapshot={pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];watch:{branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
   const token=location.hash.slice(1)||sessionStorage.getItem('session')||''
   if(location.hash){sessionStorage.setItem('session',token);history.replaceState(null,'',location.pathname)}
   let data=$state<Snapshot|null>(null)
@@ -14,9 +15,9 @@
   let newest=$derived(data?.jobs[0])
   let selected=$state<'check'|'project'|null>(null)
   let target=$state<'local'|'paired'|null>(null)
-  let remote=$derived(target ? target==='paired' : !!newest?.worker_name && newest.worker_name===data?.worker?.name)
+  let remote=$derived(!!data?.worker && (target ? target==='paired' : !!newest?.worker_id && newest.worker_id===data?.worker?.id))
   let mode=$derived(selected??(newest?.scenario==='project'?'project':'check'))
-  let current=$derived(newest && (!newest.finished || newest.cleanup==='blocked') ? newest : data?.jobs.find(job=>job.scenario===mode && (remote?job.worker_name===data?.worker?.name:!job.worker_name)))
+  let current=$derived(newest && (!newest.finished || newest.cleanup==='blocked') ? newest : data?.jobs.find(job=>job.scenario===mode && (remote?job.worker_id===data?.worker?.id:!job.worker_id)))
   let project=$derived(current ? current.scenario==='project' : mode==='project')
   let busy=$derived(!!current&&!current.finished)
   let machine=$derived(busy?current?.worker_name:remote?data?.worker?.name:null)
@@ -115,6 +116,7 @@
     <span>· {data.platform}</span></div>
   <div class="flex items-center gap-2"><ShieldCheck size={17}/>{busy?'Temporary environment':blocked?'Check cleanup':'One clean computer per check'}</div>
 </div>
+{#if data.pairing}<Computers pairing={data.pairing} worker={data.worker} busy={busy||blocked} {token}/>{/if}
 {#if data.watch || (project && !busy && !blocked)}
   <section class="watch" aria-label="Automatic checks">
     <div>
