@@ -556,8 +556,17 @@ impl Manager {
                 let id = run["id"].as_u64().context("Missing recovery ID")?;
                 j.run_id = Some(id);
                 if run["status"] != "completed" {
-                    if j.queued_job.is_none() {
-                        self.gh.cancel(id).await?
+                    if j.queued_job.is_none() || self.gh.progress(j).await.is_ok() {
+                        self.gh.cancel(id).await?;
+                        // Give an attached listener time to acknowledge the cancellation
+                        // before destroying its guest. Cleanup also handles a lost listener.
+                        for _ in 0..5 {
+                            sleep(Duration::from_secs(2)).await;
+                            if !matches!(self.gh.run(j).await,Ok(Some(update)) if update["status"]!="completed")
+                            {
+                                break;
+                            }
+                        }
                     }
                 } else {
                     j.result = run["conclusion"].as_str().map(String::from);

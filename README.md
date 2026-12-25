@@ -71,7 +71,7 @@ export GITTERUP_PROJECT=example/my-private-check
 
 Open the private address printed by the service on this computer. Keep the entire address private. Choose **Git it up!** to start a check. Expand a completed check for its cleanup result and GitHub link. You can run checks on the main Mac and a paired Mac at the same time. Choose another computer while a check runs to see its status or start a second check. Each tab remembers your selection. **Stop check** applies only to the selected check. Keep the manager running until cleanup finishes.
 
-After a restart the manager checks unfinished jobs on each computer. If a computer needs attention, reconnect it and choose **Retry cleanup**. This checks the original job without starting a new build. The other computer remains available.
+After a restart the manager checks unfinished jobs on each computer. If GitHub still reports a busy runner, the manager waits and checks again every ten seconds for up to seven minutes. The computer stays reserved until cleanup is verified. If a computer needs attention, reconnect it and choose **Retry cleanup**. This checks the original job without starting a new build. The other computer remains available.
 
 For terminal use, stop the idle dashboard service and run `gitterup run` from the build directory. Use `status` to inspect recent runs or `recover` after an interrupted check. Recovery reconciles the existing job without dispatching it again. Restarting the manager also runs recovery for the configured project.
 

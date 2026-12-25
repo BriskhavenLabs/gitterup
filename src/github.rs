@@ -274,8 +274,32 @@ impl Github {
         .await?;
         Ok(())
     }
-    /// Remove the exact registered runner, tolerating automatic removal after a job.
+    /// Remove only this job’s registration. GitHub may still show a disconnected
+    /// runner as busy during cancellation. Recheck until it leaves or becomes
+    /// idle. Return an error on timeout, a changed identity or API failure.
     pub(crate) async fn remove(&self, job: &Job) -> Result<()> {
+        self.wait_for_release(job, std::time::Duration::from_secs(10), 42)
+            .await
+    }
+    async fn wait_for_release(
+        &self,
+        job: &Job,
+        delay: std::time::Duration,
+        retries: u32,
+    ) -> Result<()> {
+        for attempt in 0..=retries {
+            if self.remove_idle(job).await? {
+                return Ok(());
+            }
+            ensure!(
+                attempt < retries,
+                "GitHub still reports this runner as busy. Retry cleanup after the run ends."
+            );
+            tokio::time::sleep(delay).await;
+        }
+        unreachable!()
+    }
+    async fn remove_idle(&self, job: &Job) -> Result<bool> {
         let mut page = 1;
         loop {
             let list = self
@@ -290,6 +314,9 @@ impl Github {
                     job.runner_id.is_none_or(|saved| saved == id),
                     "Runner identity changed"
                 );
+                if r["busy"] == true {
+                    return Ok(false);
+                }
                 self.request(
                     Method::DELETE,
                     &format!("/actions/runners/{id}"),
@@ -297,10 +324,10 @@ impl Github {
                     false,
                 )
                 .await?;
-                return Ok(());
+                return Ok(true);
             }
             if rows.len() < 100 {
-                return Ok(());
+                return Ok(true);
             }
             page += 1;
         }
@@ -356,4 +383,53 @@ fn verify_assignment() {
     v["jobs"][0]["runner_id"] = json!(19);
     assert!(assignment(&job, &v).is_err());
     assert!(assignment(&job, &json!({"total_count":0,"jobs":[]})).is_err());
+}
+
+#[tokio::test]
+async fn busy_registration_is_rechecked_before_removal() {
+    use axum::{
+        Json, Router,
+        routing::{delete, get},
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut gh = Github::new("example/sample", "unused".into()).unwrap();
+    gh.base = format!("http://{}", listener.local_addr().unwrap());
+    let mut job = Job::new("example/sample", Scenario::Project);
+    job.runner_id = Some(42);
+    let name = job.name.clone();
+    let count = Arc::new(AtomicUsize::new(0));
+    let reads = count.clone();
+    let removed = Arc::new(AtomicUsize::new(0));
+    let deletes = removed.clone();
+    let routes = Router::new()
+        .route(
+            "/actions/runners",
+            get(move || {
+                let busy = reads.fetch_add(1, Ordering::SeqCst) < 2;
+                let value = json!({"runners":[{"name":name,"id":42,"busy":busy}]});
+                async move { Json(value) }
+            }),
+        )
+        .route(
+            "/actions/runners/42",
+            delete(move || {
+                deletes.fetch_add(1, Ordering::SeqCst);
+                async { StatusCode::NO_CONTENT }
+            }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    let delay = std::time::Duration::from_millis(1);
+    assert!(gh.wait_for_release(&job, delay, 0).await.is_err());
+    assert_eq!(removed.load(Ordering::SeqCst), 0);
+    gh.wait_for_release(&job, delay, 2).await.unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 3);
+    assert_eq!(removed.load(Ordering::SeqCst), 1);
+    job.runner_id = Some(99);
+    assert!(gh.wait_for_release(&job, delay, 1).await.is_err());
+    assert_eq!(removed.load(Ordering::SeqCst), 1);
+    server.abort();
 }
