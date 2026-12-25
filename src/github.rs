@@ -206,13 +206,30 @@ impl Github {
     /// Read the selected project's workflow. Return readiness or a preview for manual review.
     /// Offer creation only for a missing file. Propagate access and network failures.
     pub(crate) async fn project_setup(&self, project: &str) -> Result<Value> {
-        let (file, source) = workflow(Scenario::Project);
-        match self.inspect(Scenario::Project).await {
-            Ok(_) => Ok(json!({"state":"ready"})),
+        self.review(project, Scenario::Project, None).await
+    }
+
+    /// Check a workflow for the named project and optional expected GitHub repository ID.
+    /// Return a review preview for missing or changed files and reject changed identities.
+    pub(crate) async fn review(
+        &self,
+        project: &str,
+        scenario: Scenario,
+        expected: Option<u64>,
+    ) -> Result<Value> {
+        let (file, source) = workflow(scenario);
+        match self.inspect(scenario).await {
+            Ok((_, _, id)) => {
+                ensure!(
+                    expected.is_none_or(|wanted| wanted == id),
+                    "Project identity changed. Refresh the list."
+                );
+                Ok(json!({"state":"ready"}))
+            }
             Err(error) => match error.downcast_ref::<WorkflowIssue>() {
                 Some(WorkflowIssue::Missing(branch)) => Ok(json!({
                     "state":"missing","file":format!(".github/workflows/{file}"),"source":source,
-                    "editor":editor(project,branch,Scenario::Project)?
+                    "editor":editor(project,branch,scenario)?
                 })),
                 Some(WorkflowIssue::Changed) => Ok(json!({
                     "state":"changed","file":format!(".github/workflows/{file}"),"source":source

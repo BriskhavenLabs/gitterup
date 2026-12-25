@@ -121,8 +121,10 @@ impl Manager {
     /// target, changed workflow, existing watch or concurrent job.
     pub(crate) async fn enable(&self, remote: bool, queue: bool) -> Result<()> {
         ensure!(remote || !self.manager_only, "Choose a paired computer");
+        self.require_checks()?;
         let (branch, sha, repo) = self.gh.inspect(Scenario::Project).await?;
         let lock = self.active.lock().unwrap();
+        self.require_checks()?;
         ensure!(
             self.watch()?.is_none(),
             "A check or automatic testing is already active"
@@ -300,6 +302,60 @@ mod tests {
                 "beta/one"
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn disabled_project_drains_without_affecting_others_or_restarting_its_watch() {
+        let path = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let mut m = crate::tests::fixture();
+        m.db = crate::database(&path).unwrap();
+        let mut other = m.clone();
+        other.project = "example/other".into();
+        let version = Uuid::new_v4();
+        let watch = Watch {
+            version,
+            queue: true,
+            repo: 1,
+            branch: "main".into(),
+            worker: None,
+            computer: "Local".into(),
+            sha: "original".into(),
+            warning: None,
+        };
+        m.write_watch(&watch).unwrap();
+        other.write_watch(&watch).unwrap();
+        let (mut job, stop) = m.start(Scenario::Project, false).unwrap();
+        m.set_checks(false).unwrap();
+        assert!(!*stop.borrow());
+        assert!(m.watch().unwrap().is_none());
+        m.cancel(&job.name).unwrap();
+        assert!(*stop.borrow());
+        job.cleanup = "clean".into();
+        m.save(&job).unwrap();
+        m.release(&job);
+        assert!(m.start(Scenario::Check, false).is_err());
+        assert!(
+            m.reserve(Scenario::Project, true, Some((version, "sha".into(), None)))
+                .is_err()
+        );
+        assert_eq!(
+            m.enable(false, false).await.unwrap_err().to_string(),
+            "Checks are off for this project"
+        );
+        assert!(other.watch().unwrap().is_some());
+        assert!(other.start(Scenario::Project, false).is_ok());
+        drop(other);
+        drop(m);
+        let mut m = crate::tests::fixture();
+        m.db = crate::database(&path).unwrap();
+        assert!(m.checks_disabled().unwrap());
+        assert!(m.watch().unwrap().is_none());
+        m.set_checks(true).unwrap();
+        assert!(!m.checks_disabled().unwrap());
+        assert!(m.watch().unwrap().is_none());
+        assert_eq!(m.jobs().unwrap()[0].name, job.name);
+        drop(m);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

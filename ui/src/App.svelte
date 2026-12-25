@@ -3,11 +3,12 @@
   import {ArrowUpRight, ArrowUp, Check, ChevronDown, Clock3, CircleAlert, CircleStop, LoaderCircle, Monitor, ShieldCheck} from '@lucide/svelte'
   import Organizations from './Organizations.svelte'
   import Computers from './Computers.svelte'
+  import ProjectAccess from './ProjectAccess.svelte'
   import ProjectSetup from './ProjectSetup.svelte'
   import Machine from './Machine.svelte'
 
   type Job = {queued_job?:number|null;worker_id:string|null;automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
-  type Snapshot={managerOnly?:boolean;container?:boolean;recovering?:string[];addOrganization?:boolean;desktop?:boolean;paused?:string[];projects?:string[];occupancy?:Record<string,string>;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];watch:{worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
+  type Snapshot={revision?:number;checksDisabled?:boolean;managerOnly?:boolean;container?:boolean;recovering?:string[];addOrganization?:boolean;desktop?:boolean;paused?:string[];projects?:string[];occupancy?:Record<string,string>;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];watch:{worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
   const token=location.hash.slice(1)||sessionStorage.getItem('session')||''
   if(location.hash){sessionStorage.removeItem('project');sessionStorage.setItem('session',token);history.replaceState(null,'',location.pathname)}
   let scope=locationScope()
@@ -47,7 +48,7 @@
   let mode=$derived(selected??(onComputer[0]?.scenario==='project'?'project':'check'))
   let current=$derived(activeJob??onComputer.find(j=>j.scenario===mode))
   let project=$derived(current ? current.scenario==='project' : mode==='project')
-  let reviewing=$derived(project && !activeJob && !!setup)
+  let reviewing=$derived(project && !activeJob && !data?.checksDisabled && !!setup)
   let recovering=$derived(!!current&&!!data?.recovering?.includes(current.name))
   let busy=$derived(recovering || (!!current&&!current.finished))
   let occupied=$derived(data?.occupancy?.[computerId])
@@ -73,18 +74,24 @@
     const seconds=job.finished-job.started
     return seconds<60?seconds+'s':Math.floor(seconds/60)+'m '+seconds%60+'s'
   }
-  async function api(path:string,method='GET'){
-    const res=await fetch('/api/'+path+scope,{method,headers:{'X-GitterUp':token}})
+  async function api(path:string,method='GET',body?:object){
+    const headers:Record<string,string>={'X-GitterUp':token}
+    if(body)headers['Content-Type']='application/json'
+    const res=await fetch('/api/'+path+scope,{method,headers,body:body?JSON.stringify(body):undefined})
     if(res.status===401)throw Error('Open the dashboard from GitterUp to reconnect.')
     if(!res.ok)throw Error(await res.text()||'Could not reach the manager.')
     return res
+  }
+  function update(next:Snapshot){
+    // Ignore a late response from before another tab's change.
+    if((next.revision??0)>=(data?.revision??0))data=next
   }
   async function availability(){
     if(pending||!online)return
     pending=true;error=''
     try{
       await api('computers/'+computerId+'/'+(paused?'resume':'pause'),'POST')
-      data=await (await api('status')).json()
+      update(await (await api('status')).json())
     }catch(e){error=(e as Error).message}finally{pending=false}
   }
   async function toggleWatch(){
@@ -92,7 +99,7 @@
     pending=true;error=''
     try {
       await api('watch/'+(data?.watch?'off':(trigger==='queue'?'queue-':'')+(remote?'paired':'local')),'POST')
-      data=await (await api('status')).json()
+      update(await (await api('status')).json())
     }catch(e){error=(e as Error).message}finally{pending=false}
   }
   async function action(){
@@ -100,7 +107,7 @@
     pending=true;error=''
     try {
       await api(blocked?'jobs/'+current!.name+'/cleanup':busy?'jobs/'+current!.name+'/cancel':remote?'remote/'+mode:mode==='project'?'project-check':'jobs','POST')
-      data=await (await api('status')).json()
+      update(await (await api('status')).json())
     }catch(e){error=(e as Error).message}finally{pending=false}
   }
   onMount(()=>{
@@ -117,7 +124,7 @@
         if(data?.addOrganization || (data?.projects && data.projects.length>1))scope='?project='+encodeURIComponent(data.project)
         ws=new WebSocket('ws://'+location.host+'/api/events'+scope,token)
         ws.onopen=()=>{online=true;error=''}
-        ws.onmessage=e=>{data=JSON.parse(e.data)}
+        ws.onmessage=e=>update(JSON.parse(e.data))
         ws.onclose=()=>{online=false;if(!stopped)timer=window.setTimeout(connect,2000)}
       }catch(e){online=false;error=(e as Error).message;if(!stopped)timer=window.setTimeout(connect,5000)}
     }
@@ -147,13 +154,16 @@
 {#if occupied && !activeJob}
   <p class="alert" role="status">Waiting for {occupied} to finish its check and cleanup.</p>
 {/if}
+{#if data.checksDisabled}
+  <p class="pause-note" role="status">Checks are off for {data.project}. Use Manage projects to allow new checks.</p>
+{/if}
 {#if data.managerOnly && !data.worker}
   <h1>Add a computer to run your first check</h1>
   <p>This manager coordinates checks. Connect a Mac to run them.</p>
 {:else}
 <div class="mode" role="group" aria-label="What to check">
   <button aria-pressed={!project} disabled={busy||blocked} onclick={()=>selected='check'}>{data.worker?'Machine check':'This computer'}</button>
-  <button aria-pressed={project} disabled={busy||blocked} onclick={inspectProject}>Project code</button>
+  <button aria-pressed={project} disabled={busy||blocked||data.checksDisabled} onclick={inspectProject}>Project code</button>
 </div>
 {#if reviewing && setup}
   <ProjectSetup info={setup} project={data.project} retry={inspectProject} {online}/>
@@ -161,8 +171,13 @@
 <section class="hero">
   <div class="content">
     <div class="eyebrow">{data.project.split('/')[0]} / <b>{data.project.split('/')[1]}</b></div>
-    <h1 aria-live="polite">{title}</h1>
-    <p>{caption}</p>
+    {#if data.checksDisabled && !activeJob}
+      <h1 aria-live="polite">Project checks are off</h1>
+      <p>Other projects can still run. Your previous results are below.</p>
+    {:else}
+      <h1 aria-live="polite">{title}</h1>
+      <p>{caption}</p>
+    {/if}
     {#if current && busy && !recovering && current.stage!=='cancelling'}
       <ol class="trail" aria-label="Progress">
         {#each phaseNames as phase,index}
@@ -170,7 +185,7 @@
         {/each}
       </ol>
     {/if}
-    <button class={{busy}} onclick={action} disabled={pending||!online||Boolean(occupied && !activeJob)||recovering||releasing||(!busy&&(offline||(!blocked&&paused)))||(busy&&(current?.stage==='cleaning'||current?.stage==='cancelling'))}>
+    <button class={{busy}} onclick={action} disabled={pending||!online||(data.checksDisabled&&!activeJob)||Boolean(occupied && !activeJob)||recovering||releasing||(!busy&&(offline||(!blocked&&paused)))||(busy&&(current?.stage==='cleaning'||current?.stage==='cancelling'))}>
       {#if pending}<LoaderCircle size={19}/>{:else if busy}<CircleStop size={19}/>{:else}<ArrowUp size={21} strokeWidth={2.7}/>{/if}
       {recovering||releasing?'Cleaning up…':blocked?'Retry cleanup':busy?'Stop check':current?'Run again':project?'Test project':'Git it up!'}
     </button>
@@ -199,12 +214,21 @@
 {/if}
 {/if}
 {#if data.pairing}<Computers managerOnly={!!data.managerOnly} container={!!data.container} pairing={data.pairing} worker={data.worker} busy={!!(data.worker && data.occupancy?.[data.worker.id])} {token}/>{/if}
+<ProjectAccess project={data.project} disabled={!!data.checksDisabled} {online} canAdd={!!data.addOrganization}
+  setEnabled={async enabled=>{
+    await api('projects/checks/'+(enabled?'enable':'disable'),'POST')
+    update(await (await api('status')).json())
+    setup=null
+  }}
+  list={async()=>(await api('projects/available')).json()}
+  connect={async item=>(await api('projects/connect','POST',item)).json()}
+  choose={switchProject}/>
 {#if data.addOrganization}
   <Organizations projects={data.projects||[]} desktop={!!data.desktop} {online}
     connect={async name=>(await api('organizations/'+encodeURIComponent(name),'POST')).json()}
     choose={switchProject}/>
 {/if}
-{#if data.watch || (project && !reviewing && !busy && !blocked && (!data.managerOnly||data.worker))}
+{#if data.watch || (project && !data.checksDisabled && !reviewing && !busy && !blocked && (!data.managerOnly||data.worker))}
   <section class="watch" aria-label="Automatic checks">
     <div>
       {#if data.watch}

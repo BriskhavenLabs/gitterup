@@ -1,4 +1,5 @@
 //! Loopback dashboard. The local launcher supplies a random secret in a URL fragment.
+mod projects;
 use crate::{Job, Manager, Scenario};
 use axum::{
     Json, Router,
@@ -15,7 +16,10 @@ use rust_embed::RustEmbed;
 use serde_json::json;
 use std::{
     path::PathBuf,
-    sync::{Arc, RwLock},
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 type PendingSetup = Arc<tokio::sync::Mutex<Option<(String, String)>>>;
@@ -30,6 +34,7 @@ struct App {
     projects: Arc<RwLock<Vec<Manager>>>,
     connections: Option<PathBuf>,
     pending: PendingSetup,
+    revision: Arc<AtomicU64>,
     desktop: bool,
     host: String,
     secret: String,
@@ -79,8 +84,16 @@ async fn protect(
     {
         return StatusCode::BAD_REQUEST.into_response();
     }
+    let revision = (req.method() == axum::http::Method::POST).then(|| app.revision.clone());
     req.extensions_mut().insert(app);
     let mut res = next.run(req).await;
+    // Two actions can cancel each other between WebSocket ticks. A tab that
+    // fetched the intermediate state still needs the final snapshot.
+    if let Some(revision) = revision
+        && res.status().is_success()
+    {
+        revision.fetch_add(1, Ordering::Release);
+    }
     let h = res.headers_mut();
     h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     h.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
@@ -304,6 +317,7 @@ async fn organization(
 }
 
 fn snapshot(app: &App) -> anyhow::Result<serde_json::Value> {
+    let revision = app.revision.load(Ordering::Acquire);
     let m = &app.manager;
     let recovering = m
         .active
@@ -316,7 +330,7 @@ fn snapshot(app: &App) -> anyhow::Result<serde_json::Value> {
     let catalog = app.projects.read().unwrap();
     let projects = catalog.iter().map(|m| &m.project).collect::<Vec<_>>();
     Ok(
-        json!({"managerOnly":m.manager_only,"container":m.computers.published.is_some(),"recovering":recovering,"addOrganization":app.connections.is_some(),"desktop":app.desktop,"paused":m.paused()?,"projects":projects,"occupancy":m.occupancy()?,"watch":m.watch()?,"pairing":m.computers.status(),"worker":m.computers.worker().map(|w|json!({"id":w.id,"name":w.name,"online":w.online(),"capacity":w.capacity()})),"project":m.project,"jobs":m.jobs()?,"platform":"Ubuntu · ARM64"}),
+        json!({"revision":revision,"checksDisabled":m.checks_disabled()?,"managerOnly":m.manager_only,"container":m.computers.published.is_some(),"recovering":recovering,"addOrganization":app.connections.is_some(),"desktop":app.desktop,"paused":m.paused()?,"projects":projects,"occupancy":m.occupancy()?,"watch":m.watch()?,"pairing":m.computers.status(),"worker":m.computers.worker().map(|w|json!({"id":w.id,"name":w.name,"online":w.online(),"capacity":w.capacity()})),"project":m.project,"jobs":m.jobs()?,"platform":"Ubuntu · ARM64"}),
     )
 }
 async fn state(
@@ -345,6 +359,9 @@ async fn events(axum::Extension(app): axum::Extension<App>, ws: WebSocketUpgrade
 }
 fn routes(app: App) -> Router {
     Router::new()
+        .route("/api/projects/available", get(projects::available))
+        .route("/api/projects/connect", post(projects::connect))
+        .route("/api/projects/checks/{mode}", post(projects::access))
         .route("/api/organizations/{name}", post(organization))
         .route("/api/computers", get(networks).post(change))
         .route("/api/computers/{computer}/{action}", post(availability))
@@ -380,6 +397,7 @@ pub(crate) async fn serve(
         desktop: launcher.is_some() && !container,
         connections,
         pending: Default::default(),
+        revision: Default::default(),
         host: format!("127.0.0.1:{}", listener.local_addr()?.port()),
         secret: uuid::Uuid::new_v4().simple().to_string(),
     };
@@ -428,6 +446,7 @@ mod tests {
             manager,
             connections: Some(root.clone()),
             pending: Default::default(),
+            revision: Default::default(),
             desktop: false,
             host: "localhost".into(),
             secret: "test".into(),

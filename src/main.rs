@@ -189,6 +189,36 @@ struct Manager {
     computers: link::pairing::Computers,
 }
 impl Manager {
+    fn checks_disabled(&self) -> Result<bool> {
+        Ok(self.db.lock().unwrap().query_row(
+            "SELECT EXISTS(SELECT 1 FROM disabled_projects WHERE project=?1)",
+            [self.storage_key()],
+            |r| r.get(0),
+        )?)
+    }
+    fn require_checks(&self) -> Result<()> {
+        ensure!(!self.checks_disabled()?, "Checks are off for this project");
+        Ok(())
+    }
+    fn set_checks(&self, enabled: bool) -> Result<()> {
+        // Serialize with both manual and automatic reservations. Existing jobs
+        // retain their registrations until cleanup finishes.
+        let _guard = self.active.lock().unwrap();
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        let key = self.storage_key();
+        if enabled {
+            tx.execute("DELETE FROM disabled_projects WHERE project=?1", [&key])?;
+        } else {
+            tx.execute(
+                "INSERT OR IGNORE INTO disabled_projects(project) VALUES (?1)",
+                [&key],
+            )?;
+            tx.execute("DELETE FROM watches WHERE project=?1", [&key])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
     fn paused(&self) -> Result<Vec<String>> {
         let db = self.db.lock().unwrap();
         let mut statement = db.prepare("SELECT computer FROM paused ORDER BY computer")?;
@@ -260,6 +290,7 @@ impl Manager {
     ) -> Result<(Job, tokio::sync::watch::Receiver<bool>)> {
         ensure!(remote || !self.manager_only, "Choose a paired computer");
         let mut lock = self.active.lock().unwrap();
+        self.require_checks()?;
         let mut job = Job::new(&self.project, scenario);
         if remote {
             let worker = self
@@ -652,7 +683,8 @@ impl Manager {
 
 fn database(path: &std::path::Path) -> Result<Arc<Mutex<Connection>>> {
     let db = Connection::open(path)?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS paused(computer TEXT PRIMARY KEY);CREATE TABLE IF NOT EXISTS watches(project TEXT PRIMARY KEY, body TEXT NOT NULL);CREATE TABLE IF NOT EXISTS jobs(name TEXT PRIMARY KEY, project TEXT NOT NULL, body TEXT NOT NULL);
+    db.execute_batch("CREATE TABLE IF NOT EXISTS disabled_projects(project TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS paused(computer TEXT PRIMARY KEY);CREATE TABLE IF NOT EXISTS watches(project TEXT PRIMARY KEY, body TEXT NOT NULL);CREATE TABLE IF NOT EXISTS jobs(name TEXT PRIMARY KEY, project TEXT NOT NULL, body TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS jobs_unfinished ON jobs(project) WHERE json_extract(body,'$.cleanup') IS NOT 'clean';")?;
     Ok(Arc::new(Mutex::new(db)))
 }

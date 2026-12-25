@@ -51,6 +51,16 @@ If installation approval takes longer, run the same command to resume. The priva
 
 Start `./target/release/gitterup serve` without setting `GITTERUP_PROJECT` or passing `--project`. An explicit `--project` selects the developer credential path below. For a development dashboard, pass a comma-separated list such as `--project example/site,example/docs`. This preview has local setup tests. Registration and a live check through a new GitHub App still need verification.
 
+### Manage projects
+
+Choose **Manage projects** to change which projects can run checks. These settings apply to everyone using this manager.
+
+- **Turn off project checks** prevents new manual and automatic checks for the selected project on every computer. Any running checks can finish or be stopped. History and cleanup remain available. **Allow checks** restores manual testing. To resume automatic checks, turn them on separately.
+- **Find projects** appears on a Mac manager connected through a GitHub App. It lists other active private projects already shared with that account’s installation. Select one and choose **Connect project**. If the machine check is missing, review the proposed file on GitHub, save it on the default branch and choose **Check again**. This adds the project without restarting the manager. Automatic checks start off.
+- If a project is missing, check that the GitHub App has access and refresh the list. New repositories stay disconnected until you select them. Turning off checks leaves the app’s permissions in place. To revoke access, change the installation’s selected repositories on GitHub after cleanup.
+
+Managers using developer credentials, including Compose, only serve the project list supplied at startup. Use **Pause** to stop new work on one computer for all projects.
+
 ### Add an organization
 
 After connecting your first GitHub App, choose **Add organization** in the dashboard. Enter the organization name. Choose **Open default browser** in the Mac app, or **Prepare private link** and follow the link in a browser dashboard. Finish the GitHub prompts and select trusted projects. Choose a project from the list grouped by owner. The dashboard stays available during setup. To use the terminal instead, stop the idle manager and repeat `gitterup connect --org example` for each organization.

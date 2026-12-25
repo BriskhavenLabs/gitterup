@@ -1,6 +1,7 @@
 <script lang="ts">
   import {ArrowUpRight} from '@lucide/svelte'
-  let {info,project,retry,online}:{
+  let {info,project,retry,online,machine=false}:{
+    machine?:boolean
     info:{state:string;source?:string;file?:string;editor?:string;message?:string}
     project:string
     retry:()=>void
@@ -16,13 +17,17 @@
       <h1>Couldn’t check the test setup</h1>
       <p>{info.message}</p>
     {:else}
-      <h1>{info.state==='missing'?'Add tests to '+project:'Review your test setup'}</h1>
+      <h1>{info.state==='missing'?(machine?'Add a machine check to ':'Add tests to ')+project:'Review your test setup'}</h1>
       {#if info.state==='missing'}
         <p>GitHub needs one file to run tests on your computer. Review it on GitHub and save it to the project’s default branch. If it already exists, check your access first.</p>
       {:else}
         <p>The test file in {project} differs from the one this version expects. Compare it with the preview before making changes. Your file is untouched.</p>
       {/if}
+      {#if machine}
+        <p>This file lets you test the computer without reading your project code. After saving, choose Check again to connect the project.</p>
+      {:else}
       <p>Only connect code you trust. The check runs <code>.gitterup/check.sh</code> if present. Otherwise it installs dependencies and runs <code>npm test</code> using your project’s lockfile.</p>
+      {/if}
       <details>
         <summary>Preview the test file</summary>
         <p>If GitHub’s editor is empty, copy this into <code>{info.file}</code>.</p>
