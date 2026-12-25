@@ -1,5 +1,5 @@
 //! The manager owns GitHub credentials. Only a single-use registration goes to a guest.
-use crate::Job;
+use crate::{Job, Scenario};
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{Value, json};
@@ -7,6 +7,16 @@ use std::time::Duration;
 
 const WORKFLOW: &str = "gitterup-check.yml";
 const SOURCE: &str = include_str!("../.github/workflows/gitterup-check.yml");
+
+fn workflow(scenario: Scenario) -> (&'static str, &'static str) {
+    match scenario {
+        Scenario::Project => (
+            "gitterup-project.yml",
+            include_str!("../.github/workflows/gitterup-project.yml"),
+        ),
+        _ => (WORKFLOW, SOURCE),
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct Github {
@@ -91,7 +101,8 @@ impl Github {
     }
 
     /// Return the current default branch and commit only for a private project with the exact check.
-    pub(crate) async fn inspect(&self) -> Result<(String, String)> {
+    pub(crate) async fn inspect(&self, scenario: Scenario) -> Result<(String, String)> {
+        let (file, source) = workflow(scenario);
         let repo = self.get("").await?;
         ensure!(
             repo["private"] == true && repo["archived"] == false && repo["fork"] == false,
@@ -106,13 +117,13 @@ impl Github {
         let text = self
             .request(
                 Method::GET,
-                &format!("/contents/.github/workflows/{WORKFLOW}?ref={sha}"),
+                &format!("/contents/.github/workflows/{file}?ref={sha}"),
                 None,
                 true,
             )
             .await?;
         ensure!(
-            text.as_str() == Some(SOURCE),
+            text.as_str() == Some(source),
             "The check has changed. Review it before running"
         );
         Ok((branch, sha))
@@ -120,11 +131,17 @@ impl Github {
 
     /// Dispatch the validated check and return its ID when GitHub includes it in the reply.
     pub(crate) async fn dispatch(&self, job: &Job, branch: &str) -> Result<Option<u64>> {
+        let (file, _) = workflow(job.scenario);
+        let inputs = if job.scenario == Scenario::Project {
+            json!({"ticket":job.name})
+        } else {
+            json!({"ticket":job.name,"scenario":job.scenario})
+        };
         let reply = self
             .request(
                 Method::POST,
-                &format!("/actions/workflows/{WORKFLOW}/dispatches"),
-                Some(json!({"ref":branch,"inputs":{"ticket":job.name,"scenario":job.scenario}})),
+                &format!("/actions/workflows/{file}/dispatches"),
+                Some(json!({"ref":branch,"inputs":inputs})),
                 false,
             )
             .await?;
@@ -132,13 +149,14 @@ impl Github {
     }
     /// Find a dispatch by its unique title and verify the commit before authorizing a worker.
     pub(crate) async fn run(&self, job: &Job) -> Result<Option<Value>> {
+        let (file, _) = workflow(job.scenario);
         let title = format!("GitterUp {}", job.name);
         let run = if let Some(id) = job.run_id {
             self.get(&format!("/actions/runs/{id}")).await?
         } else {
             let reply = self
                 .get(&format!(
-                    "/actions/workflows/{WORKFLOW}/runs?event=workflow_dispatch&per_page=50"
+                    "/actions/workflows/{file}/runs?event=workflow_dispatch&per_page=50"
                 ))
                 .await?;
             let Some(row) = reply["workflow_runs"]
@@ -154,6 +172,7 @@ impl Github {
         ensure!(
             run["display_title"] == title
                 && run["event"] == "workflow_dispatch"
+                && run["path"] == format!(".github/workflows/{file}")
                 && run["head_sha"] == job.sha,
             "GitHub queued a different revision. No worker was assigned"
         );

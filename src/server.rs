@@ -71,7 +71,13 @@ fn conflict(e: anyhow::Error) -> Error {
     (StatusCode::CONFLICT, e.to_string())
 }
 async fn launch(State(app): State<App>) -> Result<Json<Job>, Error> {
-    let (job, rx) = app.manager.start(Scenario::Check).map_err(conflict)?;
+    begin(app, Scenario::Check)
+}
+async fn project(State(app): State<App>) -> Result<Json<Job>, Error> {
+    begin(app, Scenario::Project)
+}
+fn begin(app: App, scenario: Scenario) -> Result<Json<Job>, Error> {
+    let (job, rx) = app.manager.start(scenario).map_err(conflict)?;
     let j = job.clone();
     tokio::spawn(async move {
         if let Err(e) = app.manager.drive(j, rx).await {
@@ -114,6 +120,7 @@ fn routes(app: App) -> Router {
         .route("/api/status", get(state))
         .route("/api/events", get(events))
         .route("/api/jobs", post(launch))
+        .route("/api/project-check", post(project))
         .route("/api/jobs/{name}/cancel", post(cancel))
         .fallback(get(asset))
         .layer(middleware::from_fn_with_state(app.clone(), protect))

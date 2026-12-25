@@ -58,6 +58,7 @@ enum Action {
 #[serde(rename_all = "lowercase")]
 enum Scenario {
     Check,
+    Project,
     Failure,
     Cancellation,
 }
@@ -161,7 +162,7 @@ impl Manager {
         mut stop: tokio::sync::watch::Receiver<bool>,
     ) -> Result<()> {
         machine::ready(&self.image).await?;
-        let (branch, sha) = self.gh.inspect().await?;
+        let (branch, sha) = self.gh.inspect(j.scenario).await?;
         j.sha = sha;
         if *stop.borrow() {
             j.result = Some("cancelled".into());
@@ -183,7 +184,12 @@ impl Manager {
         let mut failures = 0;
         loop {
             ensure!(
-                start.elapsed() < Duration::from_secs(480),
+                start.elapsed()
+                    < Duration::from_secs(if j.scenario == Scenario::Project {
+                        1080
+                    } else {
+                        480
+                    }),
                 "Check timed out"
             );
             let run = match self.gh.run(j).await {
@@ -373,7 +379,7 @@ async fn main() -> Result<()> {
         Action::Status => println!("{}", serde_json::to_string_pretty(&m.jobs()?)?),
         Action::Doctor => {
             machine::ready(&m.image).await?;
-            m.gh.inspect().await?;
+            m.gh.inspect(Scenario::Check).await?;
             println!("Ready for a private Linux machine check.");
         }
         Action::Run { scenario } => {
