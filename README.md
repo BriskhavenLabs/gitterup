@@ -99,3 +99,11 @@ This developer preview supports one additional Apple Silicon Mac and one active 
 5. To remove access, let any active job finish and verify cleanup. Stop both services. Move `manager-link.json` and `worker-link.json` out of the respective data directories into protected offline storage. Restart the manager. The worker port stays closed without the manager identity. Create a fresh pair to replace a lost or compromised identity.
 
 Treat both link files as private keys. They are created with owner-only permissions on macOS. The default data directory on each Mac is `~/Library/Application Support/gitterup`. Guided pairing without a terminal remains in development.
+
+## Automatically test new changes
+
+For a trusted, private development copy of GitterUp, choose **Project code**, choose the computer and press **Turn on** under automatic checks. This setting starts off. The current revision becomes the starting point. Press **Test project** or **Run again** to test it immediately.
+
+While the manager is running it checks the default branch once a minute when idle. Several changes between polls produce one build of the latest revision. The manager remembers the project identity, branch, computer and last claimed revision across restarts. It waits for the chosen computer to reconnect and verifies the project workflow before running. It never automatically retries a failed or interrupted build. Open the check details to see the revision and whether it started automatically.
+
+Choose **Turn off** to stop future checks. An active check can finish or you can stop it separately. If the project or default branch changes, review the new target before turning checks back on.

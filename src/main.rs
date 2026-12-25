@@ -5,6 +5,7 @@ mod link;
 mod machine;
 mod server;
 mod setup;
+mod watch;
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -108,6 +109,12 @@ struct Job {
     worker_id: Option<Uuid>,
     #[serde(default)]
     worker_name: Option<String>,
+    #[serde(default)]
+    automatic: bool,
+    #[serde(default)]
+    repo_id: Option<u64>,
+    #[serde(default)]
+    branch: Option<String>,
     cleanup: String,
 }
 impl Job {
@@ -127,6 +134,9 @@ impl Job {
             step_name: None,
             worker_id: None,
             worker_name: None,
+            automatic: false,
+            repo_id: None,
+            branch: None,
             cleanup: "pending".into(),
         }
     }
@@ -167,6 +177,14 @@ impl Manager {
         scenario: Scenario,
         remote: bool,
     ) -> Result<(Job, tokio::sync::watch::Receiver<bool>)> {
+        self.reserve(scenario, remote, None)
+    }
+    fn reserve(
+        &self,
+        scenario: Scenario,
+        remote: bool,
+        revision: Option<(Uuid, String)>,
+    ) -> Result<(Job, tokio::sync::watch::Receiver<bool>)> {
         let mut lock = self.active.lock().unwrap();
         ensure!(lock.is_none(), "A check is already running");
         ensure!(
@@ -184,7 +202,11 @@ impl Manager {
             job.worker_name = Some(worker.name.clone());
         }
         let (tx, rx) = tokio::sync::watch::channel(false);
-        self.save(&job)?;
+        if let Some((version, sha)) = revision {
+            self.claim(version, sha, &mut job)?
+        } else {
+            self.save(&job)?
+        }
         *lock = Some((job.name.clone(), tx));
         Ok((job, rx))
     }
@@ -212,7 +234,12 @@ impl Manager {
         if j.worker_id.is_none() {
             machine::ready(&self.image).await?;
         }
-        let (branch, sha) = self.gh.inspect(j.scenario).await?;
+        let (branch, sha, repo) = self.gh.inspect(j.scenario).await?;
+        ensure!(
+            !j.automatic
+                || (j.sha == sha && j.repo_id == Some(repo) && j.branch.as_ref() == Some(&branch)),
+            "The project changed before the check started"
+        );
         j.sha = sha;
         if *stop.borrow() {
             j.result = Some("cancelled".into());
@@ -423,7 +450,7 @@ impl Manager {
 
 fn database(path: &std::path::Path) -> Result<Arc<Mutex<Connection>>> {
     let db = Connection::open(path)?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS jobs(name TEXT PRIMARY KEY, project TEXT NOT NULL, body TEXT NOT NULL);")?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS watches(project TEXT PRIMARY KEY, body TEXT NOT NULL);CREATE TABLE IF NOT EXISTS jobs(name TEXT PRIMARY KEY, project TEXT NOT NULL, body TEXT NOT NULL);")?;
     Ok(Arc::new(Mutex::new(db)))
 }
 
@@ -543,7 +570,8 @@ async fn main() -> Result<()> {
 mod tests {
     use super::*;
 
-    fn fixture() -> Manager {
+    /// Create an isolated, in-memory manager for tests. Panics if the test database cannot open.
+    pub(super) fn fixture() -> Manager {
         Manager {
             worker: None,
             db: database(std::path::Path::new(":memory:")).unwrap(),

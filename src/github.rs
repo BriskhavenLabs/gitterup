@@ -108,7 +108,7 @@ impl Github {
     }
 
     /// Return the current default branch and commit only for a private project with the exact check.
-    pub(crate) async fn inspect(&self, scenario: Scenario) -> Result<(String, String)> {
+    pub(crate) async fn inspect(&self, scenario: Scenario) -> Result<(String, String, u64)> {
         let (file, source) = workflow(scenario);
         let repo = self.get("").await?;
         ensure!(
@@ -133,7 +133,11 @@ impl Github {
             text.as_str() == Some(source),
             "The check has changed. Review it before running"
         );
-        Ok((branch, sha))
+        Ok((
+            branch,
+            sha,
+            repo["id"].as_u64().context("Missing repository identity")?,
+        ))
     }
 
     /// Dispatch the validated check and return its ID when GitHub includes it in the reply.

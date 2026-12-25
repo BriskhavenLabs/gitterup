@@ -3,8 +3,8 @@
   import {ArrowUpRight, ArrowUp, Check, ChevronDown, Clock3, CircleAlert, CircleStop, LoaderCircle, Monitor, ShieldCheck} from '@lucide/svelte'
   import Machine from './Machine.svelte'
 
-  type Job = {worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
-  type Snapshot={worker:{name:string;online:boolean}|null;project:string;platform:string;jobs:Job[]}
+  type Job = {automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
+  type Snapshot={watch:{branch:string;computer:string;warning:string|null}|null;worker:{name:string;online:boolean}|null;project:string;platform:string;jobs:Job[]}
   const token=location.hash.slice(1)||sessionStorage.getItem('session')||''
   if(location.hash){sessionStorage.setItem('session',token);history.replaceState(null,'',location.pathname)}
   let data=$state<Snapshot|null>(null)
@@ -39,6 +39,14 @@
     if(res.status===401)throw Error('Open the dashboard from GitterUp to reconnect.')
     if(!res.ok)throw Error(await res.text()||'Could not reach the manager.')
     return res
+  }
+  async function toggleWatch(){
+    if(pending||!online)return
+    pending=true;error=''
+    try {
+      await api('watch/'+(data?.watch?'off':remote?'paired':'local'),'POST')
+      data=await (await api('status')).json()
+    }catch(e){error=(e as Error).message}finally{pending=false}
   }
   async function action(){
     if(pending||!online)return
@@ -106,6 +114,20 @@
     <span>· {data.platform}</span></div>
   <div class="flex items-center gap-2"><ShieldCheck size={17}/>{busy?'Temporary environment':blocked?'Check cleanup':'One clean computer per check'}</div>
 </div>
+{#if data.watch || (project && !busy && !blocked)}
+  <section class="watch" aria-label="Automatic checks">
+    <div>
+      {#if data.watch}
+        <b>Automatic checks on · {data.watch.computer}</b>
+        <p>{data.watch.warning || 'Checking for changes to '+data.watch.branch+' every minute. Turning this off keeps active jobs running.'}</p>
+      {:else}
+        <b>Test new changes automatically?</b>
+        <p>Every minute, look for new code on the main branch. Run the latest version on {machine || 'this computer'}. Only enable this for a project you trust.</p>
+      {/if}
+    </div>
+    <button disabled={pending||!online||(!data.watch&&offline)} onclick={toggleWatch}>{data.watch?'Turn off':'Turn on'}</button>
+  </section>
+{/if}
 <section class="history">
   <h2>Recent checks</h2>
   {#if !data.jobs.length}<div class="empty"><Clock3 size={18}/>Your checks will appear here.</div>{/if}
@@ -121,6 +143,7 @@
       </summary>
       <div class="detail">
         <span>{j.worker_name || "This computer"}</span>
+        {#if j.automatic}<span>Automatic check</span>{/if}
         <span>Cleanup · {j.cleanup==='clean'?'Verified':j.cleanup==='blocked'?'Needs attention':'Pending'}</span>
         {#if j.sha}<span>Commit · {j.sha.slice(0,8)}</span>{/if}
         {#if j.run_id}<a href={'https://github.com/'+j.project+'/actions/runs/'+j.run_id} target="_blank" rel="noreferrer">View GitHub run <ArrowUpRight size={14}/></a>{/if}

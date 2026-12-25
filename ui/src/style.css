@@ -50,3 +50,7 @@ header{height:68px}.hero{grid-template-columns:1fr;padding:20px 0 25px}.art{grid
 @media(max-width:660px){.mode{margin:20px auto 0}.mode button{width:auto}.mode+.hero{padding:12px 0 24px}.trail{justify-content:center}}
 .host select{max-width:170px;font:inherit;font-weight:700;padding:6px 8px;border:1px solid #c2ccc5;border-radius:8px;background:white;color:#193326}
 @media(max-width:660px){.host>div{flex-wrap:wrap}.host select{max-width:155px}}
+.watch{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-top:15px;padding:16px 20px;border-radius:13px;border:1px solid #dce1dc;font-size:14px;overflow-wrap:anywhere}
+.watch p{margin:4px 0 0;font-size:13px;color:#50605a;line-height:1.5}
+.watch button{font-size:14px;margin:0;padding:10px 16px;background:#20392f;color:#fff;box-shadow:none;flex:none}
+@media(max-width:660px){.watch{flex-direction:column;align-items:stretch;gap:12px}.watch p{text-align:left}}

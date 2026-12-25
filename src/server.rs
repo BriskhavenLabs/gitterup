@@ -97,9 +97,21 @@ async fn cancel(State(app): State<App>, Path(id): Path<String>) -> Result<Status
     app.manager.cancel(&id).map_err(conflict)?;
     Ok(StatusCode::ACCEPTED)
 }
+async fn watch(State(app): State<App>, Path(target): Path<String>) -> Result<StatusCode, Error> {
+    match target.as_str() {
+        "off" => app.manager.disable().map_err(conflict)?,
+        "local" | "paired" => app
+            .manager
+            .enable(target == "paired")
+            .await
+            .map_err(conflict)?,
+        _ => return Err((StatusCode::BAD_REQUEST, "Unknown computer".into())),
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
 fn snapshot(m: &Manager) -> anyhow::Result<serde_json::Value> {
     Ok(
-        json!({"worker":m.worker.as_ref().map(|w|json!({"name":w.name,"online":w.online()})),"project":m.project,"jobs":m.jobs()?,"platform":"Ubuntu · ARM64"}),
+        json!({"watch":m.watch()?,"worker":m.worker.as_ref().map(|w|json!({"name":w.name,"online":w.online()})),"project":m.project,"jobs":m.jobs()?,"platform":"Ubuntu · ARM64"}),
     )
 }
 async fn state(State(app): State<App>) -> Result<Json<serde_json::Value>, Error> {
@@ -126,6 +138,7 @@ async fn events(State(app): State<App>, ws: WebSocketUpgrade) -> Response {
 }
 fn routes(app: App) -> Router {
     Router::new()
+        .route("/api/watch/{target}", post(watch))
         .route("/api/status", get(state))
         .route("/api/events", get(events))
         .route("/api/remote/{kind}", post(remote))
@@ -143,6 +156,7 @@ pub(crate) async fn serve(
     launcher: Option<std::path::PathBuf>,
 ) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    tokio::spawn(manager.clone().monitor());
     let app = App {
         manager,
         host: listener.local_addr()?.to_string(),
