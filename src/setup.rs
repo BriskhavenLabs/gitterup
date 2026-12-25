@@ -203,11 +203,12 @@ async fn projects(State(s): State<Setup>) -> Response {
 }
 fn picker(names: &[(String, u64)], path: &str) -> Response {
     let options:String=names.iter().map(|(n,id)| format!(r#"<label style="display:block;padding:8px"><input type="checkbox" name="project" value="{id}"> {n}</label>"#)).collect();
+    let count = names.len();
     let all = hidden(names);
     page(
         "Choose projects",
         &format!(
-            r#"<p>Choose only projects you trust. We’ll check their setup without running any jobs.</p>
+            r#"<p>Private projects available <b>{count}</b></p><p>Choose only projects you trust. We’ll check their setup without running any jobs.</p>
 <form method="post" action="{path}/choose">{options}<button>Review selection</button></form>
 <form method="post" action="{path}/choose">{all}<button>Review all listed projects</button></form>"#
         ),
@@ -215,6 +216,7 @@ fn picker(names: &[(String, u64)], path: &str) -> Response {
 }
 
 fn review(names: &[(String, u64)], path: &str) -> Response {
+    let count = names.len();
     let list: String = names
         .iter()
         .map(|(n, id)| format!(r#"<li>{n}<input type="hidden" name="project" value="{id}"></li>"#))
@@ -222,7 +224,7 @@ fn review(names: &[(String, u64)], path: &str) -> Response {
     page(
         "Connect these projects?",
         &format!(
-            r#"<p>Anyone with access to this dashboard can run checks for these projects. New projects stay disconnected until you choose them.</p>
+            r#"<p>Projects selected <b>{count}</b></p><p>Anyone with access to this dashboard can run checks for these projects. New projects stay disconnected until you choose them.</p>
 <form method="post" action="{path}/choose"><ul>{list}</ul><button name="confirm" value="yes">Connect</button></form>
 <form method="post" action="{path}/projects"><button>Change selection</button></form>"#
         ),
@@ -270,6 +272,39 @@ fn starter(project: &str, branch: &str, path: &str, choices: &[(String, u64)]) -
     ))
 }
 
+type Projects = Vec<(String, u64)>;
+
+// Resolve exactly the submitted repository IDs against the fresh list. The
+// order comes from discovery, including when the form fields arrive out of order.
+fn selection(
+    names: &[(String, u64)],
+    fields: Vec<(String, String)>,
+) -> Result<(Projects, bool), StatusCode> {
+    let mut ids = std::collections::HashSet::new();
+    let mut confirmed = false;
+    for (key, value) in fields {
+        match key.as_str() {
+            "project" => {
+                let id = value.parse::<u64>().map_err(|_| StatusCode::BAD_REQUEST)?;
+                if !ids.insert(id) {
+                    return Err(StatusCode::BAD_REQUEST);
+                }
+            }
+            "confirm" if !confirmed && value == "yes" => confirmed = true,
+            _ => return Err(StatusCode::BAD_REQUEST),
+        }
+    }
+    let choices = names
+        .iter()
+        .filter(|(_, id)| ids.remove(id))
+        .cloned()
+        .collect();
+    if !ids.is_empty() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok((choices, confirmed))
+}
+
 async fn choose(State(s): State<Setup>, Form(fields): Form<Vec<(String, String)>>) -> Response {
     let Ok(app) = s.registration() else {
         return StatusCode::FORBIDDEN.into_response();
@@ -277,23 +312,19 @@ async fn choose(State(s): State<Setup>, Form(fields): Form<Vec<(String, String)>
     let Ok((installation, names)) = app.projects().await else {
         return page("Access changed", "Go back and refresh your projects.");
     };
-    let mut choices = Vec::new();
-    let mut confirmed = false;
-    for (key, value) in fields {
-        match key.as_str() {
-            "project" => {
-                let Some(item) = names.iter().find(|(_, id)| id.to_string() == value) else {
-                    return StatusCode::FORBIDDEN.into_response();
-                };
-                if choices.contains(item) {
-                    return StatusCode::BAD_REQUEST.into_response();
-                }
-                choices.push(item.clone());
-            }
-            "confirm" if value == "yes" => confirmed = true,
-            _ => return StatusCode::FORBIDDEN.into_response(),
+    let (choices, confirmed) = match selection(&names, fields) {
+        Ok(value) => value,
+        Err(StatusCode::FORBIDDEN) => {
+            return page(
+                "Project access changed",
+                &format!(
+                    r#"<p>Review your current projects before connecting.</p><form method="post" action="{}/projects"><button>Refresh projects</button></form>"#,
+                    s.path
+                ),
+            );
         }
-    }
+        Err(status) => return status.into_response(),
+    };
     if choices.is_empty() {
         return picker(&names, &s.path);
     }
@@ -424,6 +455,44 @@ pub(crate) async fn connect(root: PathBuf, org: Option<String>, desktop: bool) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn bulk_review_keeps_only_the_requested_projects() {
+        use axum::extract::FromRequest;
+        let names = vec![
+            ("example/alpha".into(), 1),
+            ("example/beta".into(), 2),
+            ("example/new".into(), 3),
+        ];
+        let request = Request::builder()
+            .method("POST")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(axum::body::Body::from("project=2&project=1"))
+            .unwrap();
+        let Form(mut fields) = Form::<Vec<(String, String)>>::from_request(request, &())
+            .await
+            .unwrap();
+        let (choices, confirmed) = selection(&names, fields.clone()).unwrap();
+        assert!(!confirmed);
+        assert_eq!(choices, names[..2]);
+        let response = review(&choices, "/setup");
+        let bytes = axum::body::to_bytes(response.into_body(), 16000)
+            .await
+            .unwrap();
+        let html = std::str::from_utf8(&bytes).unwrap();
+        assert!(html.contains("Projects selected <b>2</b>"));
+        assert!(!html.contains("example/new"));
+        fields.push(("confirm".into(), "yes".into()));
+        assert_eq!(selection(&names, fields.clone()).unwrap(), (choices, true));
+        assert_eq!(
+            selection(&names[1..], fields.clone()).unwrap_err(),
+            StatusCode::FORBIDDEN
+        );
+        fields.push(("project".into(), "2".into()));
+        assert_eq!(
+            selection(&names, fields).unwrap_err(),
+            StatusCode::BAD_REQUEST
+        );
+    }
     #[test]
     fn starter_preserves_exact_file_and_escapes_branch() {
         let preview = starter(
