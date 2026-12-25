@@ -2,7 +2,7 @@
   let {running=false,passed=false}:{running?:boolean;passed?:boolean}=$props()
 </script>
 
-<svg class:running viewBox="0 0 350 250" aria-hidden="true">
+<svg class={{running}} viewBox="0 0 350 250" aria-hidden="true">
   <defs>
     <linearGradient id="edge"><stop stop-color="#b6b8b5"/><stop offset=".48" stop-color="#e4e5e1"/><stop offset=".55" stop-color="#caccce"/><stop offset="1" stop-color="#919795"/></linearGradient>
     <linearGradient id="case" x2="1" y2="1"><stop stop-color="white"/><stop offset="1" stop-color="#dcdfdd"/></linearGradient>

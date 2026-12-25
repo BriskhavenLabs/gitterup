@@ -83,6 +83,8 @@ struct Job {
     runner_id: Option<u64>,
     result: Option<String>,
     detail: Option<String>,
+    #[serde(default)]
+    step_name: Option<String>,
     cleanup: String,
 }
 impl Job {
@@ -99,6 +101,7 @@ impl Job {
             runner_id: None,
             result: None,
             detail: None,
+            step_name: None,
             cleanup: "pending".into(),
         }
     }
@@ -182,6 +185,7 @@ impl Manager {
         let mut cancelled = false;
         let mut exited = None;
         let mut failures = 0;
+        let mut refreshed = None;
         loop {
             ensure!(
                 start.elapsed()
@@ -217,6 +221,9 @@ impl Manager {
             j.run_id = Some(id);
             self.save(j)?;
             if run["status"] == "completed" {
+                if run["conclusion"] == "success" || run["conclusion"] == "failure" {
+                    j.step_name = self.gh.progress(j).await?;
+                }
                 j.result = Some(run["conclusion"].as_str().unwrap_or("unknown").into());
                 if let Some(mut process) = listener.take() {
                     let _ = tokio::time::timeout(Duration::from_secs(8), process.wait()).await;
@@ -238,6 +245,15 @@ impl Manager {
                 listener = Some(machine::listen(&j.name, config).await?);
             }
             if !cancelled {
+                if run["status"] == "in_progress"
+                    && refreshed
+                        .is_none_or(|last: Instant| last.elapsed() >= Duration::from_secs(8))
+                {
+                    if let Ok(step) = self.gh.progress(j).await {
+                        j.step_name = step;
+                    }
+                    refreshed = Some(Instant::now());
+                }
                 self.step(
                     j,
                     if run["status"] == "in_progress" {
@@ -306,6 +322,13 @@ impl Manager {
                         self.gh.cancel(id).await?
                     } else {
                         j.result = run["conclusion"].as_str().map(String::from);
+                        if j.result.as_deref() == Some("success")
+                            && self.gh.progress(&j).await.is_err()
+                        {
+                            j.result = Some("error".into());
+                            j.detail =
+                                Some("Could not verify which computer ran this check".into());
+                        }
                     }
                 }
                 j.result.get_or_insert("interrupted".into());

@@ -63,3 +63,9 @@ After building the manager and interface above, run `npm ci` and `npm run build`
 Start `gitterup serve --desktop --port 0` with the default data directory. Then launch the desktop application. It reads a private address from the local application data directory. Keep this file private. The manager runs independently of the window. Closing the window does not stop a check. An existing GitHub CLI login can supply the manager credential when you set `GITTERUP_GH_USER` to the intended GitHub login. This takes precedence over `GH_TOKEN`.
 
 The experimental `worker` command consumes exactly one registration from a trusted management pipe on standard input. It requires its own prepared image and never needs the manager's API credential. The operator must verify the run and registration at the manager after the worker exits. Do not accept registrations from unknown sources.
+
+## Check the project itself
+
+For this application's own private development repository, **Project code** runs the reviewed [project workflow](.github/workflows/gitterup-project.yml) against the default branch. It reads the source, builds the interface and runs the Rust tests and manager build without publishing or deploying. It requires trusted source and trusted dependencies. **This computer** runs the smaller machine check without reading your project files.
+
+Run `gitterup run --scenario project` for the terminal equivalent. The manager verifies the workflow file, dispatched revision, job count, runner name and registration ID before reporting success. These are result checks. Restrict access to trusted repositories and collaborators before execution.

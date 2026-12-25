@@ -178,6 +178,14 @@ impl Github {
         );
         Ok(Some(run))
     }
+    /// Check that the single job for this run belongs to our registration.
+    /// Returns the active or failed step name. Rejects mismatched worker IDs and names.
+    pub(crate) async fn progress(&self, job: &Job) -> Result<Option<String>> {
+        let id = job.run_id.context("Missing workflow run")?;
+        let jobs = self.get(&format!("/actions/runs/{id}/jobs")).await?;
+        assignment(job, &jobs)
+    }
+
     /// Register a one-job worker. Return its numeric ID and private registration or an API error.
     pub(crate) async fn registration(&self, name: &str) -> Result<(u64, String)> {
         let v=self.request(Method::POST,"/actions/runners/generate-jitconfig",
@@ -247,4 +255,39 @@ fn repository_paths() {
     ] {
         assert!(!valid_repo(bad))
     }
+}
+
+fn assignment(job: &Job, reply: &Value) -> Result<Option<String>> {
+    let jobs = reply["jobs"].as_array().context("Missing workflow jobs")?;
+    ensure!(
+        jobs.len() == 1 && reply["total_count"] == 1,
+        "Expected one job for this check"
+    );
+    let actual = &jobs[0];
+    ensure!(
+        job.runner_id.is_some()
+            && actual["runner_id"].as_u64() == job.runner_id
+            && actual["runner_name"] == job.name,
+        "Could not verify which computer ran the check"
+    );
+    Ok(actual["steps"]
+        .as_array()
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|step| step["conclusion"] == "failure" || step["status"] == "in_progress")
+        })
+        .and_then(|step| step["name"].as_str())
+        .map(str::to_owned))
+}
+
+#[test]
+fn verify_assignment() {
+    let mut job = Job::new("demo/project", Scenario::Project);
+    job.runner_id = Some(18);
+    let mut v = json!({"total_count":1,"jobs":[{"runner_name":job.name,"runner_id":18,"steps":[{"name":"Build","status":"in_progress"}]}]});
+    assert_eq!(assignment(&job, &v).unwrap().as_deref(), Some("Build"));
+    v["jobs"][0]["runner_id"] = json!(19);
+    assert!(assignment(&job, &v).is_err());
+    assert!(assignment(&job, &json!({"total_count":0,"jobs":[]})).is_err());
 }
