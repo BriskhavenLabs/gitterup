@@ -3,7 +3,26 @@
   "productName": "GitterUp",
   "version": "0.1.0",
   "identifier": "app.gitterup.desktop",
-  "build": {"frontendDist":"../ui/dist"},
-  "app": {"windows":[],"security":{"csp":"default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'"}},
-  "bundle": {"active":true,"targets":["app"],"icon":["icons/icon.png","icons/icon.icns"]}
+  "build": {
+    "frontendDist": "../ui/dist"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; connect-src 'self' ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "app"
+    ],
+    "icon": [
+      "icons/icon.png",
+      "icons/icon.icns"
+    ],
+    "resources": {
+      "../target/release/gitterup": "gitterup"
+    }
+  }
 }

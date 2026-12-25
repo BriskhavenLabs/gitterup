@@ -2,4 +2,7 @@ import { mount } from 'svelte'
 import '@fontsource-variable/manrope'
 import './style.css'
 import App from './App.svelte'
-mount(App, {target:document.getElementById('app')!})
+const target=document.getElementById("app")!
+if(new URLSearchParams(location.search).has("welcome")){
+  import("./Welcome.svelte").then(({default:Welcome})=>mount(Welcome,{target}))
+}else{mount(App,{target})}

@@ -27,6 +27,7 @@ use uuid::Uuid;
 
 #[derive(Clone)]
 struct Setup {
+    desktop: bool,
     host: String,
     root: PathBuf,
     path: String,
@@ -245,6 +246,12 @@ async fn choose(State(s): State<Setup>, Form(choice): Form<Choice>) -> Response 
         );
     }
     s.done.notify_one();
+    if s.desktop {
+        return page(
+            "Project connected",
+            "Return to GitterUp to finish setting up your Mac.",
+        );
+    }
     page(
         "Project connected",
         &format!(
@@ -256,7 +263,7 @@ async fn choose(State(s): State<Setup>, Form(choice): Form<Choice>) -> Response 
 
 /// Serve local onboarding for a personal account or organization for ten minutes.
 /// Return startup, storage or networking errors. No browser is opened automatically.
-pub(crate) async fn connect(root: PathBuf, org: Option<String>) -> Result<()> {
+pub(crate) async fn connect(root: PathBuf, org: Option<String>, desktop: bool) -> Result<()> {
     ensure!(
         cfg!(target_os = "macos"),
         "Guided setup requires macOS Keychain"
@@ -264,6 +271,7 @@ pub(crate) async fn connect(root: PathBuf, org: Option<String>) -> Result<()> {
     ensure!(org.as_deref().is_none_or(safe), "Invalid organization");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let s = Setup {
+        desktop,
         host: listener.local_addr()?.to_string(),
         path: format!("/{}", Uuid::new_v4().simple()),
         state: Uuid::new_v4().simple().to_string(),
@@ -282,10 +290,12 @@ pub(crate) async fn connect(root: PathBuf, org: Option<String>) -> Result<()> {
             "This data folder is connected to another account"
         );
     }
-    println!(
-        "Open this private link on this computer within ten minutes\nhttp://{}{}",
-        s.host, s.path
-    );
+    let intro = if desktop {
+        ""
+    } else {
+        "Open this private link on this computer within ten minutes\n"
+    };
+    println!("{intro}http://{}{}", s.host, s.path);
     let expires = s.expires;
     let done = s.done.clone();
     let router = Router::new()
@@ -308,6 +318,7 @@ mod tests {
     use super::*;
     fn setup() -> Setup {
         Setup {
+            desktop: false,
             host: "127.0.0.1:45678".into(),
             path: "/setup".into(),
             root: std::env::temp_dir().join(Uuid::new_v4().to_string()),

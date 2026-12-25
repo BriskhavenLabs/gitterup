@@ -772,6 +772,7 @@ dependencies = [
  "anyhow",
  "axum",
  "clap",
+ "data-encoding",
  "dirs",
  "fs2",
  "jsonwebtoken",

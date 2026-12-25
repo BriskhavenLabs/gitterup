@@ -18,9 +18,21 @@ fn lima() -> Command {
     cmd
 }
 
+/// Generate a compact guest name for Lima’s limited socket paths. No arguments or errors.
+pub(crate) fn guest_name() -> String {
+    let id = uuid::Uuid::new_v4();
+    let suffix = data_encoding::BASE32_NOPAD.encode(&id.as_bytes()[..12]);
+    format!("gu-{}", suffix.to_ascii_lowercase())
+}
+
 fn valid(name: &str) -> bool {
-    name.strip_prefix("gu-")
-        .is_some_and(|id| id.len() == 24 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+    name.strip_prefix("gu-").is_some_and(|id| match id.len() {
+        24 => id.bytes().all(|b| b.is_ascii_hexdigit()),
+        20 => id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b)),
+        _ => false,
+    })
 }
 
 async fn exists(name: &str) -> Result<bool> {
@@ -36,6 +48,11 @@ async fn exists(name: &str) -> Result<bool> {
     Ok(String::from_utf8(out.stdout)?
         .lines()
         .any(|row| row == name))
+}
+
+/// Report whether the default template exists. Return Lima inspection failures.
+pub(crate) async fn has_base() -> Result<bool> {
+    exists("gitterup-base").await
 }
 
 /// Check image presence and basic host requirements before attempting to clone.
@@ -124,6 +141,8 @@ pub(crate) async fn dispose(name: &str) -> Result<()> {
 #[test]
 fn rejects_other_guests() {
     assert!(valid("gu-1234567890abcdefabcdef12"));
+    assert!(valid(&guest_name()));
+    assert_eq!(guest_name().len(), 23);
     for s in [
         "--all",
         "base",
@@ -137,7 +156,27 @@ fn rejects_other_guests() {
 
 /// Create a new, unmounted Linux template. Returns an error without replacing an existing image.
 pub(crate) async fn init() -> Result<()> {
-    let image = "gitterup-base";
+    create_image("gitterup-base").await
+}
+
+/// Provision an isolated staging guest with a unique name. If installation succeeds,
+/// clone it into the unused default image slot. The caller owns staging cleanup.
+pub(crate) async fn stage_image(name: &str) -> Result<()> {
+    available(name).await?;
+    create_image(name).await?;
+    ensure!(
+        !has_base().await?,
+        "Another setup already prepared an image."
+    );
+    let result = timeout(
+        Duration::from_secs(120),
+        lima().args(["clone", name, "gitterup-base"]).status(),
+    )
+    .await??;
+    ensure!(result.success(), "Could not save the prepared image.");
+    Ok(())
+}
+async fn create_image(image: &str) -> Result<()> {
     ensure!(
         cfg!(all(target_os = "macos", target_arch = "aarch64")),
         "The first image requires Apple Silicon"
@@ -158,7 +197,7 @@ pub(crate) async fn init() -> Result<()> {
             .args([
                 "start",
                 "-y",
-                "--name=gitterup-base",
+                &format!("--name={image}"),
                 "--cpus=3",
                 "--memory=5",
                 "--disk=36",
@@ -225,7 +264,7 @@ pub(crate) async fn one_job(image: &str) -> Result<()> {
                 .all(|c| c.is_ascii_alphanumeric() || b"+/=".contains(&c)),
         "Invalid one-job registration"
     );
-    let guest = format!("gu-{:.24}", uuid::Uuid::new_v4().simple().to_string());
+    let guest = guest_name();
     eprintln!("Preparing guest {guest}");
     let task = async {
         prepare(image, &guest).await?;

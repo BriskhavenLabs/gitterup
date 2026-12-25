@@ -6,7 +6,18 @@ Run a GitHub Actions check on your own computer. Follow the result and watch the
 
 The first working path is a **private machine check** on an Apple Silicon Mac. It compiles a tiny C program on a disposable Ubuntu ARM64 virtual machine. It does not check out your code, publish an artifact, approve changes or deploy anything. The local Rust manager can serve a Svelte dashboard and keeps recent results in SQLite. Closing the dashboard leaves the service running.
 
-This is an early developer build. Guided setup and additional platforms are still in development.
+This is an early developer build. The Mac app includes the manager. Additional platforms and guided pairing are still in development.
+
+## First Mac
+
+Open **GitterUp** and choose **Get started**. The app checks your Mac before downloading anything. This preview requires an Apple Silicon Mac with virtualization, at least four cores, 8 GiB of memory and 24 GiB of free space. It uses Lima to start isolated Linux computers. If Lima is missing and Homebrew is available, **Prepare this Mac** installs Lima through Homebrew. Without either tool, install Lima before continuing.
+
+1. Choose **Prepare this Mac** to download Ubuntu and the build tools. If you already have the default image, **Verify this Mac** tests a copy. Setup removes the temporary computer when the test ends.
+2. Choose your personal GitHub account or enter an organization name. **Open default browser** starts the private GitHub App setup. Review the permissions and choose only a trusted private project with the [machine check](.github/workflows/gitterup-check.yml) already installed. See the connection notes below.
+3. Return to the app. **Start at login and open** saves the manager and registers it as a background service for your Mac login. Closing the window leaves it running. New installations start with automatic checks off.
+4. Choose **Git it up!** to check your computer. Expand the result to verify cleanup.
+
+The browser handoff and first GitHub authorization still need a complete live trial. The preview requires a prepared repository and has no public download.
 
 ## Build from source
 
@@ -58,12 +69,13 @@ cargo clippy --locked --all-targets -- -D warnings
 cd ui
 npx playwright install chromium
 npm run build
+node check-welcome.mjs
 node check-dashboard.mjs
 node check-setup.mjs
 node check-live.mjs
 ```
 
-`check-dashboard.mjs` exercises a phone and desktop view with simulated job events. It needs no credentials or virtual machines. `check-setup.mjs` tests local forms on macOS without connecting to GitHub. `check-live.mjs` dispatches a real check using the configured private repository. It verifies request authentication, mode switching, duplicate prevention, dashboard reconnection, a narrow screen and completed cleanup. To run the same browser test against the project workflow in a trusted development copy of GitterUp, use `node check-live.mjs --project`. To exercise failure and cancellation reporting, use `gitterup run --scenario failure` or `gitterup run --scenario cancellation`. These deliberately produce unsuccessful checks and a nonzero exit status.
+`check-welcome.mjs` simulates the first-run screens without installing anything. `check-dashboard.mjs` exercises a phone and desktop view with simulated job events. It needs no credentials or virtual machines. `check-setup.mjs` tests local forms on macOS without connecting to GitHub. `check-live.mjs` dispatches a real check using the configured private repository. It verifies request authentication, mode switching, duplicate prevention, dashboard reconnection, a narrow screen and completed cleanup. To run the same browser test against the project workflow in a trusted development copy of GitterUp, use `node check-live.mjs --project`. To exercise failure and cancellation reporting, use `gitterup run --scenario failure` or `gitterup run --scenario cancellation`. These deliberately produce unsuccessful checks and a nonzero exit status.
 
 ## Limits
 
@@ -73,9 +85,11 @@ node check-live.mjs
 
 ## macOS desktop preview
 
-After building the manager and interface above, run `npm ci` and `npm run build` in `desktop/`. This produces a development application in the Tauri release bundle directory. For a local development build, sign your copy of the bundle before running it. This preview has no public installer or distributed signing identity.
+After building the release manager and interface above, run `npm ci` and `npm run build` in `desktop/`. This produces a development application in the Tauri release bundle directory. For a local development build, sign your copy of the bundle before running it. This preview has no public installer or distributed signing identity.
 
-Start `gitterup serve --desktop --port 0` with the default data directory. Then launch the desktop application. It reads a private address from the local application data directory. Keep this file private. The manager runs independently of the window. Closing the window does not stop a check. An existing GitHub CLI login can supply the manager credential when you set `GITTERUP_GH_USER` to the intended GitHub login. This takes precedence over `GH_TOKEN`.
+Run `cargo test --release --locked` in `desktop/` to test address handling, login configuration and preservation of existing binaries. The optional `cargo test --release --locked isolated_login_service -- --ignored` starts and restarts a temporary login service with fictional project metadata. Run this only in a macOS graphical login. The test leaves the normal manager alone.
+
+To use an existing developer connection, start `gitterup serve --desktop --port 0` with the default data directory. Then launch the desktop application. It reads a private address from the local application data directory. Keep this file private. The manager runs independently of the window. Closing the window does not stop a check. An existing GitHub CLI login can supply the manager credential when you set `GITTERUP_GH_USER` to the intended GitHub login. This takes precedence over `GH_TOKEN`.
 
 The experimental `worker` command consumes exactly one registration from a trusted management pipe on standard input. It requires its own prepared image and never needs the manager's API credential. The operator must verify the run and registration at the manager after the worker exits. Do not accept registrations from unknown sources.
 

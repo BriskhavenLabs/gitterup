@@ -1,5 +1,25 @@
 {
- "name":"gitterup-ui","private":true,"type":"module",
- "scripts":{"build":"vite build","check":"svelte-check --tsconfig ./tsconfig.json","dev":"vite"},
- "devDependencies":{"svelte":"^5","@sveltejs/vite-plugin-svelte":"latest","vite":"latest","typescript":"^5","svelte-check":"^4","@tailwindcss/vite":"^4","tailwindcss":"^4","@lucide/svelte":"latest","@fontsource-variable/manrope":"latest","playwright":"latest"}
+ "name": "gitterup-ui",
+ "private": true,
+ "type": "module",
+ "scripts": {
+  "build": "vite build",
+  "check": "svelte-check --tsconfig ./tsconfig.json",
+  "dev": "vite"
+ },
+ "devDependencies": {
+  "@fontsource-variable/manrope": "latest",
+  "@lucide/svelte": "latest",
+  "@sveltejs/vite-plugin-svelte": "latest",
+  "@tailwindcss/vite": "^4",
+  "playwright": "latest",
+  "svelte": "^5",
+  "svelte-check": "^4",
+  "tailwindcss": "^4",
+  "typescript": "^5",
+  "vite": "latest"
+ },
+ "dependencies": {
+  "@tauri-apps/api": "^2.13.0"
+ }
 }

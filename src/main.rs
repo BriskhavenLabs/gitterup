@@ -3,6 +3,7 @@ mod connection;
 mod github;
 mod link;
 mod machine;
+mod preflight;
 mod server;
 mod setup;
 mod watch;
@@ -34,6 +35,11 @@ struct Options {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Check hardware and optionally prepare and verify the default image.
+    Preflight {
+        #[arg(long)]
+        prepare: bool,
+    },
     /// Send a new worker identity through a trusted pipe.
     Invite {
         #[arg(long)]
@@ -49,6 +55,8 @@ enum Action {
     Connect {
         #[arg(long)]
         org: Option<String>,
+        #[arg(long)]
+        desktop: bool,
     },
     /// Prepare a clean Linux image for this Mac.
     Init,
@@ -120,7 +128,7 @@ struct Job {
 impl Job {
     fn new(project: &str, scenario: Scenario) -> Self {
         Self {
-            name: format!("gu-{:.24}", Uuid::new_v4().simple().to_string()),
+            name: machine::guest_name(),
             project: project.into(),
             scenario,
             stage: "checking".into(),
@@ -468,6 +476,9 @@ async fn main() -> Result<()> {
         .or_else(|| dirs::data_local_dir().map(|p| p.join("gitterup")))
         .context("Choose a data directory")?;
     std::fs::create_dir_all(&root)?;
+    if matches!(opts.command, Action::Preflight { prepare: false }) {
+        return preflight::run(&root, false).await;
+    }
     let status = matches!(opts.command, Action::Status);
     let lock = std::fs::OpenOptions::new()
         .read(true)
@@ -479,13 +490,14 @@ async fn main() -> Result<()> {
         fs2::FileExt::try_lock_exclusive(&lock).context("Another manager is already running")?;
     }
     match opts.command {
+        Action::Preflight { prepare } => return preflight::run(&root, prepare).await,
         Action::Invite { listen, name } => return link::invite(&root, listen, name),
         Action::Join => return link::join(&root).await,
         Action::Agent => return link::agent(&root, &opts.image).await,
         _ => (),
     }
-    if let Action::Connect { org } = opts.command {
-        return setup::connect(root, org).await;
+    if let Action::Connect { org, desktop } = opts.command {
+        return setup::connect(root, org, desktop).await;
     }
     let (project, gh) = if opts.project.is_empty() {
         let selected = connection::Selection::load(&root)?;
@@ -530,7 +542,8 @@ async fn main() -> Result<()> {
         active: Default::default(),
     };
     match opts.command {
-        Action::Invite { .. }
+        Action::Preflight { .. }
+        | Action::Invite { .. }
         | Action::Join
         | Action::Agent
         | Action::Connect { .. }

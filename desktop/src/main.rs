@@ -1,37 +1,443 @@
-//! A small native window for the local manager. Closing it leaves running jobs alone.
-use tauri::{WebviewUrl, WebviewWindowBuilder};
+//! Open the existing dashboard, or guide the owner through a first installation.
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
-fn dashboard() -> Result<tauri::Url, Box<dyn std::error::Error>> {
-    let root = dirs::data_local_dir().ok_or("Local application data is unavailable")?;
-    let address = std::fs::read_to_string(root.join("gitterup/dashboard.url"))?;
+const LABEL: &str = "app.gitterup.manager";
+const PATH: &str = "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+
+fn root() -> Result<PathBuf> {
+    Ok(dirs::data_local_dir()
+        .context("Cannot open Application Support")?
+        .join("gitterup"))
+}
+fn local(address: &str, setup: bool) -> Result<tauri::Url> {
     let url = tauri::Url::parse(address.trim())?;
-    if url.scheme() != "http"
-        || url.host_str() != Some("127.0.0.1")
-        || url.port().is_none()
-        || url.path() != "/"
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || !url
-            .fragment()
-            .is_some_and(|v| v.len() == 32 && v.bytes().all(|c| c.is_ascii_hexdigit()))
-    {
-        return Err("Invalid dashboard location".into());
-    }
+    let secret = if setup {
+        url.path().trim_start_matches('/')
+    } else {
+        url.fragment().unwrap_or_default()
+    };
+    ensure!(
+        url.scheme() == "http"
+            && url.host_str() == Some("127.0.0.1")
+            && url.port().is_some()
+            && url.query().is_none()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && (if setup {
+                url.fragment().is_none()
+            } else {
+                url.path() == "/"
+            })
+            && secret.len() == 32
+            && secret.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Invalid local address"
+    );
     Ok(url)
 }
+fn dashboard(root: &Path) -> Result<tauri::Url> {
+    let url = local(&fs::read_to_string(root.join("dashboard.url"))?, false)?;
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], url.port().unwrap()));
+    std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300))?;
+    Ok(url)
+}
+fn show(app: &tauri::AppHandle, url: tauri::Url) -> Result<()> {
+    let origin = url.origin();
+    WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+        .title("GitterUp")
+        .inner_size(1000., 770.)
+        .min_inner_size(380., 560.)
+        .on_navigation(move |target| target.origin() == origin)
+        .build()?;
+    Ok(())
+}
+fn manager(file: &Path, dir: &Path) -> Command {
+    let mut cmd = Command::new(file);
+    cmd.env("PATH", PATH)
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .env_remove("GITTERUP_PROJECT")
+        .env_remove("GITTERUP_GH_USER")
+        .env_remove("GITTERUP_IMAGE")
+        .arg("--data")
+        .arg(dir)
+        .stdin(Stdio::null());
+    cmd
+}
+fn install_binary(source: &Path, dir: &Path) -> Result<PathBuf> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let folder = dir.join("bin");
+    fs::create_dir_all(&folder)?;
+    let path = folder.join("gitterup");
+    let bytes = fs::read(source)?;
+    if path.exists() {
+        ensure!(
+            fs::read(&path)? == bytes,
+            "Another GitterUp version is installed. It was left unchanged."
+        );
+    } else {
+        let mut f = fs::OpenOptions::new()
+            .mode(0o700)
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+    }
+    Ok(path)
+}
+fn service(dir: &Path) -> Result<Vec<u8>> {
+    let file = dir.join("bin/gitterup");
+    let config = json!({
+        "Label":LABEL,"ProgramArguments":[file,"--data",dir,"serve","--desktop","--port","0"],
+        "EnvironmentVariables":{"PATH":PATH},"RunAtLoad":true,"KeepAlive":true,
+        "ThrottleInterval":15,"StandardErrorPath":dir.join("manager.log")
+    });
+    let mut bytes = Vec::new();
+    plist::to_writer_xml(&mut bytes, &config)?;
+    Ok(bytes)
+}
+fn start(dir: &Path) -> Result<tauri::Url> {
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Ok(url) = dashboard(dir) {
+        return Ok(url);
+    }
+    ensure!(
+        dir.join("project.json").is_file(),
+        "Connect a project first."
+    );
+    let folder = dirs::home_dir()
+        .context("Home folder unavailable")?
+        .join("Library/LaunchAgents");
+    fs::create_dir_all(&folder)?;
+    let path = folder.join(format!("{LABEL}.plist"));
+    let bytes = service(dir)?;
+    if path.exists() {
+        ensure!(
+            fs::read(&path)? == bytes,
+            "An existing login service needs attention. It was left unchanged."
+        );
+    } else {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+    }
+    let uid = String::from_utf8(Command::new("/usr/bin/id").arg("-u").output()?.stdout)?;
+    let domain = format!("gui/{}", uid.trim());
+    let target = format!("{domain}/{LABEL}");
+    let mut launch = Command::new("/bin/launchctl");
+    if Command::new("/bin/launchctl")
+        .args(["print", &target])
+        .output()?
+        .status
+        .success()
+    {
+        launch.args(["kickstart", &target]);
+    } else {
+        launch.args(["bootstrap", &domain]).arg(path);
+    }
+    ensure!(
+        launch.status()?.success(),
+        "Allow GitterUp in System Settings under Login Items, then retry."
+    );
+    for _ in 0..100 {
+        if let Ok(url) = dashboard(dir) {
+            return Ok(url);
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    bail!("The manager hasn’t started yet. Check Login Items in System Settings and retry.")
+}
+
+#[derive(Default)]
+struct Setup {
+    child: Option<Child>,
+    verified: bool,
+}
+impl Setup {
+    fn stop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+    fn action(
+        &mut self,
+        action: &str,
+        org: Option<String>,
+        dir: &Path,
+        source: &Path,
+    ) -> Result<Value> {
+        match action {
+            "inspect" => {
+                let result = manager(source, dir).arg("preflight").output()?;
+                ensure!(
+                    result.status.success(),
+                    "Cannot inspect this Mac. Check that Lima can start and retry."
+                );
+                Ok(serde_json::from_slice(&result.stdout)?)
+            }
+            "prepare" => {
+                let result = manager(source, dir)
+                    .args(["preflight", "--prepare"])
+                    .output()?;
+                if !result.status.success() {
+                    let error = String::from_utf8_lossy(&result.stderr);
+                    let reason = error
+                        .lines()
+                        .find_map(|line| line.strip_prefix("Error: "))
+                        .unwrap_or("Check disk space and your connection, then retry.");
+                    bail!("{reason}")
+                }
+                self.verified = true;
+                Ok(
+                    json!({"connected":dir.join("project.json").is_file(),"registered":dir.join("app.json").is_file()}),
+                )
+            }
+            "connect" => {
+                ensure!(self.verified, "Verify this computer first.");
+                self.stop();
+                let binary = install_binary(source, dir)?;
+                let mut cmd = manager(&binary, dir);
+                cmd.args(["connect", "--desktop"]);
+                if let Some(name) = org {
+                    ensure!(
+                        !name.is_empty()
+                            && name.len() <= 39
+                            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+                        "Enter the organization name only."
+                    );
+                    cmd.args(["--org", &name]);
+                }
+                let mut child = cmd.stdout(Stdio::piped()).spawn()?;
+                let mut line = String::new();
+                let mut reader = BufReader::new(
+                    child
+                        .stdout
+                        .take()
+                        .context("Couldn’t start the connection")?,
+                );
+                self.child = Some(child);
+                reader.read_line(&mut line)?;
+                let url = local(&line, true)
+                    .context("Couldn’t start setup. Close other setup windows and retry.")?;
+                // The owner clicked the button naming the browser handoff.
+                ensure!(
+                    Command::new("/usr/bin/open")
+                        .arg(url.as_str())
+                        .status()?
+                        .success(),
+                    "Open your default browser and retry."
+                );
+                Ok(Value::Null)
+            }
+            "connected" => {
+                let running = if let Some(child) = self.child.as_mut() {
+                    child.try_wait()?.is_none()
+                } else {
+                    false
+                };
+                Ok(
+                    json!({"connected":!running && dir.join("project.json").is_file(),"running":running}),
+                )
+            }
+            _ => bail!("Unknown setup step"),
+        }
+    }
+}
+impl Drop for Setup {
+    fn drop(&mut self) {
+        self.stop()
+    }
+}
+type Shared = Arc<Mutex<Setup>>;
+
+#[tauri::command]
+async fn first_run(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Shared>,
+    action: String,
+    org: Option<String>,
+) -> Result<Value, String> {
+    if window.label() != "welcome" {
+        return Err("Open the setup window first".into());
+    }
+    let setup = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<Value> {
+        let dir = root()?;
+        let source = window.app_handle().path().resource_dir()?.join("gitterup");
+        let mut guard = setup
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Reopen setup and retry."))?;
+        if action == "start" || action == "reopen" {
+            let url = if action == "start" {
+                ensure!(guard.verified, "Verify this computer first.");
+                install_binary(&source, &dir)?;
+                start(&dir)?
+            } else {
+                dashboard(&dir).context("The manager is still unavailable.")?
+            };
+            show(window.app_handle(), url)?;
+            window.close()?;
+            return Ok(Value::Null);
+        }
+        guard.action(&action, org, &dir, &source)
+    })
+    .await
+    .map_err(|_| "Setup stopped. Reopen the app and retry.".to_string())?
+    .map_err(|e| e.to_string())
+}
+
 fn main() {
     tauri::Builder::default()
+        .manage(Shared::default())
+        .invoke_handler(tauri::generate_handler![first_run])
         .setup(|app| {
-            let url = dashboard()?;
-            let origin = url.origin();
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
-                .title("GitterUp")
-                .inner_size(1000., 770.)
+            let dir = root()?;
+            if let Ok(url) = dashboard(&dir) {
+                show(app.handle(), url)?;
+            } else {
+                WebviewWindowBuilder::new(
+                    app,
+                    "welcome",
+                    WebviewUrl::App("index.html?welcome".into()),
+                )
+                .title("Set up GitterUp")
+                .inner_size(940., 740.)
                 .min_inner_size(380., 560.)
-                .on_navigation(move |target| target.origin() == origin)
+                .on_navigation(|target| {
+                    target.scheme() == "tauri" && target.host_str() == Some("localhost")
+                })
                 .build()?;
+            }
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("Start the local GitterUp manager before opening the desktop");
+        .expect("Unable to open GitterUp");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_expected_local_links() {
+        let key = "a".repeat(32);
+        assert!(local(&format!("http://127.0.0.1:8765/#{key}"), false).is_ok());
+        assert!(local(&format!("http://127.0.0.1:8765/{key}"), true).is_ok());
+        assert!(local(&format!("http://127.0.0.1:8765/{key}"), false).is_err());
+        assert!(local(&format!("http://example.org:8765/#{key}"), false).is_err());
+        assert!(local("http://127.0.0.1:8765/#short", false).is_err());
+    }
+    #[test]
+    fn launch_agent_uses_separate_arguments() {
+        let dir = Path::new("/Example/Folder with spaces");
+        let bytes = service(dir).unwrap();
+        let config: Value = plist::from_bytes(&bytes).unwrap();
+        assert_eq!(config["ProgramArguments"][2], dir.to_str().unwrap());
+        assert_eq!(config["ProgramArguments"][3], "serve");
+        assert_eq!(config["RunAtLoad"], true);
+        assert_eq!(config["EnvironmentVariables"], json!({"PATH":PATH}));
+    }
+    #[test]
+    fn existing_binaries_are_preserved() {
+        let dir = std::env::temp_dir().join(format!("gu-binary-test-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("source");
+        fs::write(&file, b"first").unwrap();
+        let destination = install_binary(&file, &dir).unwrap();
+        assert_eq!(install_binary(&file, &dir).unwrap(), destination);
+        fs::write(&file, b"second").unwrap();
+        assert!(install_binary(&file, &dir).is_err());
+        assert_eq!(fs::read(&destination).unwrap(), b"first");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod service_test {
+    use super::*;
+
+    struct TestAgent {
+        target: String,
+    }
+    impl Drop for TestAgent {
+        fn drop(&mut self) {
+            let _ = Command::new("/bin/launchctl")
+                .args(["bootout", &self.target])
+                .output();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "Starts a temporary service in the current graphical login"]
+    fn isolated_login_service() {
+        use std::os::unix::fs::DirBuilderExt;
+        let dir = std::env::temp_dir().join(format!("gu-login-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let source = Path::new("../target/release/gitterup");
+        install_binary(source, &dir).unwrap();
+        let sample = json!({"app":{"id":0,"slug":"example","owner":{"login":"example"}},"installation":0,"project":"example/sample"});
+        fs::write(dir.join("project.json"), sample.to_string()).unwrap();
+        let mut settings: Value = plist::from_bytes(&service(&dir).unwrap()).unwrap();
+        let label = format!("app.gitterup.test.{}", std::process::id());
+        settings["Label"] = json!(label);
+        let file = dir.join("test.plist");
+        plist::to_file_xml(&file, &settings).unwrap();
+        let uid = String::from_utf8(
+            Command::new("/usr/bin/id")
+                .arg("-u")
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        let domain = format!("gui/{}", uid.trim());
+        assert!(
+            Command::new("/bin/launchctl")
+                .args(["bootstrap", &domain])
+                .arg(&file)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let agent = TestAgent {
+            target: format!("{domain}/{label}"),
+        };
+        let read = || {
+            for _ in 0..60 {
+                if let Ok(url) = dashboard(&dir) {
+                    return url;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            panic!("Temporary service did not open a dashboard");
+        };
+        let first = read();
+        assert!(
+            Command::new("/bin/launchctl")
+                .args(["kickstart", "-k", &agent.target])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let second = read();
+        assert!(first != second);
+        assert!(dir.join("jobs.sqlite").exists());
+        drop(agent);
+        fs::remove_dir_all(dir).unwrap();
+    }
 }
