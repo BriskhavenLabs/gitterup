@@ -67,6 +67,15 @@ pub(crate) async fn monitor(catalog: Arc<RwLock<Vec<Manager>>>) {
         projects.sort_by_cached_key(|m| turns.priority(&m.project));
         let mut ran = false;
         for manager in projects {
+            match manager.run_waiting() {
+                Ok(true) => {
+                    turns.record(&manager.project);
+                    ran = true;
+                    break;
+                }
+                Ok(false) => (),
+                Err(error) => eprintln!("Could not start waiting check: {error}"),
+            }
             let w = match manager.watch() {
                 Ok(Some(w)) => w,
                 Ok(None) => continue,

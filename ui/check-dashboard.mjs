@@ -25,6 +25,15 @@ try {
       const path=new URL(route.request().url()).pathname
       if(path==='/api/status')return route.fulfill({json:state})
       if(path==='/api/project-setup')return route.fulfill({json:review})
+      if(path==='/api/waiting/project'){
+        assert.deepEqual(route.request().postDataJSON(),{worker:worker.id,local:true})
+        state.waiting={id:'requested',worker:worker.id,local:true,scenario:'project',sha:'abcde12345'}
+        return route.fulfill({json:state.waiting})
+      }
+      if(path==='/api/waiting/requested/cancel'){
+        state.waiting=null
+        return route.fulfill({status:204})
+      }
       calls.push(path)
       if(path==='/api/either/worker-1/project'){
         if(state.occupancy?.local)return route.fulfill({status:409,body:'Neither computer is available.'})
@@ -142,6 +151,13 @@ try {
     await page.getByText(/Waiting for example\/busy/).waitFor()
     const any=button('Test project on either computer')
     assert.ok(await button('Test project').isDisabled())
+    await button('Queue project tests').click()
+    await page.getByText('Project tests waiting · abcde123').waitFor()
+    assert.equal(await button('Queue project tests').count(),0)
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+    await button('Cancel request').click()
+    await button('Queue project tests').waitFor()
+    assert.equal(state.waiting,null)
     await any.click()
     await page.getByText('Neither computer is available.').waitFor()
     assert.equal(await page.getByLabel('Run on').inputValue(),'local')

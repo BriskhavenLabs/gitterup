@@ -7,8 +7,8 @@
   import ProjectSetup from './ProjectSetup.svelte'
   import Machine from './Machine.svelte'
 
-  type Job = {queued_job?:number|null;worker_id:string|null;automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
-  type Snapshot={revision?:number;checksDisabled?:boolean;managerOnly?:boolean;container?:boolean;recovering?:string[];addOrganization?:boolean;desktop?:boolean;paused?:string[];projects?:string[];occupancy?:Record<string,string>;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];watch:{either?:boolean;worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
+  type Job = {waiting_id?:string|null;queued_job?:number|null;worker_id:string|null;automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
+  type Snapshot={waiting?:{id:string;worker:string|null;local:boolean;sha:string;scenario:string}|null;revision?:number;checksDisabled?:boolean;managerOnly?:boolean;container?:boolean;recovering?:string[];addOrganization?:boolean;desktop?:boolean;paused?:string[];projects?:string[];occupancy?:Record<string,string>;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];watch:{either?:boolean;worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
   const token=location.hash.slice(1)||sessionStorage.getItem('session')||''
   if(location.hash){sessionStorage.removeItem('project');sessionStorage.setItem('session',token);history.replaceState(null,'',location.pathname)}
   let scope=locationScope()
@@ -103,6 +103,16 @@
       const computer=either?'either-'+eitherId:remote?'paired':'local'
       await api('watch/'+(data?.watch?'off':(trigger==='queue'?'queue-':'')+computer),'POST')
       eitherId=''
+      update(await (await api('status')).json())
+    }catch(e){error=(e as Error).message}finally{pending=false}
+  }
+  async function queueCheck(){
+    if(!data||!online||pending)return
+    pending=true;error=''
+    try{
+      const waiting=data.waiting
+      if(waiting)await api('waiting/'+waiting.id+'/cancel','POST')
+      else await api('waiting/'+(project?'project':'check'),'POST',{local:!data.managerOnly,worker:data.worker?.id??null})
       update(await (await api('status')).json())
     }catch(e){error=(e as Error).message}finally{pending=false}
   }
@@ -233,6 +243,27 @@
   <p class="pause-note" role="status">{machine || 'This computer'} is paused for all projects. Active checks can finish. Resume to accept new checks.</p>
 {/if}
 {/if}
+{#if data.waiting}
+  <section class="watch" aria-label="Waiting check">
+    <div>
+      <b>{data.waiting.scenario==='project'?'Project tests':'Machine check'} waiting · {data.waiting.sha.slice(0,8)}</b>
+      {#if data.waiting.worker && data.waiting.worker!==data.worker?.id}
+        <p>The paired computer changed. Cancel this request and choose again.</p>
+      {:else}
+        <p>Starts once when {data.waiting.worker?(data.worker?.name+(data.waiting.local?' or this computer':'')):'this computer'} is available. You can close this window.</p>
+      {/if}
+    </div>
+    <button disabled={pending||!online} onclick={queueCheck}>Cancel request</button>
+  </section>
+{:else if !data.checksDisabled && !reviewing && (busy||occupied||paused||offline) && (!data.managerOnly||data.worker)}
+  <section class="watch" aria-label="Queue a check">
+    <div>
+      <b>Run another check when free</b>
+      <p>Queue the current revision once on {data.worker?(data.managerOnly?data.worker.name:data.worker.name+' or this computer'):'this computer'}. If the project changes, the check will stop.</p>
+    </div>
+    <button disabled={pending||!online} onclick={queueCheck}>{project?'Queue project tests':'Queue machine check'}</button>
+  </section>
+{/if}
 {#if data.pairing}<Computers managerOnly={!!data.managerOnly} container={!!data.container} pairing={data.pairing} worker={data.worker} busy={!!(data.worker && data.occupancy?.[data.worker.id])} {token}/>{/if}
 <ProjectAccess project={data.project} disabled={!!data.checksDisabled} {online} canAdd={!!data.addOrganization}
   setEnabled={async enabled=>{
@@ -284,7 +315,7 @@
         <span class={['icon',{bad:!!j.result&&!['success','cancelled'].includes(j.result),neutral:!j.finished||j.result==='cancelled'}]}>
           {#if !j.finished}<LoaderCircle class="motion-safe:animate-spin" size={16}/>{:else if j.result==='success'}<Check size={17}/>{:else if j.result==='cancelled'}<CircleStop size={16}/>{:else}<CircleAlert size={17}/>{/if}
         </span>
-        <span class="item">{j.scenario==='project'?'Project tests':j.scenario==='check'?'Machine check':j.scenario==='failure'?'Failure test':'Cancellation test'}<small>{data.worker?(j.worker_name||'This computer')+' · ':''}{j.queued_job?'GitHub request · ':j.automatic?'Automatic · ':''}{new Date(j.started*1000).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</small></span>
+        <span class="item">{j.scenario==='project'?'Project tests':j.scenario==='check'?'Machine check':j.scenario==='failure'?'Failure test':'Cancellation test'}<small>{data.worker?(j.worker_name||'This computer')+' · ':''}{j.waiting_id?'Queued here · ':j.queued_job?'GitHub request · ':j.automatic?'Automatic · ':''}{new Date(j.started*1000).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</small></span>
         <span>{j.finished?(results[j.result||'']||j.result):progress[j.stage]||'In progress'}</span>
         <span class="duration">{duration(j)}</span><ChevronDown size={16}/>
       </summary>

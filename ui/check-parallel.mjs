@@ -3,7 +3,8 @@
  * to its private dashboard.url in GITTERUP_DASHBOARD and one authorized private
  * development project in GITTERUP_PROJECT. With --cancel-local, stop only the
  * new local build after both are running. With --either, ask the manager to
- * place both one-time checks. Fail on a mismatch or timeout.
+ * place both one-time checks. With --queue, also cancel a waiting request,
+ * then queue and run a third build. Fail on a mismatch or timeout.
  */
 import {chromium} from 'playwright'
 import {readFile} from 'node:fs/promises'
@@ -12,7 +13,8 @@ import assert from 'node:assert/strict'
 
 const project=process.env.GITTERUP_PROJECT
 const cancel=process.argv[2]==='--cancel-local'
-const either=process.argv[2]==='--either'
+const queue=process.argv[2]==='--queue'
+const either=queue||process.argv[2]==='--either'
 assert.ok(process.argv.length===2||(process.argv.length===3&&(cancel||either)))
 assert.ok(project && !project.includes(',') && process.env.GITTERUP_DASHBOARD)
 const url=new URL((await readFile(process.env.GITTERUP_DASHBOARD,'utf8')).trim())
@@ -28,6 +30,7 @@ const initial=await status()
 assert.deepEqual(initial.projects,[project])
 assert.ok(initial.worker?.online && !initial.watch && !initial.paused.length)
 assert.deepEqual(initial.occupancy,{})
+assert.ok(!initial.waiting && !initial.managerOnly && !initial.checksDisabled)
 const env={...process.env}
 for(const key of ['GH_TOKEN','GITHUB_TOKEN','GITTERUP_DASHBOARD'])delete env[key]
 const browser=await chromium.launch({channel:env.BROWSER_CHANNEL||undefined,headless:true,env})
@@ -77,6 +80,25 @@ try{
     assert.equal(await page.getByLabel('Run on').inputValue(),target)
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
   }
+  let request,cancelled
+  if(queue){
+    const add=async()=>{
+      await button(paired,'Queue project tests').click()
+      await button(paired,'Cancel request').waitFor()
+      const data=await status()
+      assert.ok(data.waiting?.local && data.waiting.worker===initial.worker.id)
+      assert.equal(Object.keys(data.occupancy).length,2)
+      return data.waiting
+    }
+    cancelled=await add()
+    await paired.reload()
+    await button(paired,'Cancel request').click()
+    await button(paired,'Queue project tests').waitFor()
+    assert.equal((await status()).waiting,null)
+    request=await add()
+    assert.notEqual(request.id,cancelled.id)
+    console.log('Waiting request survived reload, cancelled and replaced')
+  }
   let overlap=false
   const end=Date.now()+1100000
   while(Date.now()<end){
@@ -103,6 +125,21 @@ try{
       assert.equal(x.result,cancel?'cancelled':'success')
       assert.equal(y.result,'success')
       assert.ok(x.cleanup==='clean' && y.cleanup==='clean')
+      if(queue){
+        assert.equal(data.watch,null)
+        assert.ok(!data.jobs.some(j=>j.waiting_id===cancelled.id))
+        const promoted=data.jobs.filter(j=>j.waiting_id===request.id)
+        assert.ok(promoted.length<=1)
+        const third=promoted[0]
+        if(!third?.finished){await delay(1200);continue}
+        assert.equal(data.waiting,null)
+        assert.equal(third.sha,request.sha)
+        assert.equal(third.automatic,false)
+        assert.equal(third.result,'success')
+        assert.equal(third.cleanup,'clean')
+        assert.ok(third.started>=(third.worker_id?y:x).finished)
+        console.log('Third build passed after cleanup',third.run_id)
+      }
       assert.deepEqual(data.occupancy,{})
       console.log('Both computers released',x.result,y.result)
       break

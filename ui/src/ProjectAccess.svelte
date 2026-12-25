@@ -49,7 +49,7 @@
       <b>{project}</b>
       <button class="link" aria-label="Close project settings" disabled={busy} onclick={close}><X size={18}/></button>
     </div>
-    <p>{disabled?'Allow new checks on all connected computers. Automatic checks will stay off.':'Turning checks off stops new requests and automatic checks for this project on every computer. Current checks can finish. Your history and GitHub permissions stay the same.'}</p>
+    <p>{disabled?'Allow new checks on all connected computers. Automatic checks will stay off.':'Turning checks off stops new requests and automatic checks for this project on every computer. Waiting requests are cancelled. Running checks can finish. Your history and GitHub permissions stay the same.'}</p>
     <button disabled={!online||busy} onclick={()=>run(async()=>{await setEnabled(disabled);close()})}>{disabled?'Allow checks':'Turn off project checks'}</button>
     {#if canAdd}
       <hr/>

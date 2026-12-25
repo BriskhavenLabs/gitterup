@@ -169,6 +169,30 @@ fn begin(app: App, scenario: Scenario, target: Target) -> Result<Json<Job>, Erro
     });
     Ok(Json(job))
 }
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QueueChoice {
+    local: bool,
+    worker: Option<uuid::Uuid>,
+}
+async fn enqueue(
+    axum::Extension(app): axum::Extension<App>,
+    Path(kind): Path<String>,
+    Json(choice): Json<QueueChoice>,
+) -> Result<Json<crate::waiting::Waiting>, Error> {
+    app.manager
+        .enqueue(manual_kind(&kind)?, choice.local, choice.worker)
+        .await
+        .map(Json)
+        .map_err(conflict)
+}
+async fn unqueue(
+    axum::Extension(app): axum::Extension<App>,
+    Path(id): Path<uuid::Uuid>,
+) -> Result<StatusCode, Error> {
+    app.manager.unqueue(id).map_err(conflict)?;
+    Ok(StatusCode::NO_CONTENT)
+}
 async fn retry_cleanup(
     axum::Extension(app): axum::Extension<App>,
     Path(id): Path<String>,
@@ -353,7 +377,7 @@ fn snapshot(app: &App) -> anyhow::Result<serde_json::Value> {
     let catalog = app.projects.read().unwrap();
     let projects = catalog.iter().map(|m| &m.project).collect::<Vec<_>>();
     Ok(
-        json!({"revision":revision,"checksDisabled":m.checks_disabled()?,"managerOnly":m.manager_only,"container":m.computers.published.is_some(),"recovering":recovering,"addOrganization":app.connections.is_some(),"desktop":app.desktop,"paused":m.paused()?,"projects":projects,"occupancy":m.occupancy()?,"watch":m.watch()?,"pairing":m.computers.status(),"worker":m.computers.worker().map(|w|json!({"id":w.id,"name":w.name,"online":w.online(),"capacity":w.capacity()})),"project":m.project,"jobs":m.jobs()?,"platform":"Ubuntu · ARM64"}),
+        json!({"revision":revision,"checksDisabled":m.checks_disabled()?,"managerOnly":m.manager_only,"container":m.computers.published.is_some(),"recovering":recovering,"addOrganization":app.connections.is_some(),"desktop":app.desktop,"paused":m.paused()?,"projects":projects,"waiting":m.waiting()?,"occupancy":m.occupancy()?,"watch":m.watch()?,"pairing":m.computers.status(),"worker":m.computers.worker().map(|w|json!({"id":w.id,"name":w.name,"online":w.online(),"capacity":w.capacity()})),"project":m.project,"jobs":m.jobs()?,"platform":"Ubuntu · ARM64"}),
     )
 }
 async fn state(
@@ -393,6 +417,8 @@ fn routes(app: App) -> Router {
         .route("/api/events", get(events))
         .route("/api/remote/{kind}", post(remote))
         .route("/api/either/{id}/{kind}", post(either))
+        .route("/api/waiting/{kind}", post(enqueue))
+        .route("/api/waiting/{id}/cancel", post(unqueue))
         .route("/api/jobs", post(launch))
         .route("/api/project-setup", get(project_setup))
         .route("/api/project-check", post(project))

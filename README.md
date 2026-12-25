@@ -178,6 +178,12 @@ When a second computer is paired, choose **Run check on either computer** or **T
 
 This action leaves automatic checks unchanged. Use the main button to run only on the computer selected under **Run on**. A dashboard-only manager always uses its paired worker.
 
+## Wait for a free computer
+
+If a computer is busy, paused or offline, choose **Queue project tests** or **Queue machine check**. Check the computer names first. With two build computers, this permits either one to run the check. A dashboard-only installation uses its paired worker. There is room for one waiting request per project. It survives a window close or manager restart and needs no running guest while it waits.
+
+Choose **Cancel request** to remove it before it starts. Turning off checks for the project also clears the request. If the pairing changes, cancel the old request and choose again. If the default branch, repository identity or commit changes before the check starts, the check stops. Review the latest code before starting a new check. Look for **Queued here** in recent checks after a computer takes the job.
+
 ## Pause a computer
 
 Select the computer under **Run on** and choose **Pause**. This affects every project using that computer. An active job finishes and cleans up. New checks wait for **Resume** or you can select another available computer for a manual check. Closing the window or restarting the manager keeps the pause in effect. Existing automatic settings stay in place.
@@ -209,7 +215,7 @@ The manager checks once a minute when idle. With **Use either computer** enabled
 
 Use a dedicated idle manager with one authorized private development copy of GitterUp, both Macs connected and automatic checks off. Set `GITTERUP_PROJECT` to the exact owner and project name, and `GITTERUP_DASHBOARD` to the path of the manager’s private `dashboard.url` file. Keep its contents private.
 
-From `ui/`, run `node check-parallel.mjs` to start two real project builds. The test reloads both tabs, verifies the selected computers, checks for two distinct GitHub runs and runners working at the same time, then checks both cleanup results. Use `--either` to start both builds from the same computer selection and verify that GitterUp chooses the paired worker first and the local computer second. Repeat with `--cancel-local` to stop the newly started local build while the paired computer finishes. If a test stops early, check the dashboard before retrying. Closing the test browser leaves checks running.
+From `ui/`, run `node check-parallel.mjs` to start two real project builds. The test reloads both tabs, verifies the selected computers, checks for two distinct GitHub runs and runners working at the same time, then checks both cleanup results. Use `--either` to start both builds from the same computer selection and verify that GitterUp chooses the paired worker first and the local computer second. Use `--queue` to cancel a waiting request and verify that a replacement runs exactly once after a computer finishes cleanup. This runs three real builds. Repeat with `--cancel-local` to stop the newly started local build while the paired computer finishes. If a test stops early, check the dashboard before retrying. Closing the test browser leaves checks running.
 
 
 ## Verify desktop reconnection

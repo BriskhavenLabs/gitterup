@@ -7,6 +7,7 @@ mod organizations;
 mod preflight;
 mod server;
 mod setup;
+mod waiting;
 mod watch;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -123,6 +124,8 @@ struct Job {
     run_id: Option<u64>,
     #[serde(default)]
     queued_job: Option<u64>,
+    #[serde(default)]
+    waiting_id: Option<Uuid>,
     runner_id: Option<u64>,
     result: Option<String>,
     detail: Option<String>,
@@ -152,6 +155,7 @@ impl Job {
             sha: String::new(),
             run_id: None,
             queued_job: None,
+            waiting_id: None,
             runner_id: None,
             result: None,
             detail: None,
@@ -230,6 +234,7 @@ impl Manager {
                 [&key],
             )?;
             tx.execute("DELETE FROM watches WHERE project=?1", [&key])?;
+            tx.execute("DELETE FROM waiting WHERE project=?1", [&key])?;
         }
         tx.commit()?;
         Ok(())
@@ -336,6 +341,15 @@ impl Manager {
         target: Target,
         revision: Option<(Uuid, String, Option<github::queue::Ticket>)>,
     ) -> Result<(Job, tokio::sync::watch::Receiver<bool>)> {
+        self.reserve_request(scenario, target, revision, None)
+    }
+    fn reserve_request(
+        &self,
+        scenario: Scenario,
+        target: Target,
+        revision: Option<(Uuid, String, Option<github::queue::Ticket>)>,
+        waiting: Option<&waiting::Waiting>,
+    ) -> Result<(Job, tokio::sync::watch::Receiver<bool>)> {
         ensure!(
             matches!(target, Target::Paired) || !self.manager_only,
             "Choose a paired computer"
@@ -385,6 +399,8 @@ impl Manager {
                 job.queued_job = Some(ticket.job);
             }
             self.claim(version, sha, &mut job)?
+        } else if let Some(item) = waiting {
+            self.promote(item, &mut job)?;
         } else {
             self.save(&job)?
         }
@@ -446,7 +462,7 @@ impl Manager {
         }
         let (branch, sha, repo) = self.gh.inspect(j.scenario).await?;
         ensure!(
-            !j.automatic
+            (!j.automatic && j.waiting_id.is_none())
                 || (j.sha == sha && j.repo_id == Some(repo) && j.branch.as_ref() == Some(&branch)),
             "The project changed before the check started"
         );
@@ -767,7 +783,8 @@ fn service_ready(dir: &std::path::Path, role: &str) -> Result<()> {
 
 fn database(path: &std::path::Path) -> Result<Arc<Mutex<Connection>>> {
     let db = Connection::open(path)?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS disabled_projects(project TEXT PRIMARY KEY);
+    db.execute_batch("CREATE TABLE IF NOT EXISTS waiting(project TEXT PRIMARY KEY, body TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS disabled_projects(project TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS paused(computer TEXT PRIMARY KEY);CREATE TABLE IF NOT EXISTS watches(project TEXT PRIMARY KEY, body TEXT NOT NULL);CREATE TABLE IF NOT EXISTS jobs(name TEXT PRIMARY KEY, project TEXT NOT NULL, body TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS jobs_unfinished ON jobs(project) WHERE json_extract(body,'$.cleanup') IS NOT 'clean';")?;
     Ok(Arc::new(Mutex::new(db)))
