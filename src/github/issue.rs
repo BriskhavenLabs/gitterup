@@ -6,6 +6,7 @@ use reqwest::{Response, StatusCode};
 pub(crate) enum Issue {
     Connection,
     Authorization,
+    SigningKey,
     Permission,
     Missing,
     Limit,
@@ -22,6 +23,8 @@ impl std::fmt::Display for Issue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Connection => "Couldn’t reach GitHub. Check the manager’s internet connection.",
+            Self::SigningKey if cfg!(target_os="macos") => "GitterUp can’t use the saved app key. Unlock the login Keychain on the manager Mac and check that GitterUp can access its key.",
+            Self::SigningKey => "GitterUp can’t use the saved app key. Check that the matching key volume is mounted and readable.",
             Self::Authorization => "GitHub rejected the credential. Check your GitHub App installation or renew the developer token.",
             Self::Permission => "GitHub denied access. Check project permissions and whether your organization requires approval.",
             Self::Missing => "GitHub couldn’t find this project. Check its name and whether it’s still shared with GitterUp.",

@@ -201,7 +201,7 @@ async fn callback(State(s): State<Setup>, Query(c): Query<Callback>) -> Response
             if compose_storage() {
                 "Check GitHub for a newly created app. Remove the unused registration and check the setup service’s key volume before trying again."
             } else {
-                "Check GitHub for a newly created app and remove the unused registration before restarting setup. Check that your login Keychain is unlocked."
+                "Check that your login Keychain is unlocked. GitterUp won’t replace an existing app key. If you already registered this app, reopen the original setup. Only remove a new GitHub registration if you’ve confirmed it’s unused."
             },
         );
     }
@@ -228,6 +228,7 @@ fn discovery_help(s: &Setup, app: &Registration, issue: Option<&Issue>) -> Respo
                 "<p>GitHub has suspended <b>{slug}</b> on <b>{owner}</b>. Ask the account owner to check the installation and restore access. You don’t need to create another app.</p>"
             ),
         ),
+        Some(issue @ Issue::SigningKey) => ("Check the saved app key", format!("<p>{issue}</p>")),
         Some(Issue::Authorization) => (
             "Check the app connection",
             format!(

@@ -875,6 +875,7 @@ dependencies = [
  "axum",
  "chacha20poly1305",
  "clap",
+ "core-foundation",
  "data-encoding",
  "diffy",
  "dirs",

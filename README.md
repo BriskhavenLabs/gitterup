@@ -111,7 +111,7 @@ If GitHub hasn’t shown your installation yet, finish installing the app or ask
 
 The project picker waits for the full list. If a page fails, the project count changes or an entry appears twice, refresh before choosing projects. Only active private projects that aren’t forks are eligible.
 
-On macOS, run the same command to resume. The private key stays in macOS Keychain. To revoke access, uninstall the app on GitHub.
+On macOS, run the same command to resume. GitterUp checks that the private key can sign before adding it to Keychain. Setup leaves existing keys alone. If GitterUp cannot use a saved key, unlock the login Keychain on the manager Mac and check that GitterUp can access it. In Docker Compose, check that the matching key volume is mounted. Choose **Check GitHub access** again after restoring access. To revoke access, uninstall the app on GitHub.
 
 Start `./target/release/gitterup serve` without setting `GITTERUP_PROJECT` or passing `--project`. An explicit `--project` selects the developer credential path below. For a development dashboard, pass a comma-separated list such as `--project example/site,example/docs`. This preview has local setup tests. Registration and a live check through a new GitHub App still need verification.
 
@@ -273,6 +273,8 @@ From a terminal, follow these steps.
 The default wait is five minutes. Use `--timeout 0` after the ID to pause and check once. A timeout leaves the computer paused. Resolve outstanding work or connectivity issues and repeat the drain command. If interrupted, check `machines list` to verify the pause. The optional `--selected example/site` before `machines` changes the displayed project permissions. A pause always applies to all projects.
 
 ## Test
+
+To check signing on macOS, run `cargo test --locked --bin gitterup keychain_registration_survives_a_new_process -- --ignored` with the login Keychain unlocked. This optional test uses a separate test service name and a random account. It generates a temporary key, refuses an attempt to replace it, verifies a signature from a new process and checks that removal succeeded. It never contacts GitHub.
 
 On Apple Silicon, run `bash tests/mac-first-run.sh --live` after building the release binary to exercise the setup commands without Homebrew or Lima on the search path. Allow 24 GiB free and time for downloads. This test uses a temporary home and build drive folder. It runs preparation twice, checks that only the stopped base image remains and removes the test profile on success. It prints the location on failure. The desktop screens are tested separately.
 

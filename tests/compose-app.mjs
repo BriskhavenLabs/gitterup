@@ -446,6 +446,24 @@ volumes:
     const mark=(action,file)=>compose(['exec','-T','fixture',action,'/tmp/'+file])
     const alerts=()=>cli('alerts')
     assert.equal(verify().match(/runner list readable/g).length,3)
+    // Temporarily move only the first fixture's synthetic key. A fresh
+    // verification must distinguish local storage failure from GitHub denial.
+    const moveKey=(from,to)=>compose(['run','--rm','-T','--no-deps','--entrypoint','mv','setup',from,to])
+    moveKey('/keys/11.pem','/keys/held')
+    try{
+      assert.throws(()=>verify(),error=>{
+        assert.equal(error.stdout.match(/matching key volume/g)?.length,2)
+        assert.match(error.stdout,/second\/site · Project and runner list readable/)
+        assert.doesNotMatch(error.stdout,/PRIVATE KEY|\/keys\/|access_tokens|GitHub denied/)
+        return true
+      })
+      assert.equal(alerts().trim().split('\n').length,2)
+    }finally{
+      moveKey('/keys/held','/keys/11.pem')
+    }
+    assert.equal(verify().match(/runner list readable/g).length,3)
+    assert.equal(alerts().trim(),'No projects need attention.')
+    console.log('Missing key detected for only its projects and restored without restart.')
     // The ordinary project clients have warm caches. Verification must still
     // see a denial from a new token request and continue to the next account.
     mark('touch','denied')

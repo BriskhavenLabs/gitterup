@@ -37,13 +37,26 @@ pub(crate) struct Access {
     cache: Arc<Mutex<Option<(std::time::Instant, String)>>>,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(test)))]
 const SERVICE: &str = "app.gitterup.github";
+#[cfg(all(target_os = "macos", test))]
+const SERVICE: &str = "app.gitterup.test.github";
 
-/// Store the registration key in the login keychain by app ID. Return an error if unavailable.
+/// Save a new registration's signing key by GitHub App ID. Fail on invalid
+/// material, an existing entry or an unavailable Mac Keychain.
 #[cfg(target_os = "macos")]
 pub(crate) fn save_key(id: u64, key: &str) -> Result<()> {
-    security_framework::passwords::set_generic_password(SERVICE, &id.to_string(), key.as_bytes())?;
+    use security_framework::item::{ItemAddOptions, ItemAddValue, ItemClass};
+    // Check the same signing operation used to contact GitHub before saving.
+    signed_token(id, key.as_bytes())?;
+    // The password setter updates existing entries. Registration must only add.
+    ItemAddOptions::new(ItemAddValue::Data {
+        class: ItemClass::generic_password(),
+        data: core_foundation::data::CFData::from_buffer(key.as_bytes()),
+    })
+    .set_service(SERVICE)
+    .set_account_name(id.to_string())
+    .add()?;
     Ok(())
 }
 #[cfg(target_os = "macos")]
@@ -116,6 +129,20 @@ fn scope(project: Option<(&str, Option<u64>)>) -> Result<Value> {
     }
 }
 
+fn signed_token(id: u64, pem: &[u8]) -> Result<String> {
+    use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
+    ensure!(id > 0, "Missing GitHub App ID");
+    let secret = EncodingKey::from_rsa_pem(pem)?;
+    Ok(encode(
+        &Header::new(Algorithm::RS256),
+        &claims(id, now()),
+        &secret,
+    )?)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod keychain_trial;
+
 impl Registration {
     /// Check that this registration can sign before starting a Compose manager.
     /// No arguments. Return a recovery hint on missing or unreadable keys.
@@ -128,13 +155,9 @@ impl Registration {
     }
 
     fn jwt(&self) -> Result<String> {
-        use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
-        let secret = EncodingKey::from_rsa_pem(&key(self.id)?)?;
-        Ok(encode(
-            &Header::new(Algorithm::RS256),
-            &claims(self.id, now()),
-            &secret,
-        )?)
+        key(self.id)
+            .and_then(|pem| signed_token(self.id, &pem))
+            .context(Issue::SigningKey)
     }
     async fn mint(
         &self,
