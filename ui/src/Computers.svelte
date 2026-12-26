@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Monitor, Plus, X } from '@lucide/svelte'
   type Invitation={id?:string;code?:string;address?:string;name?:string;remaining?:number;candidate?:string;failed?:number;message?:string;committing?:boolean}
-  let {managerOnly=false,container=false,pairing,worker,busy,token}:{managerOnly?:boolean;container?:boolean;pairing:Invitation;worker:{id:string;name:string;online:boolean;capacity?:{cores:number;free_gib:number;busy:boolean}|null}|null;busy:boolean;token:string}=$props()
+  let {canWorker,managerOnly=false,container=false,pairing,worker,busy,token}:{canWorker:boolean;managerOnly?:boolean;container?:boolean;pairing:Invitation;worker:{id:string;name:string;online:boolean;capacity?:{cores:number;free_gib:number;busy:boolean}|null}|null;busy:boolean;token:string}=$props()
   let expanded=$state(false)
   let pending=$state(false)
   let removing=$state(false)
@@ -42,7 +42,7 @@
     {#if error}<p role="alert">{error}</p>{/if}
     {#if worker}
       <h2>{worker.name}</h2>
-      <p>{worker.online?managerOnly?'Connected. Checks run here.':'Connected. Choose this computer in the list above to run a check.':'Offline. Open GitterUp on this computer to reconnect.'}</p>
+      <p>{worker.online?canWorker?(managerOnly?'Connected. Checks run here.':'Connected. Choose this computer in the list above to run a check.'):'Connected. Allow this computer under Manage projects before running checks.':'Offline. Open GitterUp on this computer to reconnect.'}</p>
       {#if worker.online && worker.capacity}
         <p>{worker.capacity.cores} cores · {worker.capacity.free_gib} GiB free · {worker.capacity.busy?'In use':worker.capacity.free_gib<15?'Needs more disk space':'One check at a time'}</p>
       {/if}
@@ -56,7 +56,7 @@
     {:else if pairing.code}
       {#if pairing.candidate}
         <h2>Connect {pairing.candidate}?</h2>
-        <p>Confirm only if you entered the code on this computer. It can run checks and read the project code you send it.</p>
+        <p>Confirm only if you entered the code on this computer. Choose which projects it can run after pairing.</p>
         <button disabled={pending||pairing.committing} onclick={()=>change('confirm')}>Confirm computer</button>
       {:else}
         <h2>Join {pairing.name}</h2>

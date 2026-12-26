@@ -3,14 +3,28 @@
   import ProjectSetup from './ProjectSetup.svelte'
   type Choice={name:string;id:string}
   type Review=import('svelte').ComponentProps<typeof ProjectSetup>['info']
-  let {project,disabled,online,canAdd,setEnabled,list,connect,choose}:{
+  let {project,disabled,online,canAdd,setEnabled,list,connect,choose,worker,managerOnly,canLocal,canWorker,saveComputers}:{
     project:string;disabled:boolean;online:boolean;canAdd:boolean
+    worker?:{id:string;name:string}|null;managerOnly:boolean;canLocal:boolean;canWorker:boolean
+    saveComputers:(previous:{local:boolean;worker:string|null},local:boolean,worker:string|null)=>Promise<void>
     setEnabled:(enable:boolean)=>Promise<void>
     list:()=>Promise<Choice[]>
     connect:(item:Choice)=>Promise<Review>
     choose:(name:string)=>void
   }=$props()
   let expanded=$state(false)
+  let local=$state(false)
+  let paired=$state('')
+  let editingId=$state('')
+  let previous=$state<{local:boolean;worker:string|null}>({local:false,worker:null})
+  let changed=$derived(local!==previous.local || (paired||null)!==previous.worker)
+  function open(){
+    local=canLocal
+    editingId=worker?.id??''
+    paired=canWorker?editingId:''
+    previous={local,worker:paired||null}
+    expanded=true
+  }
   let busy=$state(false)
   let error=$state('')
   let projects=$state<Choice[]|null>(null)
@@ -42,15 +56,38 @@
 </script>
 
 {#if !expanded}
-  <button class="link" onclick={()=>expanded=true}><Settings2 size={16}/>Manage projects</button>
+  <button class="link" onclick={open}><Settings2 size={16}/>Manage projects</button>
 {:else}
   <section aria-label="Manage projects">
     <div class="top">
       <b>{project}</b>
       <button class="link" aria-label="Close project settings" disabled={busy} onclick={close}><X size={18}/></button>
     </div>
-    <p>{disabled?'Allow new checks on all connected computers. Automatic checks will stay off.':'Turning checks off stops new requests and automatic checks for this project on every computer. Waiting requests are cancelled. Running checks can finish. Your history and GitHub permissions stay the same.'}</p>
+    <p>{disabled?'Allow new checks on the selected computers. Automatic checks will stay off.':'Turning checks off stops new requests and automatic checks for this project on every computer. Waiting requests are cancelled. Running checks can finish. Your history and GitHub permissions stay the same.'}</p>
     <button disabled={!online||busy} onclick={()=>run(async()=>{await setEnabled(disabled);close()})}>{disabled?'Allow checks':'Turn off project checks'}</button>
+    <hr/>
+    <fieldset>
+      <legend>Allowed computers</legend>
+      <p>These computers can read and run code from {project}.</p>
+      {#if (worker?.id??'')!==editingId || previous.local!==canLocal || !!previous.worker!==canWorker}
+        <p role="alert">Computer settings changed. Reopen settings to review it.</p>
+      {:else}
+        {#if !managerOnly}<label><input type="checkbox" bind:checked={local} disabled={busy}/> This computer</label>{/if}
+        {#if worker}
+          <label><input type="checkbox" checked={!!paired} disabled={busy}
+            onchange={event=>paired=event.currentTarget.checked?editingId:''}/> {worker.name}</label>
+        {:else}
+          <p>Pair another computer to allow it here.</p>
+        {/if}
+        {#if changed}
+          {#if !local&&!paired}<p>No new checks can run until you allow a computer.</p>{/if}
+          {#if (!local&&canLocal)||(!paired&&canWorker)}
+            <p>Removing a computer cancels queued requests and turns off automatic checks that use it. Active checks can finish.</p>
+          {/if}
+          <button disabled={!online||busy} onclick={()=>run(async()=>{await saveComputers(previous,local,paired||null);close()})}>Save computers</button>
+        {/if}
+      {/if}
+    </fieldset>
     {#if canAdd}
       <hr/>
       <b>Add a project from {owner}</b>
@@ -80,6 +117,9 @@
   </section>
 {/if}
 <style>
+  fieldset{min-width:0;border:0;padding:0;margin:0}
+  legend{font-weight:700}
+  fieldset label{padding:5px 0;cursor:pointer}
   section{margin:14px 0;padding:18px;border:1px solid #d6e2db;border-radius:16px;background:white;overflow-wrap:anywhere;font-size:14px}
   .top{display:flex;justify-content:space-between;align-items:center;gap:8px}
   button{display:inline-flex;align-items:center;gap:6px;font-size:14px;padding:10px 14px;margin:0;border-radius:10px;box-shadow:none}

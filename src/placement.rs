@@ -1,0 +1,263 @@
+//! Project-specific computer permissions. A pairing ID is never a display name.
+use crate::{Manager, Target};
+use anyhow::{Result, ensure};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Allowed {
+    pub(crate) local: bool,
+    pub(crate) worker: Option<Uuid>,
+}
+
+impl Manager {
+    /// Load the current project's allowed computers. Omit a removed pairing
+    /// and the local slot on a dedicated manager. Return storage or format errors.
+    pub(crate) fn allowed(&self) -> Result<Allowed> {
+        let row = self
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT local,worker FROM project_computers WHERE project=?1",
+                [self.storage_key()],
+                |r| Ok((r.get::<_, bool>(0)?, r.get::<_, Option<String>>(1)?)),
+            )
+            .optional()?
+            .unwrap_or((true, None));
+        let worker = row.1.map(|id| Uuid::parse_str(&id)).transpose()?;
+        Ok(Allowed {
+            local: row.0 && !self.manager_only,
+            worker: worker.filter(|id| self.paired(*id).is_ok()),
+        })
+    }
+
+    /// Apply a permission change in a test with the current settings.
+    /// Return any permission, identity or database error from the update.
+    #[cfg(test)]
+    pub(crate) fn set_allowed(&self, choice: Allowed) -> Result<()> {
+        self.change_allowed(self.allowed()?, choice)
+    }
+
+    /// Save one project's exact computer choices if the previous selection still matches. Remove only incompatible
+    /// future work. Return an error on a stale pairing or failed transaction.
+    pub(crate) fn change_allowed(&self, previous: Allowed, choice: Allowed) -> Result<()> {
+        let _guard = self.active.lock().unwrap();
+        ensure!(
+            previous == self.allowed()?,
+            "Computer permissions changed. Reopen Manage projects to review them."
+        );
+        ensure!(
+            !choice.local || !self.manager_only,
+            "This manager cannot run checks locally."
+        );
+        if let Some(id) = choice.worker {
+            self.paired(id)?;
+        }
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        let key = self.storage_key();
+        let worker = choice.worker.map(|id| id.to_string());
+        tx.execute(
+            "INSERT INTO project_computers(project,local,worker) VALUES(?1,?2,?3)
+            ON CONFLICT(project) DO UPDATE SET local=excluded.local,worker=excluded.worker",
+            params![key, choice.local, worker],
+        )?;
+        // An “either” request needs both original permissions. Never silently
+        // change its target, and never revive it when access is restored.
+        tx.execute("DELETE FROM watches WHERE project=?1 AND (
+            (NOT ?2 AND (json_extract(body,'$.worker') IS NULL OR json_extract(body,'$.either')=1))
+            OR (json_extract(body,'$.worker') IS NOT NULL AND json_extract(body,'$.worker') IS NOT ?3))",
+            params![key,choice.local,worker])?;
+        tx.execute("DELETE FROM waiting WHERE project=?1 AND (
+            (NOT ?2 AND json_extract(body,'$.local')=1)
+            OR (json_extract(body,'$.worker') IS NOT NULL AND json_extract(body,'$.worker') IS NOT ?3))",
+            params![key,choice.local,worker])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Verify every computer requested by a queue or scheduling action.
+    /// Return a permission or storage error before any new reservation.
+    pub(crate) fn require_allowed(&self, local: bool, worker: Option<Uuid>) -> Result<()> {
+        let allowed = self.allowed()?;
+        ensure!(
+            (local || worker.is_some())
+                && (!local || allowed.local)
+                && (worker.is_none() || worker == allowed.worker),
+            "Choose an allowed computer for this project under Manage projects."
+        );
+        Ok(())
+    }
+
+    /// Check a run target against the project's permissions. Return an error
+    /// if the selected computer is unpaired, disallowed or cannot be verified.
+    pub(crate) fn require_target(&self, target: &Target) -> Result<()> {
+        match target {
+            Target::Local => self.require_allowed(true, None),
+            Target::Paired => {
+                self.require_allowed(false, self.computers.worker().map(|worker| worker.id))
+            }
+            Target::Either(id) => self.require_allowed(true, Some(*id)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Scenario,
+        link::{Link, pairing::Computers},
+        tests::fixture,
+    };
+    use serde_json::json;
+
+    fn pair(m: &mut Manager, id: Uuid) {
+        m.computers = Computers::new(
+            Default::default(),
+            Some(Link::reported(id, true, 40, false)),
+            None,
+        );
+    }
+
+    #[tokio::test]
+    async fn every_entry_point_requires_the_selected_computers() {
+        let mut m = fixture();
+        let id = Uuid::new_v4();
+        pair(&mut m, id);
+        assert!(m.start(Scenario::Project, true).is_err());
+        assert!(
+            m.reserve(Scenario::Project, Target::Either(id), None)
+                .is_err()
+        );
+        assert!(
+            m.enqueue(Scenario::Check, true, Some(id))
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("allowed computer")
+        );
+        assert!(
+            m.enable(Target::Paired, false)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("allowed computer")
+        );
+        let previous = m.allowed().unwrap();
+        m.set_allowed(Allowed {
+            local: false,
+            worker: Some(id),
+        })
+        .unwrap();
+        assert!(m.change_allowed(previous, previous).is_err());
+        assert!(m.start(Scenario::Check, false).is_err());
+        assert!(
+            m.reserve(Scenario::Project, Target::Either(id), None)
+                .is_err()
+        );
+        let mut other = m.clone();
+        other.project = "another/project".into();
+        assert!(other.start(Scenario::Check, true).is_err());
+        let (job, stop) = m.start(Scenario::Project, true).unwrap();
+        m.set_allowed(previous).unwrap();
+        assert!(!*stop.borrow());
+        assert_eq!(m.occupancy().unwrap().len(), 1);
+        m.cancel(&job.name).unwrap();
+        assert!(*stop.borrow());
+        // Model the end of the running check without launching a real guest.
+        let mut finished = job;
+        finished.result = Some("cancelled".into());
+        m.finish(&mut finished).await.unwrap();
+        m.release(&finished);
+        assert!(m.occupancy().unwrap().is_empty());
+        assert!(m.start(Scenario::Project, true).is_err());
+    }
+
+    #[test]
+    fn compatible_work_survives_and_new_pairing_gets_no_access() {
+        let file = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let mut m = fixture();
+        let id = Uuid::new_v4();
+        pair(&mut m, id);
+        m.db = crate::database(&file).unwrap();
+        let key = m.storage_key();
+        {
+            let db = m.db.lock().unwrap();
+            // Simulate an older installation with a paired-only watch and
+            // a separate queue request approved for either computer.
+            db.execute_batch("DROP TABLE project_computers").unwrap();
+            db.execute(
+                "INSERT INTO watches VALUES(?1,?2)",
+                params![key, json!({"worker":id,"either":false}).to_string()],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO waiting VALUES(?1,?2)",
+                params![key, json!({"worker":id,"local":true}).to_string()],
+            )
+            .unwrap();
+        }
+        m.db = crate::database(&file).unwrap();
+        assert_eq!(
+            m.allowed().unwrap(),
+            Allowed {
+                local: true,
+                worker: Some(id)
+            }
+        );
+        m.set_allowed(Allowed {
+            local: false,
+            worker: Some(id),
+        })
+        .unwrap();
+        assert!(m.waiting().unwrap().is_none());
+        let watches = || {
+            m.db.lock()
+                .unwrap()
+                .query_row("SELECT count(*) FROM watches", [], |r| r.get::<_, usize>(0))
+                .unwrap()
+        };
+        assert_eq!(watches(), 1);
+        m.set_allowed(Allowed {
+            local: true,
+            worker: None,
+        })
+        .unwrap();
+        assert_eq!(watches(), 0);
+        m.set_allowed(Allowed {
+            local: false,
+            worker: Some(id),
+        })
+        .unwrap();
+        m.db = crate::database(&file).unwrap();
+        assert_eq!(
+            m.allowed().unwrap(),
+            Allowed {
+                local: false,
+                worker: Some(id)
+            }
+        );
+        pair(&mut m, Uuid::new_v4());
+        assert_eq!(
+            m.allowed().unwrap(),
+            Allowed {
+                local: false,
+                worker: None
+            }
+        );
+        assert!(
+            m.set_allowed(Allowed {
+                local: true,
+                worker: Some(id)
+            })
+            .is_err()
+        );
+        assert!(m.start(Scenario::Check, true).is_err());
+        drop(m);
+        std::fs::remove_file(file).unwrap();
+    }
+}

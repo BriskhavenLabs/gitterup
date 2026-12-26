@@ -43,6 +43,7 @@ impl Manager {
         worker: Option<Uuid>,
     ) -> Result<Waiting> {
         self.require_checks()?;
+        self.require_allowed(local, worker)?;
         ensure!(
             self.waiting()?.is_none(),
             "A check is already waiting for this project."
@@ -65,6 +66,7 @@ impl Manager {
     fn store_waiting(&self, item: &Waiting) -> Result<()> {
         let _lock = self.active.lock().unwrap();
         self.require_checks()?;
+        self.require_allowed(item.local, item.worker)?;
         ensure!(
             !item.local || !self.manager_only,
             "Choose the paired computer."
@@ -274,6 +276,11 @@ mod tests {
             Some(crate::link::Link::reported(id, true, 20, false)),
             None,
         );
+        m.set_allowed(crate::placement::Allowed {
+            local: true,
+            worker: Some(id),
+        })
+        .unwrap();
         let item = m.enqueue(Scenario::Check, false, Some(id)).await.unwrap();
         assert_eq!(item.sha, "original");
         let (mut job, stop) = m
@@ -300,6 +307,11 @@ mod tests {
             )
         };
         m.computers = pair(id);
+        m.set_allowed(crate::placement::Allowed {
+            local: true,
+            worker: Some(id),
+        })
+        .unwrap();
         m.store_waiting(&item).unwrap();
         m.computers = pair(Uuid::new_v4());
         assert!(!m.run_waiting().unwrap());

@@ -114,18 +114,19 @@ try{
   const address=join(manager,'dashboard.url')
   await until('local dashboard',()=>existsSync(address),10)
   const url=new URL(await readFile(address,'utf8'))
-  api=async (path='status',method='GET')=>{
+  api=async (path='status',method='GET',body)=>{
     const response=await fetch(url.origin+'/api/'+path,{
-      method,headers:{'X-GitterUp':url.hash.slice(1)},signal:AbortSignal.timeout(5000)
+      method,body:JSON.stringify(body),headers:{'X-GitterUp':url.hash.slice(1),'Content-Type':'application/json'},signal:AbortSignal.timeout(5000)
     })
     assert.ok(response.ok,'Dashboard request failed: '+response.status)
-    return response.json()
+    return response.status===204?null:response.json()
   }
   launch(worker,'agent')
   const peer=await until('paired computer',async()=>{
     const s=await api()
     return s.worker?.online && s.worker.id
   },30)
+  await api('projects/computers','POST',{previous:(await api()).allowed,next:{local:false,worker:peer}})
   const first=await api('remote/check','POST')
   assert.equal(first.worker_id,peer)
   await until('prepared machine',async()=>{

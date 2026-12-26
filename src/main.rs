@@ -6,6 +6,7 @@ mod link;
 mod live;
 mod machine;
 mod organizations;
+mod placement;
 mod preflight;
 mod server;
 mod setup;
@@ -401,6 +402,7 @@ impl Manager {
             .transpose()?;
         let mut lock = self.active.lock().unwrap();
         self.require_checks()?;
+        self.require_target(&target)?;
         let remote = match target {
             Target::Paired => true,
             Target::Local => false,
@@ -962,6 +964,20 @@ fn database(path: &std::path::Path) -> Result<Arc<Mutex<Connection>>> {
         CREATE INDEX IF NOT EXISTS jobs_latest_project ON jobs(project)
             WHERE json_extract(body,'$.scenario')='project' AND json_extract(body,'$.finished') IS NOT NULL;
         CREATE INDEX IF NOT EXISTS jobs_unfinished ON jobs(project) WHERE json_extract(body,'$.cleanup') IS NOT 'clean';")?;
+    // Carry forward only explicitly saved worker choices from older versions.
+    // A dormant project never inherits a newly paired computer.
+    if !db.table_exists(None, "project_computers")? {
+        let tx = db.unchecked_transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS project_computers(
+        project TEXT PRIMARY KEY,local INTEGER NOT NULL,worker TEXT);
+        INSERT OR IGNORE INTO project_computers SELECT project,1,json_extract(body,'$.worker')
+        FROM watches WHERE json_extract(body,'$.worker') IS NOT NULL;
+        INSERT OR IGNORE INTO project_computers SELECT project,1,json_extract(body,'$.worker')
+        FROM waiting WHERE json_extract(body,'$.worker') IS NOT NULL;",
+        )?;
+        tx.commit()?;
+    }
     Ok(Arc::new(Mutex::new(db)))
 }
 

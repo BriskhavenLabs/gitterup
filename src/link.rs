@@ -698,6 +698,12 @@ mod tests {
             channel: Arc::new(Mutex::new(Some(tx))),
         };
         manager.computers = pairing::Computers::new(Default::default(), Some(worker), None);
+        manager
+            .set_allowed(crate::placement::Allowed {
+                local: true,
+                worker: Some(manager.computers.worker().unwrap().id),
+            })
+            .unwrap();
         let (mut job, _) = manager.start(crate::Scenario::Project, true).unwrap();
         job.stage = "running".into();
         job.result = Some("success".into());
@@ -810,6 +816,12 @@ mod tests {
             channel: Arc::new(Mutex::new(Some(tx))),
         };
         manager.computers = pairing::Computers::new(Default::default(), Some(worker), None);
+        manager
+            .set_allowed(crate::placement::Allowed {
+                local: true,
+                worker: Some(manager.computers.worker().unwrap().id),
+            })
+            .unwrap();
         let (mut job, _) = manager.start(crate::Scenario::Project, true).unwrap();
         job.stage = "running".into();
         job.result = Some("interrupted".into());
@@ -873,6 +885,12 @@ mod tests {
         let worker = Link::reported(Uuid::new_v4(), true, 30, false);
         *worker.channel.lock().unwrap() = Some(tx);
         manager.computers = pairing::Computers::new(Default::default(), Some(worker), None);
+        manager
+            .set_allowed(crate::placement::Allowed {
+                local: true,
+                worker: Some(manager.computers.worker().unwrap().id),
+            })
+            .unwrap();
         let (mut job, _) = manager.start(crate::Scenario::Project, true).unwrap();
         job.stage = "preparing".into();
         job.result = Some("error".into());
@@ -984,6 +1002,12 @@ mod tests {
         a.computers = pairing::Computers::new(Default::default(), Some(link), None);
         let mut b = a.clone();
         b.project = "another/project".into();
+        let both = crate::placement::Allowed {
+            local: true,
+            worker: Some(a.computers.worker().unwrap().id),
+        };
+        a.set_allowed(both).unwrap();
+        b.set_allowed(both).unwrap();
         let (mut local, local_stop) = a.start(crate::Scenario::Check, false).unwrap();
         let (mut remote, remote_stop) = b.start(crate::Scenario::Check, true).unwrap();
         assert_eq!(a.occupancy().unwrap().len(), 2);

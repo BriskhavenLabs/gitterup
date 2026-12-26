@@ -29,6 +29,7 @@ const status=async()=>{
 const initial=await status()
 assert.deepEqual(initial.projects,[project])
 assert.ok(initial.worker?.online && !initial.watch && !initial.paused.length)
+assert.deepEqual(initial.allowed,{local:true,worker:initial.worker.id},'Allow both computers under Manage projects before testing.')
 assert.deepEqual(initial.occupancy,{})
 assert.ok(!initial.waiting && !initial.managerOnly && !initial.checksDisabled)
 const env={...process.env}

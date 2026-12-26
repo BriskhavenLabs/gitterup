@@ -295,6 +295,11 @@ mod tests {
             sha: "before".into(),
             warning: None,
         };
+        m.set_allowed(crate::placement::Allowed {
+            local: true,
+            worker: Some(id),
+        })
+        .unwrap();
         m.write_watch(&original).unwrap();
         let mut probes = Probes::default();
         let version = original.version;
@@ -378,6 +383,11 @@ mod tests {
                 sha: "current".into(),
                 warning: None,
             };
+            m.set_allowed(crate::placement::Allowed {
+                local: true,
+                worker: Some(id),
+            })
+            .unwrap();
             m.write_watch(&w).unwrap();
             projects.push(m);
         }

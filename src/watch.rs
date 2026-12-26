@@ -115,9 +115,11 @@ impl Manager {
             "Choose a paired computer"
         );
         self.require_checks()?;
+        self.require_target(&target)?;
         let (branch, sha, repo) = self.gh.inspect(Scenario::Project).await?;
         let lock = self.active.lock().unwrap();
         self.require_checks()?;
+        self.require_target(&target)?;
         ensure!(
             self.watch()?.is_none(),
             "A check or automatic testing is already active"
@@ -202,6 +204,9 @@ impl Manager {
     }
 
     async fn poll(&self, w: Watch, scan: &mut Scan) -> Result<()> {
+        if let Err(error) = self.require_allowed(w.either || w.worker.is_none(), w.worker) {
+            return self.report_scan(w.version, Some(&error.to_string()));
+        }
         if !w.either && self.is_paused(w.worker)? {
             return Ok(());
         }
@@ -359,6 +364,11 @@ mod tests {
     fn pair(m: &mut Manager, id: Uuid, online: bool, free: u64, busy: bool) {
         let worker = crate::link::Link::reported(id, online, free, busy);
         m.computers = crate::link::pairing::Computers::new(Default::default(), Some(worker), None);
+        m.set_allowed(crate::placement::Allowed {
+            local: true,
+            worker: Some(id),
+        })
+        .unwrap();
     }
 
     #[tokio::test]
@@ -407,6 +417,13 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 4);
         let mut other = m.clone();
         other.project = "example/other".into();
+        assert!(other.start(Scenario::Project, true).is_err());
+        other
+            .set_allowed(crate::placement::Allowed {
+                local: true,
+                worker: Some(id),
+            })
+            .unwrap();
         assert!(other.start(Scenario::Project, true).is_ok());
         server.abort();
     }
@@ -565,7 +582,11 @@ mod tests {
         assert_eq!(job.worker_id, Some(id));
         let mut restored = crate::tests::fixture();
         restored.db = m.db.clone();
-        pair(&mut restored, Uuid::new_v4(), true, 30, false);
+        restored.computers = crate::link::pairing::Computers::new(
+            Default::default(),
+            Some(crate::link::Link::reported(Uuid::new_v4(), true, 30, false)),
+            None,
+        );
         assert!(restored.choose_available(&w, true).is_err());
         // Even if an earlier poll chose the local machine, replacement
         // invalidates both choices before the transaction can claim new work.

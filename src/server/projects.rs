@@ -6,6 +6,25 @@ use axum::{Extension, Json, extract::Path, http::StatusCode};
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf};
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ComputerChange {
+    previous: crate::placement::Allowed,
+    next: crate::placement::Allowed,
+}
+
+/// Save the selected project's computer permissions. Return no content or a
+/// conflict if the worker changed or the database update failed.
+pub(super) async fn computers(
+    Extension(app): Extension<App>,
+    Json(choice): Json<ComputerChange>,
+) -> Result<StatusCode, Error> {
+    app.manager
+        .change_allowed(choice.previous, choice.next)
+        .map_err(conflict)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Set local check access for the selected project. Reject unknown actions
 /// or storage failures. Active jobs remain available for cancellation and cleanup.
 pub(super) async fn access(

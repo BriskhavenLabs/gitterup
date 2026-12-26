@@ -463,7 +463,7 @@ fn snapshot(app: &App) -> anyhow::Result<serde_json::Value> {
         && (waiting.is_some() || overview.iter().any(|p| p.waiting_here())))
     .then(|| crate::link::Capacity::current(false));
     Ok(
-        json!({"image":image,"revision":revision,"checksDisabled":m.checks_disabled()?,"managerOnly":m.manager_only,"container":m.computers.published.is_some(),"recovering":recovering,"addOrganization":app.connections.is_some(),"desktop":app.desktop,"paused":m.paused()?,"projects":projects,"overview":overview,"localCapacity":local_capacity,"waiting":waiting,"occupancy":m.occupancy()?,"watch":watch,"lastScan":last_scan,"pairing":m.computers.status(),"worker":m.computers.worker().map(|w|json!({"id":w.id,"name":w.name,"online":w.online(),"capacity":w.capacity()})),"project":m.project,"jobs":jobs,"platform":"Ubuntu"}),
+        json!({"allowed":m.allowed()?,"image":image,"revision":revision,"checksDisabled":m.checks_disabled()?,"managerOnly":m.manager_only,"container":m.computers.published.is_some(),"recovering":recovering,"addOrganization":app.connections.is_some(),"desktop":app.desktop,"paused":m.paused()?,"projects":projects,"overview":overview,"localCapacity":local_capacity,"waiting":waiting,"occupancy":m.occupancy()?,"watch":watch,"lastScan":last_scan,"pairing":m.computers.status(),"worker":m.computers.worker().map(|w|json!({"id":w.id,"name":w.name,"online":w.online(),"capacity":w.capacity()})),"project":m.project,"jobs":jobs,"platform":"Ubuntu"}),
     )
 }
 async fn state(
@@ -495,6 +495,7 @@ fn routes(app: App) -> Router {
         .route("/api/projects/available", get(projects::available))
         .route("/api/projects/connect", post(projects::connect))
         .route("/api/projects/checks/{mode}", post(projects::access))
+        .route("/api/projects/computers", post(projects::computers))
         .route("/api/organizations/{name}", post(organization))
         .route("/api/computers", get(networks).post(change))
         .route("/api/computers/{computer}/{action}", post(availability))

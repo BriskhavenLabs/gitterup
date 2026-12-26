@@ -9,6 +9,7 @@ struct Summary {
     project: String,
     projects: Vec<String>,
     manager_only: bool,
+    allowed: Option<crate::placement::Allowed>,
     checks_disabled: bool,
     occupancy: HashMap<String, String>,
     paused: Vec<String>,
@@ -65,6 +66,16 @@ fn text(label: &str) -> String {
 impl Summary {
     fn computer(&self, id: &str, worker: Option<&Worker>) -> String {
         let mut states = Vec::new();
+        if let Some(allowed) = self.allowed {
+            let permitted = if id == "local" {
+                allowed.local
+            } else {
+                allowed.worker.is_some_and(|w| w.to_string() == id)
+            };
+            if !permitted {
+                states.push("not allowed for this project".into());
+            }
+        }
         if let Some(owner) = self.occupancy.get(id) {
             states.push(format!("reserved for {}", text(owner)));
         }

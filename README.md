@@ -101,6 +101,9 @@ The counts refer to projects. A project can have a check running and another wai
 
 Choose **Manage projects** to change which projects can run checks. These settings apply to everyone using this manager.
 
+- **Allowed computers** controls where the selected project can run. Select the computers you trust with its code and choose **Save computers**. A native manager allows its own computer by default. A dedicated manager waits for you to allow a paired computer. Pairing alone never grants a new computer access. A replacement with the same name needs its own approval.
+- Removing permission stops new checks there. It cancels queued requests and turns off automatic checks that included that computer, even if they allowed either computer. Existing runs and cleanup can finish. Restoring permission does not restart cancelled work. These settings govern job placement. Everyone with dashboard access can change them.
+- Upgrading keeps the worker already chosen for an automatic check or pending request. For other projects, allow the worker once under **Manage projects**. The terminal command `gitterup status --live` shows which computers the selected project cannot use.
 - **Turn off project checks** prevents new manual and automatic checks for the selected project on every computer. Any running checks can finish or be stopped. History and cleanup remain available. **Allow checks** restores manual testing. To resume automatic checks, turn them on separately.
 - **Find projects** appears on a Mac manager connected through a GitHub App. It lists other active private projects already shared with that account’s installation. Select one and choose **Connect project**. If the machine check is missing, review the proposed file on GitHub, save it on the default branch and choose **Check again**. This adds the project without restarting the manager. Automatic checks start off.
 - If a project is missing, check that the GitHub App has access and refresh the list. New repositories stay disconnected until you select them. Turning off checks leaves the app’s permissions in place. To revoke access, change the installation’s selected repositories on GitHub after cleanup.
@@ -271,7 +274,8 @@ This developer preview supports one additional Apple Silicon Mac and one active 
 1. Open GitterUp on the second Mac. Choose **Join an existing installation** and finish preparing the computer. No GitHub login is needed there.
 2. On your main Mac choose **Add computer**. Enter a name you recognize and choose **Create code**. Keep the eight digits private. The code works once, expires after five minutes and closes after five failed attempts.
 3. On the second Mac enter a name and the code, then choose **Connect**. Check the name on your main Mac before choosing **Confirm computer**. Confirm the manager name on the second Mac and choose **Start worker at login**. Pair only computers you trust to read the projects you assign to them.
-4. On the main Mac, check **Manage computer** for connection, core count and free space. Select the new Mac using **Run on**, choose **Machine check** and press **Git it up!**. Open the result to verify cleanup.
+4. On the main Mac, check **Manage computer** for connection, core count and free space. Open **Manage projects**, select the new Mac under **Allowed computers** and choose **Save computers**. Repeat for each trusted project.
+5. Select the new Mac using **Run on**, choose **Machine check** and press **Git it up!**. Open the result to verify cleanup.
 
 **If discovery fails**, choose **Can’t find the manager?** under the code. On the second Mac choose **Enter the manager address** and enter the displayed address including the port. If your Macs share a private virtual network, cancel the first invitation and choose that network under **Choose a different network** before creating a new code. The connection needs a stable private address. Never forward the worker port to the internet.
 
