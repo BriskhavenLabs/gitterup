@@ -153,10 +153,10 @@ try {
       INSERT INTO waiting VALUES ('app:2:2:33:another/Alpha','${JSON.stringify({id:'00000000-0000-4000-8000-000000000099',scenario:'check',worker:null,local:true,branch:'main',sha:'private-revision',repo:33,requested:1})}');
       COMMIT;`)
   const overview=first.getByRole('region',{name:'Project overview'})
-  await overview.getByText('1 needs attention').waitFor()
+  await overview.getByText('2 need attention').waitFor()
   await overview.getByText('1 waiting').waitFor()
-  await overview.getByRole('button',{name:'1 needs attention'}).click()
-  assert.deepEqual(await overview.locator('button.row .name').allTextContents(),[b])
+  await overview.getByRole('button',{name:'2 need attention'}).click()
+  assert.deepEqual(await overview.locator('button.row .name').allTextContents(),[third,b])
   await overview.getByRole('button',{name:'Hide'}).click()
   await overview.getByRole('button',{name:/View all/}).click()
   const rows=overview.locator('button.row')
@@ -180,6 +180,7 @@ try {
       INSERT INTO jobs VALUES('active','app:2:2:33:another/Alpha','${JSON.stringify({...job,project:third,name:'active',stage:'running',result:null,finished:null,cleanup:'pending'})}');
       COMMIT;`)
   await overview.getByText('Running · This computer').waitFor()
+  await overview.getByText('1 needs attention').waitFor()
   await filter.selectOption('Active')
   assert.deepEqual(await rows.locator('.name').allTextContents(),[third])
   db("UPDATE jobs SET body=json_set(body,'$.cleanup','blocked','$.stage','attention','$.finished',4,'$.result','success') WHERE name='active'")

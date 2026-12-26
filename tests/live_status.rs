@@ -176,6 +176,19 @@ fn read_running_manager_without_credentials_or_writes() {
             .output()
             .unwrap()
     };
+    let alerts = |project: &str| {
+        cli()
+            .args(["--selected", project, "alerts", "--check"])
+            .output()
+            .unwrap()
+    };
+    let blocked = alerts("example/one");
+    assert_eq!(blocked.status.code(), Some(3));
+    assert!(
+        String::from_utf8_lossy(&blocked.stdout)
+            .contains("Waiting for a paused computer to resume")
+    );
+    assert!(alerts("example/two").status.success());
     let other = queue("example/two", &["show"]);
     assert!(
         other.status.success()
@@ -205,6 +218,7 @@ fn read_running_manager_without_credentials_or_writes() {
     );
     assert!(queue("example/one", &["cancel", &id]).status.success());
     assert!(!queue("example/one", &["cancel", &id]).status.success());
+    assert!(alerts("example/one").status.success());
     assert_eq!(
         db.query_row("SELECT count(*) FROM waiting", [], |r| r.get::<_, i64>(0))
             .unwrap(),

@@ -17,7 +17,73 @@ pub(super) struct Project {
     alerts: Vec<&'static str>,
 }
 
+// Keep the displayed worker and the queue decision on the same report.
+#[derive(Serialize)]
+pub(super) struct Worker {
+    pub(super) id: Uuid,
+    name: String,
+    online: bool,
+    capacity: Option<crate::link::Capacity>,
+}
+
+impl From<crate::link::Link> for Worker {
+    fn from(link: crate::link::Link) -> Self {
+        Self {
+            id: link.id,
+            online: link.online(),
+            capacity: link.capacity(),
+            name: link.name,
+        }
+    }
+}
+
 impl Project {
+    /// Add a warning only if the saved request cannot progress on any chosen
+    /// computer. Use this snapshot's reports and pause state. No I/O or errors.
+    pub(super) fn check_queue(
+        &mut self,
+        local: Option<&crate::link::Capacity>,
+        workers: &[Worker],
+        paused: &[String],
+        occupied: impl Fn(&str) -> bool,
+    ) {
+        let Some(request) = &self.waiting else { return };
+        let problem = |key: &str, online: bool, report: Option<&crate::link::Capacity>| {
+            if paused.iter().any(|p| p == key) {
+                Some("Waiting for a paused computer to resume")
+            } else if !online {
+                Some("Waiting for the paired computer to reconnect")
+            } else if occupied(key) {
+                None
+            } else {
+                report.and_then(crate::link::Capacity::queue_warning)
+            }
+        };
+        let mut warnings = Vec::new();
+        if let Some(id) = request.worker {
+            // Like run_waiting, never silently reroute a removed pairing.
+            let Some(worker) = workers.iter().find(|w| w.id == id) else {
+                self.alerts
+                    .push("Pairing changed. Cancel the waiting check and choose again");
+                return;
+            };
+            let Some(reason) = problem(&id.to_string(), worker.online, worker.capacity.as_ref())
+            else {
+                return;
+            };
+            warnings.push(reason);
+        }
+        if request.local {
+            let Some(reason) = problem("local", true, local) else {
+                return;
+            };
+            if !warnings.contains(&reason) {
+                warnings.push(reason)
+            }
+        }
+        self.alerts.extend(warnings);
+    }
+
     /// Return whether a queued request allows this computer. No I/O or errors.
     pub(super) fn waiting_here(&self) -> bool {
         self.waiting.as_ref().is_some_and(|q| q.local)
@@ -166,6 +232,63 @@ mod tests {
     use super::*;
     use crate::{Job, Scenario};
     use serde_json::json;
+
+    #[test]
+    fn queue_alerts_follow_the_exact_pairing_and_clear_when_either_computer_can_progress() {
+        let m = crate::tests::fixture();
+        let id = Uuid::new_v4();
+        let check = |local: bool,
+                     online: bool,
+                     free: u64,
+                     busy: bool,
+                     paused: Vec<String>,
+                     occupied: bool| {
+            let mut projects = read(std::slice::from_ref(&m), &m.active).unwrap();
+            let p = &mut projects[0];
+            p.waiting = Some(Request {
+                local,
+                worker: Some(id),
+            });
+            let other = crate::link::Link::reported(Uuid::new_v4(), true, 30, false);
+            let paired = crate::link::Link::reported(id, online, free, busy);
+            let here = crate::link::Link::reported(Uuid::new_v4(), true, 30, false);
+            p.check_queue(
+                here.capacity().as_ref(),
+                &[other.into(), paired.into()],
+                &paused,
+                |_| occupied,
+            );
+            projects.pop().unwrap().alerts
+        };
+        assert_eq!(
+            check(false, false, 0, false, vec![], false),
+            ["Waiting for the paired computer to reconnect"]
+        );
+        assert!(check(true, false, 0, false, vec![], false).is_empty());
+        assert_eq!(
+            check(true, false, 0, false, vec!["local".into()], false).len(),
+            2
+        );
+        assert_eq!(
+            check(
+                true,
+                true,
+                30,
+                false,
+                vec!["local".into(), id.to_string()],
+                false
+            )
+            .len(),
+            1
+        );
+        assert_eq!(
+            check(false, true, 14, false, vec![], false),
+            ["Waiting for 15 GiB free on the build drive"]
+        );
+        assert!(check(false, true, 15, false, vec![], false).is_empty());
+        assert!(check(false, true, 14, true, vec![], false).is_empty());
+        assert!(check(false, true, 14, false, vec![], true).is_empty());
+    }
 
     #[test]
     fn project_checks_do_not_mix_with_diagnostics_or_other_installations() {

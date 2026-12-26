@@ -568,7 +568,7 @@ fn snapshot(app: &App) -> anyhow::Result<serde_json::Value> {
     };
     let catalog = app.projects.read().unwrap();
     let projects = catalog.iter().map(|m| &m.project).collect::<Vec<_>>();
-    let overview = overview::read(&catalog, &m.active)?;
+    let mut overview = overview::read(&catalog, &m.active)?;
     let waiting = m.waiting()?;
     let allowed = m.allowed()?;
     let local_capacity =
@@ -578,8 +578,13 @@ fn snapshot(app: &App) -> anyhow::Result<serde_json::Value> {
         .computers
         .workers()
         .into_iter()
-        .map(|w| json!({"id":w.id,"name":w.name,"online":w.online(),"capacity":w.capacity()}))
+        .map(overview::Worker::from)
         .collect::<Vec<_>>();
+    for project in &mut overview {
+        project.check_queue(local_capacity.as_ref(), &workers, &paused, |key| {
+            occupancy.contains_key(key) || reserved.iter().any(|id| id == key)
+        });
+    }
     // Existing clients see only the selected computer. Showing an unapproved
     // computer before selection grants no permissions.
     // A revoked worker may still have a check to cancel or clean up.
@@ -588,7 +593,7 @@ fn snapshot(app: &App) -> anyhow::Result<serde_json::Value> {
         .filter(|j| j.cleanup != "clean")
         .find_map(|j| j.worker_id);
     let worker = match assigned.or(allowed.worker) {
-        Some(id) => workers.iter().find(|w| w["id"] == id.to_string()),
+        Some(id) => workers.iter().find(|w| w.id == id),
         None => workers.first(),
     };
     Ok(

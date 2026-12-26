@@ -216,6 +216,20 @@ pub(crate) struct Capacity {
     busy: bool,
 }
 impl Capacity {
+    /// Return a fixed queue warning for insufficient resources. Busy machines
+    /// may recover space during cleanup, so defer their warning. No I/O or errors.
+    pub(crate) fn queue_warning(&self) -> Option<&'static str> {
+        if self.busy {
+            None
+        } else if self.free_gib < crate::machine::RUN_GIB {
+            Some("Waiting for 15 GiB free on the build drive")
+        } else if self.cores < 4 {
+            Some("Waiting for a computer with four processor cores")
+        } else {
+            None
+        }
+    }
+
     /// Check the last report against the minimum host requirements. No I/O or errors.
     pub(crate) fn available(&self) -> bool {
         self.require_available().is_ok()
