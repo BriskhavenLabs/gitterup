@@ -389,7 +389,9 @@ fn preview() -> String {
     format!(
         r#"<details><summary>Preview the starter check</summary>
 <p><code>{filename}</code></p>
-<textarea aria-label="Starter check" rows="12" readonly>{text}</textarea></details>
+<textarea aria-label="Starter check" rows="12" readonly>{text}</textarea>
+<button type="button" class="secondary" id="copy-check" hidden>Copy starter check</button>
+<span id="copy-status" role="status"></span></details>
 "#
     )
 }
@@ -407,7 +409,7 @@ fn hidden(names: &[(String, u64)], installation: u64) -> String {
 struct Readiness {
     ready: Projects,
     missing: Vec<(String, String)>,
-    changed: Vec<String>,
+    changed: Vec<(String, String, String)>,
     unavailable: Vec<String>,
 }
 impl Readiness {
@@ -423,7 +425,10 @@ impl Readiness {
                         self.unavailable.push(name.clone());
                     }
                 }
-                Some(WorkflowIssue::Changed) => self.changed.push(name.clone()),
+                Some(WorkflowIssue::Changed(diff)) => match diff.link(name, Scenario::Check) {
+                    Ok(url) => self.changed.push((name.clone(), url, diff.message.clone())),
+                    Err(_) => self.unavailable.push(name.clone()),
+                },
                 None => self.unavailable.push(name.clone()),
             },
             _ => self.unavailable.push(name.clone()),
@@ -450,9 +455,9 @@ impl Readiness {
             }
         }
         if !self.changed.is_empty() {
-            body.push_str("<h2>Different check file</h2><p>Ask the project owner to compare these files with the starter check before making changes.</p><ul>");
-            for name in &self.changed {
-                body.push_str(&format!("<li>{name}</li>"));
+            body.push_str("<h2>Different check file</h2><p>Compare the checked revision with the starter below. Keep any custom steps you need. GitterUp leaves your file untouched.</p><ul>");
+            for (name, url, message) in &self.changed {
+                body.push_str(&format!(r#"<li>{message} <a target="_blank" rel="noopener noreferrer" href="{url}">View {name} on GitHub ↗</a></li>"#));
             }
             body.push_str("</ul>");
         }
@@ -854,7 +859,8 @@ mod tests {
         assert_eq!(peak.load(Ordering::SeqCst), 3);
         assert_eq!(report.missing.len(), 1);
         assert_eq!(report.missing[0].0, "example/project-003");
-        assert_eq!(report.changed, ["example/project-005"]);
+        assert_eq!(report.changed.len(), 1);
+        assert_eq!(report.changed[0].0, "example/project-005");
         assert_eq!(
             report.unavailable,
             ["example/project-008", "example/project-499"]
@@ -1002,7 +1008,15 @@ mod tests {
             Err(WorkflowIssue::Missing("feature/test&next".into()).into()),
         );
         report.record(&names[1], Ok(("main".into(), "commit".into(), 42)));
-        report.record(&names[2], Err(WorkflowIssue::Changed.into()));
+        report.record(
+            &names[2],
+            Err(WorkflowIssue::Changed(crate::github::Difference::describe(
+                "abc123".into(),
+                "first\nprivate text",
+                "first\nnext\n",
+            ))
+            .into()),
+        );
         report.record(&names[3], Err(anyhow::anyhow!("private error")));
         report.record(&names[4], Ok(("main".into(), "commit".into(), 99)));
         let failed = Readiness {
@@ -1065,7 +1079,12 @@ mod tests {
         assert_eq!(ready.matches("name=\"project\"").count(), 1);
         assert!(ready.contains("Connect ready projects"));
         assert_eq!(forms.next().unwrap().matches("name=\"project\"").count(), 5);
-        assert_eq!(preview.matches("href=").count(), 1);
+        assert_eq!(preview.matches("href=").count(), 2);
+        assert!(
+            preview
+                .contains("/example/different/blob/abc123/.github/workflows/gitterup-check.yml#L2")
+        );
+        assert!(!preview.contains("private text"));
         assert!(!preview.contains("private error"));
         assert!(preview.contains("Different check file"));
         assert!(preview.contains("Couldn’t verify access"));

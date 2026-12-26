@@ -16,17 +16,75 @@ pub(crate) const SOURCE: &str = include_str!("../.github/workflows/gitterup-chec
 #[derive(Debug)]
 pub(crate) enum WorkflowIssue {
     Missing(String),
-    Changed,
+    Changed(Difference),
 }
 impl std::fmt::Display for WorkflowIssue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Missing(_) => "GitHub could not find the check file on the default branch.",
-            Self::Changed => "The check has changed. Review it before running.",
+            Self::Changed(_) => "The check has changed. Review it before running.",
         })
     }
 }
 impl std::error::Error for WorkflowIssue {}
+
+// Keep only the location and a plain explanation. A private workflow may
+// contain sensitive text, even on a line that looks like a comment.
+#[derive(Debug, Clone)]
+pub(crate) struct Difference {
+    revision: String,
+    line: usize,
+    pub(crate) message: String,
+}
+
+impl Difference {
+    /// Compare two unequal files at the given revision. Return the first
+    /// difference without retaining either file. No reads or errors.
+    pub(crate) fn describe(revision: String, actual: &str, expected: &str) -> Self {
+        let line = actual
+            .bytes()
+            .zip(expected.bytes())
+            .take_while(|(a, b)| a == b)
+            .filter(|(a, _)| *a == b'\n')
+            .count()
+            + 1;
+        let message = if actual.replace("\r\n", "\n") == expected {
+            "Only the line endings differ. Save the file with Unix (LF) line endings.".into()
+        } else if actual.trim_end_matches('\n') == expected.trim_end_matches('\n') {
+            "Only the final line break differs. End the file with exactly one newline.".into()
+        } else if actual.is_empty() {
+            "The existing file is empty.".into()
+        } else if expected.starts_with(actual) {
+            format!("The file ends early. Compare the starter from line {line}.")
+        } else {
+            format!("The first difference is on line {line}.")
+        };
+        Self {
+            revision,
+            line: line.min(actual.lines().count().max(1)),
+            message,
+        }
+    }
+
+    /// Build a read-only link for this exact revision and check type.
+    /// Reject invalid project names and revisions before embedding the link.
+    pub(crate) fn link(&self, project: &str, scenario: Scenario) -> Result<String> {
+        ensure!(
+            valid_repo(project)
+                && !self.revision.is_empty()
+                && self
+                    .revision
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+            "Invalid workflow location"
+        );
+        let (file, _) = workflow(scenario);
+        Ok(format!(
+            "https://github.com/{project}/blob/{}/.github/workflows/{file}#L{}",
+            self.revision, self.line
+        ))
+    }
+}
 
 fn workflow(scenario: Scenario) -> (&'static str, &'static str) {
     match scenario {
@@ -255,8 +313,9 @@ impl Github {
         if text.is_null() {
             return Err(WorkflowIssue::Missing(branch).into());
         }
-        if text.as_str() != Some(source) {
-            return Err(WorkflowIssue::Changed.into());
+        let actual = text.as_str().context("Could not read the check file")?;
+        if actual != source {
+            return Err(WorkflowIssue::Changed(Difference::describe(sha, actual, source)).into());
         }
         Ok((branch, sha, id))
     }
@@ -313,8 +372,9 @@ impl Github {
                     "state":"missing","file":format!(".github/workflows/{file}"),"source":source,
                     "editor":editor(project,branch,scenario)?
                 })),
-                Some(WorkflowIssue::Changed) => Ok(json!({
-                    "state":"changed","file":format!(".github/workflows/{file}"),"source":source
+                Some(WorkflowIssue::Changed(diff)) => Ok(json!({
+                    "state":"changed","file":format!(".github/workflows/{file}"),"source":source,
+                    "message":diff.message,"existing":diff.link(project,scenario)?
                 })),
                 None => Err(error),
             },
@@ -735,6 +795,30 @@ async fn busy_registration_is_rechecked_before_removal() {
     server.abort();
 }
 
+#[test]
+fn workflow_comparison_keeps_private_lines_out_of_the_preview() {
+    let describe = |actual| Difference::describe("abc123".into(), actual, "one\ntwo\n");
+    let diff = describe("one\nprivate detail\n");
+    assert_eq!(diff.message, "The first difference is on line 2.");
+    assert!(!format!("{diff:?}").contains("private detail"));
+    assert_eq!(
+        diff.link("example/site", Scenario::Check).unwrap(),
+        "https://github.com/example/site/blob/abc123/.github/workflows/gitterup-check.yml#L2"
+    );
+    assert!(diff.link("example/site?query", Scenario::Check).is_err());
+    assert!(describe("one\r\ntwo\r\n").message.contains("line endings"));
+    assert!(describe("one\ntwo").message.contains("final line break"));
+    assert!(
+        describe("one\ntwo\n\n")
+            .message
+            .contains("final line break")
+    );
+    assert!(describe("").message.contains("empty"));
+    let early = describe("one\n");
+    assert_eq!(early.line, 1);
+    assert!(early.message.contains("line 2"));
+}
+
 #[tokio::test]
 async fn preview_project_tests_without_writing_or_dispatching() {
     use axum::{Json, Router, routing::get};
@@ -779,6 +863,13 @@ async fn preview_project_tests_without_writing_or_dispatching() {
         assert_eq!(preview["state"], expected);
         if expected == "ready" {
             assert_eq!(preview, json!({"state":"ready","plan":"npm"}));
+        }
+        if expected == "changed" {
+            assert_eq!(
+                preview["existing"],
+                format!("https://github.com/example/site/blob/abc/.github/workflows/{file}#L1")
+            );
+            assert_eq!(preview["message"], "The first difference is on line 1.");
         }
         if expected == "missing" {
             let editor = reqwest::Url::parse(preview["editor"].as_str().unwrap()).unwrap();

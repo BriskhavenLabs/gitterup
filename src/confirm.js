@@ -14,3 +14,20 @@ document.addEventListener('submit', event => {
 })
 
 window.addEventListener('pageshow', () => { status.textContent = '' })
+
+const copy = document.querySelector('#copy-check')
+if (copy) {
+  copy.hidden = false
+  copy.addEventListener('click', async () => {
+    const field = document.querySelector('textarea[aria-label="Starter check"]')
+    const notice = document.querySelector('#copy-status')
+    try {
+      await navigator.clipboard.writeText(field.value)
+      notice.textContent = 'Starter check copied.'
+    } catch {
+      field.focus()
+      field.select()
+      notice.textContent = 'Text selected. Choose Copy on your device.'
+    }
+  })
+}

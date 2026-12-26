@@ -407,7 +407,7 @@ To test two versions, set `GITTERUP_TEST_PREVIOUS` to the absolute path of a dif
 
 Choose **Project code** to check the latest code on the default branch. GitterUp checks for a small [workflow file](.github/workflows/gitterup-project.yml) that tells GitHub how to start the tests.
 
-1. If the file is missing, choose **Review on GitHub**. Review the contents and save the proposed file using your usual review process. If the editor is empty, copy the file from **Preview the test file**. If a different file exists, compare it first. GitterUp cannot write or replace files on GitHub.
+1. If the file is missing, choose **Review on GitHub**. Review the contents and save the proposed file using your usual review process. If the editor is empty, open **Preview the test file** and choose **Copy instructions**. If a different file exists, choose **View existing file on GitHub** to see the revision GitterUp checked. Compare the first difference with the preview and review the rest of the file before changing it. GitterUp also reports differences in line endings. GitterUp cannot write or replace files on GitHub.
 2. Once the file is on the default branch, choose **Check again**. The dashboard looks for a nonempty test script first. Otherwise it checks the npm files and looks for a test command. If anything is missing, follow the guidance and check again. You can still test the computer separately.
 3. Choose **Test project**. A new Ubuntu computer downloads the source and runs the tests. The dashboard shows the result and a link to GitHub.
 
