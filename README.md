@@ -331,7 +331,9 @@ Finish any setup or pairing first. Wait until every job has finished cleanup. On
 
 The app saves the previous executable under `bin/` in its application data folder. If the new service fails to start, it tries to restore and restart the previous one. Reopen the previous compatible app to return to that build later. This handles compatible service updates only. It does not restore changed data or undo database migrations. Keep a separate private backup before any change to the data format.
 
-For the development check, build the release manager first, then run `cargo test --release --locked upgrade_login_services -- --ignored` in `desktop/` during a macOS graphical login. This starts temporary manager and worker services with test identities, verifies that pending cleanup blocks replacement, forces one startup failure and checks recovery. The test uses no GitHub credentials.
+For the development check, build the release manager first, then run `cargo test --release --locked upgrade_login_services -- --ignored` in `desktop/` during a macOS graphical login. This starts temporary manager and worker services with test identities. It checks that pending cleanup blocks replacement, that a paused request stays intact and that the updated manager can cancel it. It forces one startup failure and checks recovery. The test uses no GitHub credentials.
+
+To test two versions, set `GITTERUP_TEST_PREVIOUS` to the absolute path of a different, trusted earlier service executable before running the same test. Both builds must support `queue show` and the update safety check. The test installs the earlier executable in a temporary folder, upgrades, returns to the earlier build and upgrades again. It compares the saved request, pause state and pairing. Without this variable, the test exercises replacement with the same executable. Neither mode replaces your installed app.
 
 ## Check the project itself
 

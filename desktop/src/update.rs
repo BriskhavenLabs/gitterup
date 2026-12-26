@@ -215,7 +215,17 @@ mod tests {
             let source = dir.join("candidate");
             fs::copy("../target/release/gitterup", &source).unwrap();
             let binary = source.as_path();
-            install_binary(binary, &dir).unwrap();
+            // A trusted earlier release exercises compatibility across revisions.
+            // With no earlier build, still exercise same-version replacement.
+            let previous = std::env::var_os("GITTERUP_TEST_PREVIOUS").map(PathBuf::from);
+            let original = previous.as_deref().unwrap_or(binary);
+            if previous.is_some() {
+                assert!(
+                    fs::read(original).unwrap() != fs::read(binary).unwrap(),
+                    "Choose a different previous build"
+                );
+            }
+            install_binary(original, &dir).unwrap();
             let sample = json!({"app":{"id":1,"slug":"sample","owner":{"login":"example"}},"installation":1,"project":"example/site"});
             // Generate loopback-only pairing data. A separate worker process is not required.
             let port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -266,7 +276,39 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(120));
             }
             let pid = find().expect("Temporary service did not start");
+            let request_id = "7f5de731-6f61-42f1-bddb-473c7564584d";
+            let request = json!({"id":request_id,"scenario":"project","worker":null,
+                "local":true,"branch":"main","sha":"abcde12345","repo":42,"requested":1});
+            let check_waiting = || {
+                let output = manager(&installed(&dir), &dir)
+                    .args(["queue", "show"])
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "Could not read the temporary queue"
+                );
+                let text = String::from_utf8(output.stdout).unwrap();
+                assert!(text.contains(request_id) && text.contains("This computer · paused"));
+                assert_eq!(
+                    sql(&dir, "SELECT body FROM waiting").trim(),
+                    request.to_string()
+                );
+                assert_eq!(
+                    sql(&dir, "SELECT count(*) FROM jobs WHERE name != 'test'"),
+                    "0\n"
+                );
+            };
             if !worker {
+                // Seed a paused request without obtaining a real GitHub credential.
+                sql(
+                    &dir,
+                    &format!(
+                        "BEGIN; INSERT INTO paused VALUES('local');
+                  INSERT INTO waiting VALUES('app:1:1:0:example/site','{request}'); COMMIT;"
+                    ),
+                );
+                check_waiting();
                 sql(
                     &dir,
                     r#"INSERT INTO jobs VALUES('test','example/site','{"cleanup":"blocked"}');"#,
@@ -278,6 +320,19 @@ mod tests {
             replace(&dir, binary, worker, &trial.target).unwrap();
             assert_ne!(find().unwrap(), pid);
             if !worker {
+                check_waiting();
+            }
+            if previous.is_some() {
+                replace(&dir, original, worker, &trial.target).unwrap();
+                assert!(fs::read(installed(&dir)).unwrap() == fs::read(original).unwrap());
+                assert!(fs::read(&key).unwrap() == identity);
+                if !worker {
+                    check_waiting();
+                }
+                replace(&dir, binary, worker, &trial.target).unwrap();
+            }
+            if !worker {
+                check_waiting();
                 let broken = dir.join("failed-start");
                 fs::write(&broken, b"#!/bin/sh\nexit 1\n").unwrap();
                 let error = replace(&dir, &broken, false, &trial.target).unwrap_err();
@@ -286,6 +341,13 @@ mod tests {
                     "{error:#}"
                 );
                 assert!(find().is_some());
+                check_waiting();
+                let cancel = manager(binary, &dir)
+                    .args(["queue", "cancel", request_id])
+                    .output()
+                    .unwrap();
+                assert!(cancel.status.success());
+                assert_eq!(sql(&dir, "SELECT count(*) FROM waiting"), "0\n");
                 assert_eq!(
                     sql(&dir, "SELECT count(*) FROM jobs WHERE name='test'"),
                     "1\n"
