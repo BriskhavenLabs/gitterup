@@ -1,4 +1,5 @@
 //! The manager owns GitHub credentials. Only a single-use registration goes to a guest.
+pub(crate) mod inventory;
 mod issue;
 pub(crate) use issue::Issue;
 pub(crate) mod queue;
@@ -195,6 +196,25 @@ impl Github {
         expected: Option<u64>,
     ) -> Result<(String, String, u64)> {
         let (file, source) = workflow(scenario);
+        let (branch, sha, id) = self.private_head(expected).await?;
+        let text = self
+            .request(
+                Method::GET,
+                &format!("/contents/.github/workflows/{file}?ref={sha}"),
+                None,
+                true,
+            )
+            .await?;
+        if text.is_null() {
+            return Err(WorkflowIssue::Missing(branch).into());
+        }
+        if text.as_str() != Some(source) {
+            return Err(WorkflowIssue::Changed.into());
+        }
+        Ok((branch, sha, id))
+    }
+
+    async fn private_head(&self, expected: Option<u64>) -> Result<(String, String, u64)> {
         let repo = self.get("").await?;
         let id = repo["id"].as_u64().context("Missing repository identity")?;
         // Check identity before looking for a workflow or offering an editor link.
@@ -213,20 +233,10 @@ impl Github {
             .to_owned();
         let head = self.get("/commits/HEAD").await?;
         let sha = head["sha"].as_str().context("Missing commit")?.to_owned();
-        let text = self
-            .request(
-                Method::GET,
-                &format!("/contents/.github/workflows/{file}?ref={sha}"),
-                None,
-                true,
-            )
-            .await?;
-        if text.is_null() {
-            return Err(WorkflowIssue::Missing(branch).into());
-        }
-        if text.as_str() != Some(source) {
-            return Err(WorkflowIssue::Changed.into());
-        }
+        ensure!(
+            !sha.is_empty() && sha.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+            "Invalid commit"
+        );
         Ok((branch, sha, id))
     }
 

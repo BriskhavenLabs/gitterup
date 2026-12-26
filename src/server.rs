@@ -126,6 +126,19 @@ fn conflict(e: anyhow::Error) -> Error {
 async fn launch(axum::Extension(app): axum::Extension<App>) -> Result<Json<Job>, Error> {
     begin(app, Scenario::Check, Target::Local)
 }
+async fn workflows(
+    axum::Extension(app): axum::Extension<App>,
+) -> Result<Json<crate::github::inventory::Report>, Error> {
+    app.manager.gh.inventory().await.map(Json).map_err(|error| {
+        (
+            StatusCode::CONFLICT,
+            crate::github::Issue::warning(
+                &error,
+                "Could not list workflows. Check access and the .github/workflows folder.",
+            ),
+        )
+    })
+}
 async fn project_setup(
     axum::Extension(app): axum::Extension<App>,
 ) -> Result<Json<serde_json::Value>, Error> {
@@ -514,6 +527,7 @@ fn routes(app: App) -> Router {
         .route("/api/waiting/{kind}", post(enqueue))
         .route("/api/waiting/{id}/cancel", post(unqueue))
         .route("/api/jobs", post(launch))
+        .route("/api/workflows", get(workflows))
         .route("/api/project-setup", get(project_setup))
         .route("/api/project-check", post(project))
         .route("/api/jobs/{name}/cleanup", post(retry_cleanup))

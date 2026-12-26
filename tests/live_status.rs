@@ -82,6 +82,15 @@ fn read_running_manager_without_credentials_or_writes() {
     assert!(!denied.status.success());
     assert!(!String::from_utf8_lossy(&denied.stderr).contains(secret));
     assert_eq!(original, fs::read(root.join("jobs.sqlite")).unwrap());
+    let projects = cli().args(["repos", "list"]).output().unwrap();
+    assert!(projects.status.success());
+    assert_eq!(
+        String::from_utf8(projects.stdout).unwrap(),
+        "example/one\nexample/two\n"
+    );
+    let ambiguous = cli().args(["repos", "inspect"]).output().unwrap();
+    assert!(!ambiguous.status.success());
+    assert!(String::from_utf8_lossy(&ambiguous.stderr).contains("--selected"));
     // Machines are shared across both projects. Check both views.
     let machines = |project: &str, args: &[&str], ok: bool| {
         let output = cli()

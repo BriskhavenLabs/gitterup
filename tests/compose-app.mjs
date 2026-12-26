@@ -50,6 +50,10 @@ function fixture(){
     const base='/repos/'+project
     if(path===base)return json(repository)
     if(path===base+'/commits/HEAD')return json({sha:'revision'})
+    if(path===base+'/contents/.github/workflows?ref=revision'){
+      return json(['gitterup-check.yml','gitterup-project.yml','old build.yaml'].map(name=>({name,type:'file',size:4000})))
+    }
+    if(path===base+'/contents/.github/workflows/old%20build.yaml?ref=revision')return res.end('jobs: {build: {runs-on: ubuntu-latest}}')
     for(const file of ['gitterup-check.yml','gitterup-project.yml']){
       if(path===base+'/contents/.github/workflows/'+file+'?ref=revision')return res.end(readFileSync('/workflows/'+file))
     }
@@ -98,6 +102,7 @@ async function visit(service){
     assert.deepEqual(status.projects,[project])
     assert.equal((await call('/api/status?project=example/other')).code,403)
     if(existsSync('/tmp/denied')){
+      assert.equal((await call('/api/workflows')).code,409)
       const denied=await call('/api/project-setup')
       assert.equal(denied.code,409)
       assert.match(denied.body,/project is still selected on GitHub/)
@@ -105,6 +110,9 @@ async function visit(service){
       assert.deepEqual(JSON.parse((await call('/api/status')).body).jobs,[])
     }else{
       assert.equal(JSON.parse((await call('/api/project-setup')).body).state,'ready')
+      const review=JSON.parse((await call('/api/workflows')).body)
+      assert.deepEqual(review.jobs.map(j=>j.state),['Compatible','Compatible','Needs changes'])
+      assert.equal(review.remaining,0)
     }
   }
 }

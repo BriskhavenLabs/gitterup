@@ -48,6 +48,27 @@ try {
   await second.locator('.eyebrow b').getByText('beta').waitFor()
   await second.getByText('Manager connected').waitFor()
   const button=(page,name)=>page.getByRole('button',{name,exact:true})
+  let scans=0
+  await first.route('**/api/workflows*',route=>{
+    assert.equal(new URL(route.request().url()).searchParams.get('project'),a)
+    assert.equal(route.request().method(),'GET')
+    scans++
+    if(scans===1)return route.fulfill({status:409,body:'Check project access.'})
+    return route.fulfill({json:{revision:'abcd1234',remaining:1,jobs:[
+      {file:'build.yml',job:'verify',route:'ubuntu-latest',state:'Needs changes',reasons:['Review tools.']},
+      {file:'other.yml',job:'deploy',route:'windows-latest',state:'Unsupported',reasons:['Keep this route.']}
+    ]}})
+  })
+  await first.getByText('Which builds can run here?').click()
+  assert.equal(scans,0)
+  await button(first,'Review workflows').click()
+  await first.getByText('Check project access.').waitFor()
+  await button(first,'Review workflows').click()
+  await first.getByText('Keep this route.').waitFor()
+  await first.getByText(/Partial review/).waitFor()
+  assert.equal(scans,2)
+  assert.ok(await first.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  await first.getByText('Which builds can run here?').click()
   const stale=await context.newPage()
   stale.setDefaultTimeout(5000)
   await stale.goto(url)

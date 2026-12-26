@@ -7,6 +7,7 @@
   import Computers from './Computers.svelte'
   import BuildImage from './BuildImage.svelte'
   import ProjectAccess from './ProjectAccess.svelte'
+  import Workflows from './Workflows.svelte'
   import ProjectSetup from './ProjectSetup.svelte'
   import Machine from './Machine.svelte'
 
@@ -379,6 +380,7 @@
     update(await (await api('status')).json())
   }}/>
 {/if}
+<Workflows project={data.project} {online} inspect={async()=>(await api('workflows')).json()}/>
 <ProjectAccess project={data.project} worker={data.worker} managerOnly={!!data.managerOnly}
   {canLocal} {canWorker} {saveComputers} disabled={!!data.checksDisabled} {online} canAdd={!!data.addOrganization}
   setEnabled={async enabled=>{

@@ -67,10 +67,10 @@ try {
   await mode(other,project?'Git it up!':'Test project').waitFor()
   await mode(other,activeMode).click()
   await mode(other,'Run again').waitFor()
-  await other.locator('summary').first().click()
+  await other.locator('.history summary').first().click()
   await other.getByText('Cleanup · Verified').waitFor()
   await other.screenshot({path:join(root,'result.png'),fullPage:true})
-  console.log(await other.locator('details').first().getByRole('link').getAttribute('href'))
+  console.log(await other.locator('.history details').first().getByRole('link').getAttribute('href'))
   console.log('Authentication, mode switching, duplicate protection, reconnect, result and cleanup passed.')
 } finally {
   await browser?.close()

@@ -144,7 +144,7 @@ try {
     update()
     await page.getByText('Waiting for Build Mac to be free before checking again.').waitFor()
     await page.getByRole('heading',{name:'Waiting for GitHub'}).waitFor()
-    const row=page.locator('summary')
+    const row=page.locator('.history summary')
     assert.match(await row.innerText(),/Automatic/)
     assert.match(await row.innerText(),/Waiting/)
     assert.ok(await button('Machine check').isDisabled())

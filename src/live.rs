@@ -1,5 +1,6 @@
 //! Read the local dashboard without opening the job database or contacting GitHub.
 pub(crate) mod machines;
+pub(crate) mod repos;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{collections::HashMap, path::Path, time::Duration};

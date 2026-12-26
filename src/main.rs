@@ -103,6 +103,11 @@ enum Action {
     },
     /// Reconcile a check after the manager was interrupted. Never replay it.
     Recover,
+    /// List connected projects or review their existing workflows without changes.
+    Repos {
+        #[command(subcommand)]
+        action: live::repos::Action,
+    },
     /// List, drain or resume build computers on the running manager.
     Machines {
         #[command(subcommand)]
@@ -996,6 +1001,9 @@ async fn main() -> Result<()> {
         .data
         .or_else(|| dirs::data_local_dir().map(|p| p.join("gitterup")))
         .context("Choose a data directory")?;
+    if let Action::Repos { action } = opts.command {
+        return live::repos::run(&root, opts.selected.as_deref(), action).await;
+    }
     if let Action::Machines { action } = opts.command {
         return live::machines::run(&root, opts.selected.as_deref(), action).await;
     }
@@ -1150,6 +1158,7 @@ async fn main() -> Result<()> {
         | Action::Connect { .. }
         | Action::Image { .. }
         | Action::Init
+        | Action::Repos { .. }
         | Action::Machines { .. }
         | Action::Worker => unreachable!(),
         Action::Recover => {

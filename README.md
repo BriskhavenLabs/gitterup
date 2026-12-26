@@ -97,6 +97,19 @@ With two or more connected projects, choose **View all** under the project selec
 
 The counts refer to projects. A project can have a check running and another waiting. Choose a row to open that project. This does not start a build. The overview reads the manager’s local records. Only the selected project loads detailed results, including the latest project test even if it falls outside the 50 most recent checks.
 
+### Review existing builds
+
+Open **Which builds can run here?** and choose **Review workflows**. This reads one revision of the selected private project’s default branch. It never changes files, switches computers or starts a build.
+
+- **Compatible** means the file name and contents match a bundled GitterUp check. Computer permission, available tools and passing tests are still separate requirements.
+- **Needs changes** means a Linux job needs review. Changing the runner label alone will not make it work. Keep the existing job in place while testing a separate GitterUp check.
+- **Unsupported** flags requirements such as another operating system, privileged steps or a deployment environment. Keep those jobs on their existing computers.
+- **Unknown** means a manual review is needed. The preview does not follow reusable workflows, expand build combinations or run commands. It looks for common requirements and can miss others.
+
+From a terminal connected to the running manager, use `gitterup repos list` and `gitterup --selected example/site repos inspect`. Replace the example with the connected project name. The report lists job identifiers and runner labels without including scripts. Keep it private.
+
+A review reads up to 40 workflow files in name order, with a limit of 128 KiB and 256 jobs per file. It identifies skipped files. Large directories, missing workflow folders and denied access can prevent review. Always review the source before moving work.
+
 ### Manage projects
 
 Choose **Manage projects** to change which projects can run checks. These settings apply to everyone using this manager.
