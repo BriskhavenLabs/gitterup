@@ -8,6 +8,8 @@ The first working path is a **private machine check** on an Apple Silicon Mac. I
 
 This is an early developer build. The Mac app includes the manager. Pair one additional Apple Silicon Mac or [Ubuntu worker](LINUX.md). For a dedicated manager, [Docker Compose](COMPOSE.md) offers guided GitHub App setup with `sh compose-app.sh`.
 
+The [Windows lab experiment](windows/README.md) covers disposable guest testing only. Windows jobs remain unsupported.
+
 ### Install a local preview on an Apple Silicon Mac
 
 If you built the preview below, open the disk image, drag **GitterUp** to **Applications**, eject the disk and open the installed app. If a copy already exists, review [Update a Mac](#update-a-mac) first. The same app can run your first computer or join a second one.
