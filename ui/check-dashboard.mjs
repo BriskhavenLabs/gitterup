@@ -321,10 +321,28 @@ try {
     await button('Cancel request').click()
     await button('Queue project tests').waitFor()
     assert.equal(state.waiting,null)
-    await any.click()
-    await page.getByText('Neither computer is available.').waitFor()
+    assert.equal(await any.count(),0)
     assert.equal(await page.getByLabel('Run on').inputValue(),'local')
     state.occupancy={}
+    state.localCapacity={cores:8,free_gib:12,busy:false}
+    update()
+    await page.getByText(/Currently 12 GiB free/).waitFor()
+    assert.ok(await button('Test project').isDisabled())
+    const count=calls.length
+    await button('Switch to Build Mac').click()
+    assert.equal(await page.getByLabel('Run on').inputValue(),'paired')
+    assert.equal(calls.length,count)
+    worker.capacity.cores=3
+    update()
+    await page.getByText('Build Mac needs four processor cores.').waitFor()
+    assert.equal(await any.count(),0)
+    assert.equal(await button('Switch to this computer').count(),0)
+    await button('Queue project tests').waitFor()
+    state.localCapacity.free_gib=15
+    update()
+    await button('Switch to this computer').click()
+    assert.equal(calls.length,count)
+    worker.capacity.cores=4
     update()
     await any.click()
     await page.getByRole('heading',{name:'Running your check'}).waitFor()

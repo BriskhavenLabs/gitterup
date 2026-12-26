@@ -218,7 +218,26 @@ pub(crate) struct Capacity {
 impl Capacity {
     /// Check the last report against the minimum host requirements. No I/O or errors.
     pub(crate) fn available(&self) -> bool {
-        !self.busy && self.cores >= 4 && self.free_gib >= 15
+        self.require_available().is_ok()
+    }
+
+    /// Check this host report before starting a manual run. Return success
+    /// for a usable report or explain the first resource that needs attention.
+    pub(crate) fn require_available(&self) -> Result<()> {
+        ensure!(
+            !self.busy,
+            "This computer is busy. Queue the check or choose another computer."
+        );
+        ensure!(
+            self.free_gib >= 15,
+            "This computer reports {} GiB free. Free at least 15 GiB on the build drive.",
+            self.free_gib
+        );
+        ensure!(
+            self.cores >= 4,
+            "This computer needs four processor cores. Choose another computer."
+        );
+        Ok(())
     }
 
     // Keep reporting an exited listener until disposal. Exit alone says nothing
@@ -594,6 +613,23 @@ pub(crate) async fn agent(root: &Path, image: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn manual_and_automatic_runs_share_the_processor_limit() {
+        let mut report: Capacity =
+            serde_json::from_str(r#"{"cores":3,"free_gib":15,"busy":false}"#).unwrap();
+        assert!(!report.available());
+        assert!(
+            report
+                .require_available()
+                .unwrap_err()
+                .to_string()
+                .contains("four processor cores")
+        );
+        report.cores = 4;
+        assert!(report.available());
+        assert!(report.require_available().is_ok());
+    }
+
     #[test]
     fn old_workers_and_new_labels_agree() {
         let old: Capacity =

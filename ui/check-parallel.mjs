@@ -68,8 +68,18 @@ try{
     assert.equal(job.project,project)
     return job
   }
-  const local=await setup('local'),paired=await setup(either?'local':'paired')
+  const local=await setup(either?'local':'paired'),paired=await setup(either?'local':'paired')
   const b=await start(paired,'/api/remote/'+initial.worker.id+'/project')
+  if(!either){
+    await local.bringToFront()
+    await button(local,'Switch to this computer').click()
+    assert.equal(await local.getByLabel('Run on').inputValue(),'local')
+    const switched=await status()
+    assert.deepEqual(switched.allowed,initial.allowed)
+    assert.deepEqual(switched.jobs.filter(j=>!initial.jobs.some(old=>old.name===j.name)).map(j=>j.name),[b.name])
+    assert.equal(switched.waiting,null)
+    console.log('Switched away from a busy computer without changing permissions or starting work')
+  }
   const a=await start(local,'/api/project-check')
   assert.equal(a.worker_id,null)
   assert.equal(b.worker_id,initial.worker.id)

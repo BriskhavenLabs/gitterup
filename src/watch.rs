@@ -666,6 +666,23 @@ mod tests {
         assert!(m.choose_available(&w, true).is_err());
     }
     #[test]
+    fn unavailable_worker_rejects_manual_runs_without_creating_history() {
+        let mut m = crate::tests::fixture();
+        let id = Uuid::new_v4();
+        for (disk, busy, message) in [(14, false, "15 GiB"), (24, true, "busy")] {
+            pair(&mut m, id, true, disk, busy);
+            for scenario in [Scenario::Check, Scenario::Project] {
+                let failure = m.reserve(scenario, Target::Worker(id), None).err().unwrap();
+                assert!(failure.to_string().contains(message));
+            }
+            assert!(m.jobs().unwrap().is_empty());
+            assert!(m.active.lock().unwrap().is_empty());
+        }
+        pair(&mut m, id, true, 15, false);
+        assert!(m.start(Scenario::Check, true).is_ok());
+    }
+
+    #[test]
     fn either_pins_identity_and_claims_a_revision_only_once() {
         let mut m = crate::tests::fixture();
         let id = Uuid::new_v4();

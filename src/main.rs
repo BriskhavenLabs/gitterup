@@ -453,7 +453,14 @@ impl Manager {
                 .and_then(|id| self.computers.find(id))
                 .filter(|w| w.online())
                 .context("The paired computer is offline")?;
-            job.arch = worker.capacity().map(|c| c.arch).unwrap_or_default();
+            // Older peers only acknowledge pings. Preserve explicit placement
+            // for them while enforcing every resource report we do receive.
+            if let Some(report) = worker.capacity() {
+                report.require_available()?;
+                job.arch = report.arch;
+            } else {
+                job.arch = Default::default();
+            }
             job.worker_id = Some(worker.id);
             job.worker_name = Some(worker.name.clone());
         }

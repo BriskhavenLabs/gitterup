@@ -362,6 +362,10 @@ The optional browser test `node check-pairing.mjs --multi` uses two temporary wo
 
 ## Run once on either computer
 
+If a computer is busy, paused, offline or short on resources, the dashboard offers **Switch to** when the other approved computer is available. Switching only changes the selection. Check **Run on** before starting. You can also queue a check for later.
+
+Manual runs check reported capacity before creating a job. Each computer needs four cores and 15 GiB free on its build drive. Older workers without capacity reports still accept direct requests and check disk space during preparation. Update them for advance warnings.
+
 When a second computer is paired, choose **Run check on either computer** or **Test project on either computer**. This authorizes one run on either of the two named computers. GitterUp tries the paired worker first and uses this computer if needed. The dashboard follows the assigned computer, including when you stop the check. If both computers are unavailable, no job is queued. Try again after one becomes free.
 
 This action leaves automatic checks unchanged. Use the main button to run only on the computer selected under **Run on**. A dashboard-only manager always uses its paired worker.

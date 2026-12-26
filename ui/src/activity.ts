@@ -9,6 +9,17 @@ export type Summary = {
   work:{worker:string|null;stage:string}[]
 }
 type Capacity={cores:number;free_gib:number;busy:boolean}
+/**
+ * Describe the first limit in a computer report. Return an empty string when
+ * usable or unknown. Reads only the supplied report and cannot throw.
+ */
+export function capacityProblem(report?:Capacity|null):string{
+  if(report?.busy)return 'is busy'
+  if(report&&report.free_gib<15)return 'needs 15 GiB free on the build drive'
+  if(report&&report.cores<4)return 'needs four processor cores'
+  return ''
+}
+
 export type Computers={
   workers?:{id:string;name:string;online:boolean;capacity?:Capacity|null}[]
   worker:{id:string;name:string;online:boolean;capacity?:Capacity|null}|null
@@ -31,9 +42,7 @@ export function waitReason(request:RequestTarget,data:Computers):string{
     if(data.paused?.includes(id))reasons.push(name+' is paused')
     else if(data.occupancy?.[id])reasons.push(name+' is busy with '+data.occupancy[id])
     else if(id!=='local'&&!worker?.online)reasons.push(name+' is offline')
-    else if(capacity?.busy)reasons.push(name+' is busy')
-    else if(capacity&&capacity.free_gib<15)reasons.push(name+' needs 15 GiB free on the build drive')
-    else if(capacity&&capacity.cores<4)reasons.push(name+' needs four processor cores')
+    else if(capacityProblem(capacity))reasons.push(name+' '+capacityProblem(capacity))
     else return true
     return false
   }

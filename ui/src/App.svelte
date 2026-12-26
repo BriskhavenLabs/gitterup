@@ -2,7 +2,7 @@
   import {onMount} from 'svelte'
   import {ArrowUpRight, ArrowUp, Check, ChevronDown, Clock3, CircleAlert, CircleStop, LoaderCircle, Monitor, ShieldCheck} from '@lucide/svelte'
   import Activity from './Activity.svelte'
-  import {waitReason,type Summary,type Computers as Hosts} from './activity'
+  import {capacityProblem,waitReason,type Summary,type Computers as Hosts} from './activity'
   import Organizations from './Organizations.svelte'
   import Computers from './Computers.svelte'
   import BuildImage from './BuildImage.svelte'
@@ -97,13 +97,18 @@
   let machine=$derived(busy?current?.worker_name:remote?data?.worker?.name:null)
   let offline=$derived(remote&&!data?.worker?.online)
   let blocked=$derived(current?.cleanup==='blocked')
+  let report=$derived(remote?data?.worker?.capacity:data?.localCapacity)
+  let limit=$derived(permitted&&!activeJob&&!offline&&!occupied&&!paused?capacityProblem(report):'')
+  let unavailable=$derived(!!(busy||occupied||paused||offline||limit||blocked))
+  let alternative=$derived(both && otherId && !otherBusy && !data?.paused?.includes(otherId)
+    && (remote || data?.worker?.online) && !capacityProblem(remote?data?.localCapacity:data?.worker?.capacity))
   let reconnecting=$derived(blocked && current?.stage==='reconnect' && !recovering)
   let saving=$derived(current?.stage==='saving' && busy)
   let releasing=$derived(current?.stage==='releasing' && busy)
   const stages:Record<string,string>={saving:'Saving your result',checking:'Checking access',preparing:'Preparing a clean computer',dispatching:'Sending the check to GitHub',connecting:'Connecting to GitHub',queued:'Waiting for GitHub',running:'Running your check',confirming:'Confirming the result',cleaning:'Removing the temporary computer',cancelling:'Stopping the check'}
   const progress:Record<string,string>={saving:'Saving',checking:'Checking access',preparing:'Preparing',dispatching:'Sending',connecting:'Connecting',queued:'Waiting',running:'Running',confirming:'Confirming',cleaning:'Cleaning up',releasing:'Waiting for GitHub',cancelling:'Stopping'}
   const results:Record<string,string>={success:'Passed',failure:'Failed',cancelled:'Stopped',interrupted:'Interrupted',error:'Could not run'}
-  let title=$derived(releasing?'Waiting for GitHub':recovering?'Verifying cleanup':busy?stages[current!.stage]:reconnecting?'Waiting for the computer':blocked?'Cleanup needs attention':offline?'Computer offline':current?.result==='success'?'Your check passed':current?.result==='failure'?'The check failed':current?.result==='cancelled'?'Check stopped':current?'Check interrupted':'Ready to run?')
+  let title=$derived(releasing?'Waiting for GitHub':recovering?'Verifying cleanup':busy?stages[current!.stage]:reconnecting?'Waiting for the computer':blocked?'Cleanup needs attention':offline?'Computer offline':paused?'Computer paused':occupied?'Computer busy':limit?'Computer unavailable':current?.result==='success'?'Your check passed':current?.result==='failure'?'The check failed':current?.result==='cancelled'?'Check stopped':current?'Check interrupted':'Ready to run?')
   const phaseNames=['Prepare', 'Connect', 'Run', 'Clean up']
   const phaseIndex:Record<string,number>={checking:0,preparing:0,dispatching:1,connecting:1,queued:1,running:2,confirming:2,cleaning:3,releasing:3}
   const description=$derived(offline?'The selected computer is offline. Wait for it to reconnect.':project?'Run the latest code from GitHub on a temporary computer. Only test projects and dependencies you trust.':'Build and run a small test program on '+(machine||'this computer')+'. Your project stays unchanged.')
@@ -147,6 +152,9 @@
     if(busy)return 'You can close this window. The check will continue on '+(machine||'this computer')+'.'
     if(!permitted&&remote&&data?.worker?.online)return 'Choose Allow for this project in the computer settings below to use '+data.worker.name+'.'
     if(!permitted)return 'Use Manage projects to allow this computer to run checks for '+data?.project+'.'
+    if(paused)return 'Resume this computer or queue a check for later.'
+    if(occupied)return 'Queue a check to run after cleanup.'
+    if(limit)return (machine||'This computer')+' '+limit+'.'+(report&&report.free_gib<15&&!report.busy?' Currently '+report.free_gib+' GiB free.':'')
     if(offline || !current)return description
     return outcome(current)
   })
@@ -309,7 +317,7 @@
       <p>Other projects can still run. Your previous results are below.</p>
     {:else}
       <h1 aria-live="polite">{!permitted&&!activeJob?'Computer not allowed':title}</h1>
-      {#if current?.result && (blocked || releasing || current.stage==='cleaning' || offline)}
+      {#if current?.result && (blocked || releasing || current.stage==='cleaning' || offline || paused || occupied || limit)}
         <p class="outcome">{outcome(current)}</p>
       {/if}
       <p>{caption}</p>
@@ -334,11 +342,11 @@
         {/each}
       </ol>
     {/if}
-    <button class={{busy}} onclick={action} disabled={pending||!online||((data.checksDisabled||!permitted)&&!activeJob)||Boolean(occupied && !activeJob)||saving||recovering||releasing||reconnecting||(!busy&&(offline||(!blocked&&paused)))||(busy&&(current?.stage==='cleaning'||current?.stage==='cancelling'))}>
+    <button class={{busy}} onclick={action} disabled={pending||!online||((data.checksDisabled||!permitted)&&!activeJob)||Boolean(occupied && !activeJob)||saving||recovering||releasing||reconnecting||(!busy&&(offline||!!limit||(!blocked&&paused)))||(busy&&(current?.stage==='cleaning'||current?.stage==='cancelling'))}>
       {#if pending||saving}<LoaderCircle size={19}/>{:else if busy}<CircleStop size={19}/>{:else}<ArrowUp size={21} strokeWidth={2.7}/>{/if}
       {saving?'Saving…':recovering||releasing?'Cleaning up…':reconnecting?'Waiting to reconnect…':blocked?'Retry cleanup':busy?'Stop check':current?'Run again':project?'Test project':'Git it up!'}
     </button>
-    {#if data.worker && both && !busy && !blocked && !data.checksDisabled}
+    {#if data.worker && both && !unavailable && !data.checksDisabled}
       <button class="anywhere" disabled={pending||!online} onclick={()=>runOnce(data!.worker!.id)}>
         {project?'Test project':'Run check'} on either computer
       </button>
@@ -363,6 +371,8 @@
 </div>
 {#if otherBusy && otherId}
   <button class="switch" disabled={pending} onclick={()=>chooseComputer(otherId!)}>{otherName} is busy with {otherBusy} · View computer</button>
+{:else if unavailable && alternative && otherId && !data.checksDisabled}
+  <button class="switch" disabled={pending||!online} onclick={()=>chooseComputer(otherId!)}>Switch to {remote?'this computer':otherName}</button>
 {/if}
 {#if paused}
   <p class="pause-note" role="status">{machine || 'This computer'} is paused for all projects. Active checks can finish. Resume to accept new checks.</p>
@@ -379,7 +389,7 @@
     </div>
     <button disabled={pending||!online} onclick={queueCheck}>Cancel request</button>
   </section>
-{:else if permitted && !data.checksDisabled && !reviewing && (busy||occupied||paused||offline) && (!data.managerOnly||data.worker)}
+{:else if permitted && !data.checksDisabled && !reviewing && (busy||occupied||paused||offline||limit) && (!data.managerOnly||data.worker)}
   <section class="watch" aria-label="Queue a check">
     <div>
       <b>Run another check when free</b>

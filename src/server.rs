@@ -200,6 +200,11 @@ fn manual_kind(kind: &str) -> Result<Scenario, Error> {
     }
 }
 fn begin(app: App, scenario: Scenario, target: Target) -> Result<Json<Job>, Error> {
+    if matches!(target, Target::Local) && !app.manager.manager_only {
+        crate::link::Capacity::current(false)
+            .require_available()
+            .map_err(conflict)?;
+    }
     let (job, rx) = app
         .manager
         .reserve(scenario, target, None)
@@ -510,10 +515,9 @@ fn snapshot(app: &App) -> anyhow::Result<serde_json::Value> {
     let projects = catalog.iter().map(|m| &m.project).collect::<Vec<_>>();
     let overview = overview::read(&catalog, &m.active)?;
     let waiting = m.waiting()?;
-    let local_capacity = (!m.manager_only
-        && (waiting.is_some() || overview.iter().any(|p| p.waiting_here())))
-    .then(|| crate::link::Capacity::current(false));
     let allowed = m.allowed()?;
+    let local_capacity = (allowed.local || overview.iter().any(|p| p.waiting_here()))
+        .then(|| crate::link::Capacity::current(false));
     let workers = m
         .computers
         .workers()

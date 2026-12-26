@@ -105,7 +105,7 @@
         <button disabled={!ready||pending} onclick={()=>allow(worker!.id)}>{switching?'Switch this project':'Allow for this project'}</button>
       {/if}
       {#if worker.online && worker.capacity}
-        <p>{worker.capacity.cores} cores · {worker.capacity.free_gib} GiB free · {worker.capacity.busy?'In use':worker.capacity.free_gib<15?'Needs more disk space':'One check at a time'}</p>
+        <p>{worker.capacity.cores} cores · {worker.capacity.free_gib} GiB free · {worker.capacity.busy?'In use':worker.capacity.free_gib<15?'Needs more disk space':worker.capacity.cores<4?'Needs four cores':'One check at a time'}</p>
       {/if}
       {#if removing}
         <p>This removes access for {worker.name} across all projects. To connect it again you’ll need to pair it again. Its local files stay on that computer.</p>
