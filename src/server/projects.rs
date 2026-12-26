@@ -75,12 +75,12 @@ impl Account {
     }
 
     async fn discover(&self) -> Result<Vec<(String, u64)>> {
-        let (installation, names) = self
-            .selected
-            .app
-            .projects()
-            .await
-            .context("Check the GitHub App installation and try again.")?;
+        let (installation, names) = self.selected.app.projects().await.map_err(|error| {
+            anyhow::anyhow!(crate::github::Issue::warning(
+                &error,
+                "Check the GitHub App installation and try again."
+            ))
+        })?;
         self.available(installation, names)
     }
 

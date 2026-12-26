@@ -11,6 +11,9 @@ pub(crate) enum Issue {
     Limit,
     Service,
     App,
+    NotInstalled,
+    Suspended,
+    ListChanged,
 }
 
 impl std::error::Error for Issue {}
@@ -24,6 +27,9 @@ impl std::fmt::Display for Issue {
             Self::Missing => "GitHub couldn’t find this project. Check its name and whether it’s still shared with GitterUp.",
             Self::Limit => "GitHub is limiting requests. Wait before trying again.",
             Self::Service => "GitHub is temporarily unavailable. Try again later.",
+            Self::NotInstalled => "GitHub did not show an installation for this account. Finish installing the app or ask an organization owner to review the request.",
+            Self::Suspended => "GitHub shows this installation as suspended. Ask the account owner to restore access before trying again.",
+            Self::ListChanged => "The list changed while loading. Refresh to see the complete list before choosing projects.",
             Self::App => "GitHub couldn’t grant access. Check that the app is installed and this project is still selected on GitHub.",
         })
     }

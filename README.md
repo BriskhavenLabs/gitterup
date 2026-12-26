@@ -87,7 +87,11 @@ Return to the setup tab and choose **Find my projects**. Search by name and sele
 
 Switch projects at the top of the dashboard. Each tab has its own selection. History and automatic checks belong to each project. All projects share the same computers. Each computer runs one check at a time and becomes available again after cleanup. Every dashboard user can operate all connected projects. For a terminal command, use `gitterup --selected example/site status` to choose one connected project.
 
-If installation approval takes longer, run the same command to resume. The private key stays in macOS Keychain. To revoke access, uninstall the app on GitHub.
+If GitHub hasn’t shown your installation yet, finish installing the app or ask an organization owner to check your request. Setup provides a message you can copy. Keep the private setup link to yourself. If access is suspended, ask the owner to restore it. Choose **Check again** after access changes. If the link expires, reopen setup for the same account with the same data folder. You can reuse the saved registration.
+
+The project picker waits for the full list. If a page fails, the project count changes or an entry appears twice, refresh before choosing projects. Only active private projects that aren’t forks are eligible.
+
+On macOS, run the same command to resume. The private key stays in macOS Keychain. To revoke access, uninstall the app on GitHub.
 
 Start `./target/release/gitterup serve` without setting `GITTERUP_PROJECT` or passing `--project`. An explicit `--project` selects the developer credential path below. For a development dashboard, pass a comma-separated list such as `--project example/site,example/docs`. This preview has local setup tests. Registration and a live check through a new GitHub App still need verification.
 

@@ -166,39 +166,63 @@ impl Registration {
             .context("Missing installation token")?
             .to_owned())
     }
+    // Keep the destination fixed. Never send a credential to a link from a response.
+    async fn list_page(client: &Client, path: &str, token: &str, page: u64) -> Result<Value> {
+        let response = client
+            .get(format!(
+                "https://api.github.com/{path}?per_page=100&page={page}"
+            ))
+            .bearer_auth(token)
+            .send()
+            .await
+            .context(Issue::Connection)?;
+        if let Some(issue) = Issue::classify(&response, false, true) {
+            return Err(issue.into());
+        }
+        Ok(response.error_for_status()?.json().await?)
+    }
+
+    async fn installation(&self, client: &Client) -> Result<u64> {
+        let mut seen = std::collections::HashSet::new();
+        for page in 1.. {
+            let value = Self::list_page(client, "app/installations", &self.jwt()?, page).await?;
+            let rows = value.as_array().context("Missing installations")?;
+            for row in rows {
+                let id = row["id"].as_u64().context("Missing installation ID")?;
+                ensure!(seen.insert(id), Issue::ListChanged);
+                if row["account"]["login"] == self.owner.login {
+                    ensure!(row["suspended_at"].is_null(), Issue::Suspended);
+                    return Ok(id);
+                }
+            }
+            if rows.len() < 100 {
+                break;
+            }
+        }
+        Err(Issue::NotInstalled.into())
+    }
+
     /// Return the installation ID and all eligible private projects. Fail if access is incomplete.
     pub(crate) async fn projects(&self) -> Result<(u64, Vec<(String, u64)>)> {
         let client = client()?;
-        let installs: Vec<Value> = client
-            .get("https://api.github.com/app/installations")
-            .bearer_auth(self.jwt()?)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        let id = installs
-            .iter()
-            .find(|v| v["account"]["login"] == self.owner.login && v["suspended_at"].is_null())
-            .and_then(|v| v["id"].as_u64())
-            .context("Waiting for installation")?;
+        let id = self.installation(&client).await?;
         let token = self.mint(&client, id, None).await?;
         let mut names = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut total = None;
         for page in 1.. {
-            let response: Value = client
-                .get(format!(
-                    "https://api.github.com/installation/repositories?per_page=100&page={page}"
-                ))
-                .bearer_auth(&token)
-                .send()
-                .await?
-                .error_for_status()?
-                .json()
-                .await?;
+            let response =
+                Self::list_page(&client, "installation/repositories", &token, page).await?;
+            if let Some(count) = response["total_count"].as_u64() {
+                ensure!(total.is_none_or(|n| n == count), Issue::ListChanged);
+                total = Some(count);
+            }
             let rows = response["repositories"]
                 .as_array()
                 .context("Missing projects")?;
             for row in rows {
+                let repo = row["id"].as_u64().context("Missing repository ID")?;
+                ensure!(seen.insert(repo), Issue::ListChanged);
                 if row["private"] == true
                     && row["fork"] == false
                     && row["archived"] == false
@@ -206,18 +230,24 @@ impl Registration {
                     && crate::github::valid_repo(name)
                     && name.split_once('/').unwrap().0 == self.owner.login
                 {
-                    names.push((
-                        name.to_owned(),
-                        row["id"].as_u64().context("Missing repository ID")?,
-                    ));
+                    names.push((name.to_owned(), repo));
                 }
             }
-            if rows.len() < 100 {
+            if rows.len() < 100 || total == Some(seen.len() as u64) {
                 break;
             }
         }
+        ensure!(
+            total.is_none_or(|n| n == seen.len() as u64),
+            Issue::ListChanged
+        );
         names.sort_by_key(|n| n.0.to_ascii_lowercase());
-        names.dedup();
+        ensure!(
+            !names
+                .windows(2)
+                .any(|pair| pair[0].0.eq_ignore_ascii_case(&pair[1].0)),
+            Issue::ListChanged
+        );
         Ok((id, names))
     }
 }

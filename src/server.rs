@@ -388,6 +388,12 @@ async fn organization(
     axum::Extension(app): axum::Extension<App>,
     Path(org): Path<String>,
 ) -> Result<Json<serde_json::Value>, Error> {
+    if app.manager.computers.published.is_some() {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Use the Compose setup service to register an organization.".into(),
+        ));
+    }
     let root = app
         .connections
         .clone()
@@ -550,7 +556,7 @@ fn snapshot(app: &App) -> anyhow::Result<serde_json::Value> {
         None => workers.first(),
     };
     Ok(
-        json!({"ubuntuWorker":ubuntu_worker(m),"workers":workers,"allowed":allowed,"image":image,"revision":revision,"checksDisabled":m.checks_disabled()?,"managerOnly":m.manager_only,"container":m.computers.published.is_some(),"recovering":recovering,"addOrganization":app.connections.is_some(),"desktop":app.desktop,"paused":paused,"reserved":reserved,"projects":projects,"overview":overview,"localCapacity":local_capacity,"waiting":waiting,"occupancy":occupancy,"watch":watch,"lastScan":last_scan,"pairing":m.computers.status(),"worker":worker,"project":m.project,"jobs":jobs,"platform":"Ubuntu"}),
+        json!({"ubuntuWorker":ubuntu_worker(m),"workers":workers,"allowed":allowed,"image":image,"revision":revision,"checksDisabled":m.checks_disabled()?,"managerOnly":m.manager_only,"container":m.computers.published.is_some(),"recovering":recovering,"addProject":app.connections.is_some(),"addOrganization":app.connections.is_some() && m.computers.published.is_none(),"desktop":app.desktop,"paused":paused,"reserved":reserved,"projects":projects,"overview":overview,"localCapacity":local_capacity,"waiting":waiting,"occupancy":occupancy,"watch":watch,"lastScan":last_scan,"pairing":m.computers.status(),"worker":worker,"project":m.project,"jobs":jobs,"platform":"Ubuntu"}),
     )
 }
 async fn state(

@@ -13,7 +13,7 @@
   import Machine from './Machine.svelte'
 
   type Job = {local_wait?:number|null;github_wait?:number|null;prepare_seconds?:number|null;cleanup_seconds?:number|null;execution_seconds?:number|null;no_cleanup?:boolean;cleanup_help?:string|null;template?:string|null;failed_job?:number|null;waiting_id?:string|null;queued_job?:number|null;worker_id:string|null;automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
-  type Snapshot={ubuntuWorker?:string|null;workers?:import('svelte').ComponentProps<typeof Computers>['workers'];allowed?:{local:boolean;worker:string|null};overview?:Summary[];localCapacity?:Hosts["localCapacity"];image?:import('svelte').ComponentProps<typeof BuildImage>['image']|null;waiting?:{id:string;worker:string|null;local:boolean;sha:string;scenario:string}|null;revision?:number;checksDisabled?:boolean;managerOnly?:boolean;container?:boolean;recovering?:string[];addOrganization?:boolean;desktop?:boolean;paused?:string[];projects?:string[];occupancy?:Record<string,string>;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];lastScan?:number|null;watch:{either?:boolean;worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
+  type Snapshot={ubuntuWorker?:string|null;workers?:import('svelte').ComponentProps<typeof Computers>['workers'];allowed?:{local:boolean;worker:string|null};overview?:Summary[];localCapacity?:Hosts["localCapacity"];image?:import('svelte').ComponentProps<typeof BuildImage>['image']|null;waiting?:{id:string;worker:string|null;local:boolean;sha:string;scenario:string}|null;revision?:number;checksDisabled?:boolean;managerOnly?:boolean;container?:boolean;recovering?:string[];addProject?:boolean;addOrganization?:boolean;desktop?:boolean;paused?:string[];projects?:string[];occupancy?:Record<string,string>;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];lastScan?:number|null;watch:{either?:boolean;worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
   const token=location.hash.slice(1)||sessionStorage.getItem('session')||''
   if(location.hash){sessionStorage.removeItem('project');sessionStorage.setItem('session',token);history.replaceState(null,'',location.pathname)}
   let scope=locationScope()
@@ -260,7 +260,7 @@
           target=saved??latest?.worker_id??'local'
           if(!activeJob&&!permitted && (canLocal||canWorker))target=canLocal?'local':data.worker!.id
         }
-        if(data?.addOrganization || (data?.projects && data.projects.length>1))scope='?project='+encodeURIComponent(data.project)
+        if(data?.addProject || data?.addOrganization || (data?.projects && data.projects.length>1))scope='?project='+encodeURIComponent(data.project)
         ws=new WebSocket('ws://'+location.host+'/api/events'+scope,token)
         ws.onopen=()=>{online=true;error=''}
         ws.onmessage=e=>update(JSON.parse(e.data))
@@ -408,7 +408,7 @@
 {/if}
 <Workflows project={data.project} {online} inspect={async()=>(await api('workflows')).json()}/>
 <ProjectAccess project={data.project} worker={data.worker} managerOnly={!!data.managerOnly}
-  {canLocal} {canWorker} {saveComputers} disabled={!!data.checksDisabled} {online} canAdd={!!data.addOrganization}
+  {canLocal} {canWorker} {saveComputers} disabled={!!data.checksDisabled} {online} canAdd={!!(data.addProject??data.addOrganization)}
   setEnabled={async enabled=>{
     await api('projects/checks/'+(enabled?'enable':'disable'),'POST')
     update(await (await api('status')).json())

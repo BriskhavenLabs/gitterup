@@ -13,6 +13,8 @@ From the repository root on a Mac or Linux computer with Docker Compose, run **o
 
 Open the private link printed in your terminal on this computer within ten minutes. Create the private app, install it only on trusted projects, then return and choose **Find my projects**. Review the selection and choose **Connect**. Return to the terminal for the dashboard link. Automatic checks start off. Anyone with the dashboard link can control the installation. Keep both links private.
 
+If organization approval is pending, share only the suggested message with an owner. Choose **Check again** after approval. If the page expires, rerun the same setup command with the original Compose project and volumes to reuse the registration.
+
 The temporary setup container uses local port 5785. It writes the GitHub App signing key into a separate Docker volume named `keys`. The manager mounts this volume read-only and requests short-lived credentials for individual projects. The files are unencrypted inside Docker. Protect the host, Docker access and backups. No personal token or Mac Keychain is required.
 
 For all subsequent commands in this guide, select the App stack in each new shell.
@@ -22,7 +24,9 @@ export COMPOSE_FILE=compose.app.yaml
 docker compose exec -T manager cat /data/dashboard.url
 ```
 
-To change projects or add another organization, turn off automatic checks, wait for cleanup, run `docker compose stop manager` and repeat the setup command with the account you want to change. Review all projects you want to keep for that account. If you cancel, run `docker compose start manager` to resume an existing installation. A first installation needs a completed selection.
+For an existing account, open **Manage projects** → **Find projects**. Select a trusted private project and choose **Connect project**. The dashboard verifies access and the machine check. Allow a paired computer separately before running anything. This works while the manager stays online.
+
+To replace the selection or add another organization, turn off automatic checks, wait for cleanup, run `docker compose stop manager` and repeat the setup command with the account you want to change. Review all projects you want to keep for that account. If you cancel, run `docker compose start manager` to resume an existing installation. A first installation needs a completed selection.
 
 ## Use an existing developer token
 

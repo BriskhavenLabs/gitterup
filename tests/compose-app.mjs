@@ -21,6 +21,7 @@ function fixture(){
     const json=value=>res.end(JSON.stringify(value))
     const token=req.headers.authorization?.slice(7)
     const path=req.url
+    const mode=existsSync('/tmp/discovery')?readFileSync('/tmp/discovery','utf8'):''
     if(path==='/app-manifests/example/conversions' && req.method==='POST'){
       return json({id:11,slug:'example-app',owner:{login:'example'},pem})
     }
@@ -28,12 +29,24 @@ function fixture(){
       const [header,payload,signature]=token.split('.')
       assert.ok(verify('RSA-SHA256',Buffer.from(header+'.'+payload),publicKey,Buffer.from(signature,'base64url')))
       assert.equal(JSON.parse(Buffer.from(payload,'base64url')).iss,'11')
-      if(path==='/app/installations')return json([{id:7,account:{login:'example'},suspended_at:null}])
+      if(path==='/app/installations?per_page=100&page=1'){
+        if(mode==='missing')return json([])
+        if(mode==='limit')return res.writeHead(429).end('private test response')
+        if(mode==='auth')return res.writeHead(401).end('private test response')
+        return json(Array.from({length:100},(_,i)=>({id:i+100,account:{login:'another-'+i},suspended_at:null})))
+      }
+      if(path==='/app/installations?per_page=100&page=2'){
+        return json([{id:7,account:{login:'example'},suspended_at:mode==='paused'?'2026-01-01':null}])
+      }
       assert.equal(path,'/app/installations/7/access_tokens')
       let text=''
       for await(const chunk of req)text+=chunk
       const scope=JSON.parse(text)
       if(scope.repository_ids){
+        if(scope.repository_ids[0]===43){
+          assert.deepEqual(scope.repository_ids,[43])
+          return json({token:'other-only'})
+        }
         assert.deepEqual(scope.repository_ids,[42])
         if(existsSync('/tmp/denied'))return res.writeHead(422).end('private test response')
         return json({token:'selected-only'})
@@ -43,12 +56,22 @@ function fixture(){
     }
     if(path.startsWith('/installation/repositories?')){
       assert.equal(token,'list-only')
-      return json({repositories:[repository,{...repository,id:43,full_name:'example/other'}]})
+      if(mode==='empty')return json({total_count:1,repositories:[{...repository,archived:true}]})
+      if(path.endsWith('&page=1')){
+        const ignored=Array.from({length:99},(_,i)=>({...repository,id:100+i,archived:true,full_name:'example/archived-'+i}))
+        return json({total_count:101,repositories:[repository,...ignored]})
+      }
+      assert.ok(path.endsWith('&page=2'))
+      if(mode==='outage')return res.writeHead(503).end('private test response')
+      if(mode==='count')return json({total_count:100,repositories:[]})
+      if(mode==='short')return json({total_count:101,repositories:[]})
+      return json({total_count:101,repositories:[{...repository,id:mode==='duplicate'?42:43,full_name:'example/other'}]})
     }
-    assert.equal(token,'selected-only')
+    const other=path.startsWith('/repos/example/other')
+    assert.equal(token,other?'other-only':'selected-only')
     assert.equal(req.method,'GET')
-    const base='/repos/'+project
-    if(path===base)return json(repository)
+    const base=other?'/repos/example/other':'/repos/'+project
+    if(path===base)return json(other?{...repository,id:43,full_name:'example/other'}:repository)
     if(path===base+'/git/trees/revision')return json({truncated:false,tree:[{path:'.gitterup',type:'tree',sha:'a'.repeat(40)}]})
     if(path===base+'/git/trees/'+'a'.repeat(40))return json({truncated:false,tree:[{path:'check.sh',type:'blob',mode:'100644',size:42}]})
     if(path===base+'/commits/HEAD')return json({sha:'revision'})
@@ -69,11 +92,13 @@ function fixture(){
 // Act like the browser through the internal network without publishing ports.
 async function visit(service){
   const url=new URL(readFileSync(0,'utf8').trim())
+  const adding=service==='add' || service==='added'
   function call(path,fields,origin=url.origin){
     return new Promise((resolve,reject)=>{
       const headers={host:url.host,origin,'content-type':'application/x-www-form-urlencoded'}
       if(url.hash)headers['x-gitterup']=url.hash.slice(1)
-      const req=request({hostname:service,port:url.port,path,headers,method:fields?'POST':'GET'},res=>{
+      if(typeof fields==='string')headers['content-type']='application/json'
+      const req=request({hostname:adding?'manager':service==='register'?'setup':service,port:url.port,path,headers,method:fields?'POST':'GET'},res=>{
         let body=''
         res.on('data',chunk=>body+=chunk)
         res.on('end',()=>resolve({code:res.statusCode,body}))
@@ -82,7 +107,23 @@ async function visit(service){
       req.end(fields?.toString())
     })
   }
-  if(service==='setup'){
+  if(adding){
+    if(service==='add'){
+      const endpoint='/api/projects/connect?project=example/site'
+      const choose=id=>call(endpoint,JSON.stringify({name:'example/other',id}))
+      assert.equal((await choose('999')).code,409)
+      const added=await choose('43')
+      assert.equal(added.code,200)
+      assert.equal(JSON.parse(added.body).state,'ready')
+    }
+    const current=JSON.parse((await call('/api/status?project=example/other')).body)
+    assert.deepEqual(current.projects,['example/other',project])
+    assert.deepEqual(current.allowed,{local:false,worker:null})
+    assert.ok(!current.watch&&!current.waiting&&!current.jobs.length)
+    assert.deepEqual(JSON.parse((await call('/api/projects/available?project=example/other')).body),[])
+    return
+  }
+  if(service==='register'){
     const page=await call(url.pathname)
     assert.ok(page.code===200 && page.body.includes('private Docker volume'))
     assert.ok(page.body.includes('http://127.0.0.1:5785/callback'))
@@ -90,21 +131,65 @@ async function visit(service){
     const state=page.body.match(/new\?state=(\w+)/)[1]
     assert.equal((await call('/callback?state=wrong&code=example')).code,403)
     assert.equal((await call('/callback?state='+state+'&code=example')).code,303)
+    writeFileSync('/tmp/discovery','missing')
+    const pending=await call(url.pathname+'/projects',new URLSearchParams())
+    assert.ok(pending.body.includes('Finish installing your app'))
+    const note=pending.body.match(/<textarea[^>]*>([^<]*)<\/textarea>/)[1]
+    assert.ok(note.includes('example-app on example'))
+    assert.ok(!note.includes(url.pathname) && !note.includes(state))
+    return
+  }
+  if(service==='setup'){
+    const saved=await call(url.pathname)
+    assert.ok(saved.body.includes('Find my projects') && saved.body.includes('/apps/example-app/installations/new'))
+    assert.ok(!saved.body.includes('/settings/apps/new'))
     const list=url.pathname+'/projects'
     assert.equal((await call(list,new URLSearchParams(),'https://example.invalid')).code,403)
+    const change=mode=>writeFileSync('/tmp/discovery',mode)
+    for(const [mode,reason] of Object.entries({
+      missing:'Finish installing your app',paused:'App access is paused',auth:'Check the app connection',
+      limit:'limiting requests',empty:'No active private projects yet',outage:'temporarily unavailable',
+      short:'list changed',count:'list changed',duplicate:'list changed'
+    })){
+      change(mode)
+      const retry=await call(list,new URLSearchParams())
+      assert.equal(retry.code,200)
+      assert.ok(retry.body.includes(reason) && retry.body.includes('Check again'),mode)
+      assert.doesNotMatch(retry.body,/private test response|example\/site|PRIVATE KEY|list-only/)
+    }
+    change('')
     const available=await call(list,new URLSearchParams())
+    assert.ok(available.body.indexOf('example/other')<available.body.indexOf('example/site'))
+    assert.ok(!available.body.includes('example/archived-'))
     assert.ok(available.body.includes('example/other') && available.body.includes('7:42:example/site'))
     const fields=new URLSearchParams({project:'7:42:example/site'})
     const choose=url.pathname+'/choose'
     const review=await call(choose,fields)
     assert.ok(review.body.includes('Connect these projects?') && !review.body.includes('example/other'))
     fields.set('confirm','yes')
+    change('paused')
+    assert.ok((await call(choose,fields)).body.includes('App access is paused'))
+    change('')
     assert.ok((await call(choose,fields)).body.includes('private dashboard link'))
   }else{
     const status=JSON.parse((await call('/api/status')).body)
     assert.ok(status.container && status.managerOnly && !status.watch)
+    assert.ok(status.addProject && !status.addOrganization)
+    assert.equal((await call('/api/organizations/another','{}')).code,403)
     assert.deepEqual(status.projects,[project])
     assert.equal((await call('/api/status?project=example/other')).code,403)
+    writeFileSync('/tmp/discovery','paused')
+    const paused=await call('/api/projects/available')
+    assert.equal(paused.code,409)
+    assert.match(paused.body,/suspended/)
+    writeFileSync('/tmp/discovery','outage')
+    const outage=await call('/api/projects/available')
+    assert.equal(outage.code,409)
+    assert.match(outage.body,/temporarily unavailable/)
+    assert.doesNotMatch(outage.body,/private test response|list-only|example\/other/)
+    writeFileSync('/tmp/discovery','')
+    assert.deepEqual(JSON.parse((await call('/api/projects/available')).body),[{name:'example/other',id:'43'}])
+    assert.deepEqual(JSON.parse((await call('/api/status')).body).projects,[project])
     if(existsSync('/tmp/denied')){
       assert.equal((await call('/api/workflows')).code,409)
       const denied=await call('/api/project-setup')
@@ -174,8 +259,11 @@ services:
     const probe=(service,url)=>compose(['exec','-T','fixture','node','/trial.mjs',service],url)
     compose(['up','-d','--no-build','fixture','setup'])
     const address=await link(['logs','--no-log-prefix','setup'])
-    probe('setup',address)
-    console.log('Private registration and explicit selection passed.')
+    probe('register',address)
+    compose(['up','-d','--force-recreate','--no-deps','--no-build','setup'])
+    const resumed=await link(['logs','--no-log-prefix','setup'],address)
+    probe('setup',resumed)
+    console.log('Registration, access recovery, pagination and explicit selection passed.')
     compose(['up','-d','--no-build','manager'])
     const args=['exec','-T','manager','cat','/data/dashboard.url']
     const initial=await link(args)
@@ -228,7 +316,12 @@ volumes:
     compose(['run','--rm','-T','--no-deps','--entrypoint','sh','setup','-ec',
       'cd / && test -z "$(ls -A /data)" && test -z "$(ls -A /keys)" && tar -xf - && test ! -e /data/dashboard.url'],archive)
     compose(['up','-d','--no-build','manager'])
-    probe('manager',await link(args))
+    const restored=await link(args)
+    probe('manager',restored)
+    probe('add',restored)
+    compose(['restart','-t','1','manager'])
+    probe('added',await link(args,restored))
+    console.log('A second project joined without restart and retained its separate permissions after restart.')
     console.log('Restored the selection and signing key on two fresh volumes.')
   }finally{
     try{

@@ -1164,7 +1164,9 @@ async fn main() -> Result<()> {
             "Run the Compose setup service before starting the manager"
         );
     }
-    let allow_add = opts.project.is_empty() && opts.selected.is_none() && cfg!(target_os = "macos");
+    let allow_add = opts.project.is_empty()
+        && opts.selected.is_none()
+        && (cfg!(target_os = "macos") || (published.is_some() && connection::compose_storage()));
     let mut projects = if opts.project.is_empty() {
         organizations::projects(&root)?
     } else {

@@ -2,7 +2,7 @@
 use crate::{
     Scenario,
     connection::{Registration, Selection, client, compose_storage, save_key},
-    github::{Github, SOURCE, WORKFLOW, WorkflowIssue},
+    github::{Github, Issue, SOURCE, WORKFLOW, WorkflowIssue},
 };
 use anyhow::{Result, ensure};
 use axum::{
@@ -207,20 +207,80 @@ async fn callback(State(s): State<Setup>, Query(c): Query<Callback>) -> Response
     }
     Redirect::to(&s.path).into_response()
 }
+// Use only validated registration names and fixed messages here. Never include a
+// raw response, private setup link or key in text intended for an account owner.
+fn discovery_help(s: &Setup, app: &Registration, issue: Option<&Issue>) -> Response {
+    let owner = &app.owner.login;
+    let slug = &app.slug;
+    let (title, advice) = match issue {
+        Some(Issue::NotInstalled) => (
+            "Finish installing your app",
+            format!(
+                r#"<p>GitHub hasn’t shown an installation for <b>{owner}</b> yet. If you haven’t installed the app, choose only the private projects you trust.</p>
+<a href="https://github.com/apps/{slug}/installations/new" target="_blank" rel="noopener noreferrer">Install on GitHub ↗</a>
+<p>Already requested approval? Ask an organization owner to check the request. Share only this message.</p>
+<textarea aria-label="Message for the owner" rows="4" readonly>Please review the GitHub App installation request for {slug} on {owner} and confirm which private projects it can access.</textarea>"#
+            ),
+        ),
+        Some(Issue::Suspended) => (
+            "App access is paused",
+            format!(
+                "<p>GitHub has suspended <b>{slug}</b> on <b>{owner}</b>. Ask the account owner to check the installation and restore access. You don’t need to create another app.</p>"
+            ),
+        ),
+        Some(Issue::Authorization) => (
+            "Check the app connection",
+            format!(
+                "<p>GitHub rejected the connection for <b>{slug}</b>. Check that the app still exists on <b>{owner}</b> and that the manager’s clock is correct.</p>"
+            ),
+        ),
+        Some(issue) => ("Couldn’t load all projects", format!("<p>{issue}</p>")),
+        None => (
+            "No active private projects yet",
+            format!(
+                "<p>Check which projects <b>{owner}</b> shares with <b>{slug}</b>. Choose a private project that isn’t archived or a fork. Public projects stay hidden.</p>"
+            ),
+        ),
+    };
+    page(
+        title,
+        &format!(
+            r#"{advice}<p>Your app registration is saved. If this page expires, reopen setup for the same account. No project changes were saved.</p>
+<form method="post" action="{}/projects"><button>Check again</button></form>"#,
+            s.path
+        ),
+    )
+}
+
+async fn discover(
+    s: &Setup,
+    app: &Registration,
+) -> std::result::Result<(u64, Vec<(String, u64)>), Response> {
+    match app.projects().await {
+        Ok((_, names)) if names.is_empty() => Err(discovery_help(s, app, None)),
+        Ok(list) => Ok(list),
+        Err(error) => Err(discovery_help(
+            s,
+            app,
+            Some(error.downcast_ref::<Issue>().unwrap_or(&Issue::App)),
+        )),
+    }
+}
+
 async fn projects(State(s): State<Setup>) -> Response {
     let Ok(app) = s.registration() else {
         return StatusCode::FORBIDDEN.into_response();
     };
-    let retry = format!(
-        r#"<p>Check the app installation and project access on GitHub.</p><a href="{}">Try again</a>"#,
-        s.path
-    );
-    let Ok((installation, names)) = app.projects().await else {
-        return page("Can’t reach your projects", &retry);
+    let (installation, names) = match tokio::time::timeout_at(s.expires, discover(&s, &app)).await {
+        Ok(Ok(list)) => list,
+        Ok(Err(help)) => return help,
+        Err(_) => {
+            return page(
+                "Setup expired",
+                "Reopen setup for the same account. Your app registration is saved.",
+            );
+        }
     };
-    if names.is_empty() {
-        return page("No active private projects yet", &retry);
-    }
     let saved = Selection::load(&s.root).ok();
     let choices = saved.as_ref().map_or_else(Vec::new, |saved| {
         previous_choices(saved, app.id, installation, &names)
@@ -526,8 +586,9 @@ async fn validate_selection(
     let Ok(app) = s.registration() else {
         return StatusCode::FORBIDDEN.into_response();
     };
-    let Ok((installation, names)) = app.projects().await else {
-        return page("Access changed", "Go back and refresh your projects.");
+    let (installation, names) = match discover(s, &app).await {
+        Ok(list) => list,
+        Err(help) => return help,
     };
     let (choices, confirmed) = match selection(&names, installation, fields) {
         Ok(value) => value,
