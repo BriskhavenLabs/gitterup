@@ -1,15 +1,15 @@
 <script lang="ts">
   import {ArrowUpRight} from '@lucide/svelte'
   type Folder={folder:string;source:string;editor:string}
-  let selected=$state('')
-  let {info,project,retry,online,machine=false}:{
+  let {info,project,retry,choose,online,machine=false}:{
     machine?:boolean
-    info:{state:string;source?:string;file?:string;editor?:string;message?:string;options?:Folder[];limited?:boolean}
+    info:{state:string;source?:string;file?:string;editor?:string;message?:string;options?:Folder[];folders?:string[];selected?:string;revision?:string}
     project:string
+    choose?:(choice:{folder:string;revision:string})=>void
     retry:()=>void
     online:boolean
   }=$props()
-  let choice=$derived(info.options?.find(option=>option.folder===selected)??info.options?.[0])
+  let choice=$derived(info.options?.[0])
 </script>
 
 <section aria-label="Project setup" aria-live="polite">
@@ -17,24 +17,22 @@
     <h1>Checking {project}…</h1>
   {:else}
     {#if info.state==='tests_missing'}
+      <h1>{choice?'Found tests in ':'Set up tests for '}{project}</h1>
+      {#if info.folders && info.folders.length>1 && info.revision && choose}
+        <label>Which folder should GitterUp test?
+          <select disabled={!online} value={info.selected} onchange={event=>choose?.({folder:event.currentTarget.value,revision:info.revision!})}>
+            {#each info.folders as folder}<option value={folder}>{folder}</option>{/each}
+          </select>
+        </label>
+      {/if}
       {#if choice}
-        <h1>Found tests in {project}</h1>
-        {#if info.options && info.options.length>1}
-          <label>Which folder should GitterUp test?
-            <select value={choice.folder} onchange={event=>selected=event.currentTarget.value}>
-              {#each info.options as option}<option value={option.folder}>{option.folder}</option>{/each}
-            </select>
-          </label>
-        {/if}
         <p>This setup installs dependencies and runs the npm tests in <b>{choice.folder}</b> only. Review the project’s code before running it.</p>
         <p>Save these instructions as <code>.gitterup/check.sh</code> on the default branch. You’ll review the change on GitHub before saving. If the editor is empty, copy the text below.</p>
         <textarea aria-label="Folder test instructions" readonly rows="4" value={choice.source}></textarea>
         <a href={choice.editor} rel="noopener noreferrer" target="_blank">Review on GitHub <ArrowUpRight size={16}/></a>
       {:else}
-        <h1>Set up tests for {project}</h1>
-        <p>{info.message}</p>
+        <p>{#if info.selected}<b>{info.selected}</b> · {/if}{info.message}</p>
       {/if}
-      {#if info.limited}<p>Only the first eight eligible top-level folders were checked. For another folder, add your own instructions in <code>.gitterup/check.sh</code>.</p>{/if}
       <p>After the change is saved on GitHub, choose Check again. You can still run a machine check without testing project code.</p>
     {:else if info.state==='error'}
       <h1>Couldn’t check the test setup</h1>

@@ -208,6 +208,23 @@ async fn project_setup(
         .map(Json)
         .map_err(conflict)
 }
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FolderChoice {
+    revision: String,
+    folder: String,
+}
+async fn project_folder(
+    axum::Extension(app): axum::Extension<App>,
+    Json(choice): Json<FolderChoice>,
+) -> Result<Json<serde_json::Value>, Error> {
+    app.manager
+        .gh
+        .preview_folder(&app.manager.project, &choice.revision, &choice.folder)
+        .await
+        .map(Json)
+        .map_err(conflict)
+}
 async fn project(axum::Extension(app): axum::Extension<App>) -> Result<Json<Job>, Error> {
     begin(app, Scenario::Project, Target::Local)
 }
@@ -670,7 +687,10 @@ fn routes(app: App) -> Router {
         .route("/api/waiting/{id}/cancel", post(unqueue))
         .route("/api/jobs", post(launch))
         .route("/api/workflows", get(workflows))
-        .route("/api/project-setup", get(project_setup))
+        .route(
+            "/api/project-setup",
+            get(project_setup).post(project_folder),
+        )
         .route("/api/projects/verify", post(verify_access))
         .route("/api/project-check", post(project))
         .route("/api/jobs/{name}/cleanup", post(retry_cleanup))

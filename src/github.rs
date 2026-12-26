@@ -304,7 +304,7 @@ impl Github {
         let (file, source) = workflow(scenario);
         match self.inspect_for(scenario, expected).await {
             Ok((branch, revision, _)) if scenario == Scenario::Project => {
-                self.preview_tests(&revision, Some((project, &branch)))
+                self.preview_tests(&revision, Some((project, &branch)), None)
                     .await
             }
             Ok(_) => Ok(json!({"state":"ready"})),

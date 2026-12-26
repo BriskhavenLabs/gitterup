@@ -56,7 +56,17 @@ try {
         return denied?route.fulfill({status:409,body:accessWarning}):route.fulfill({status:204})
       }
       if(path==='/api/status')return route.fulfill({json:state})
-      if(path==='/api/project-setup')return route.fulfill({json:review})
+      if(path==='/api/project-setup'){
+        if(route.request().method()==='POST'){
+          const {folder,revision}=route.request().postDataJSON()
+          assert.equal(revision,'tip')
+          assert.ok(review.folders.includes(folder))
+          if(folder==='stale')return route.fulfill({status:409,body:'The project changed. Choose Check again to refresh the folder list.'})
+          const options=folder==='api'?[]:[{folder,source:'cd -- ./'+folder+'\nnpm test',editor:'https://github.com/example/sample/new/main?value='+folder}]
+          return route.fulfill({json:{...review,selected:folder,options}})
+        }
+        return route.fulfill({json:review})
+      }
       if(path==='/api/waiting/project'){
         state.waiting={id:'requested',...route.request().postDataJSON(),scenario:'project',sha:'abcde12345'}
         return route.fulfill({json:state.waiting})
@@ -164,23 +174,25 @@ try {
     await page.getByText(review.message).waitFor()
     assert.equal(await button('Test project').count(),0)
     assert.equal(await page.getByRole('link',{name:'Review on GitHub'}).count(),0)
-    const options=['api','web'].map(folder=>({folder,source:'cd -- ./'+folder+'\nnpm test',editor:'https://github.com/example/sample/new/main?value='+folder}))
-    review={state:'tests_missing',options,limited:true}
+    review={state:'tests_missing',folders:['api','apps/site/web','stale'],selected:'api',revision:'tip',message:'No npm test command.'}
     await button('Check again').click()
     const folder=page.getByLabel('Which folder should GitterUp test?')
     await folder.waitFor()
     assert.equal(await folder.inputValue(),'api')
-    await folder.selectOption('web')
+    await page.getByText(/No npm test command/).waitFor()
+    await folder.selectOption('apps/site/web')
     const instructions=page.getByLabel('Folder test instructions')
-    assert.equal(await instructions.inputValue(),options[1].source)
-    assert.equal(await page.getByRole('link',{name:'Review on GitHub'}).getAttribute('href'),options[1].editor)
-    await page.getByText(/Only the first eight/).waitFor()
+    assert.equal(await instructions.inputValue(),'cd -- ./apps/site/web\nnpm test')
+    assert.equal(await page.getByRole('link',{name:'Review on GitHub'}).getAttribute('href'),'https://github.com/example/sample/new/main?value=apps/site/web')
     assert.equal(await button('Test project').count(),0)
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
-    review={state:'tests_missing',options:[options[0]]}
+    await folder.selectOption('stale')
+    await page.getByText(/The project changed/).waitFor()
+    assert.equal(await page.getByRole('link',{name:'Review on GitHub'}).count(),0)
+    review={state:'tests_missing',folders:['web'],options:[{folder:'web',source:'npm test',editor:'https://github.com/example/sample/new/main'}]}
     await button('Check again').click()
-    await folder.waitFor({state:'detached'})
-    assert.equal(await instructions.inputValue(),options[0].source)
+    assert.equal(await instructions.inputValue(),'npm test')
+    assert.equal(await folder.count(),0)
     review={state:'ready',plan:'npm'}
     await button('Check again').click()
     await page.getByText(/Found npm tests/).waitFor()

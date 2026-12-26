@@ -33,7 +33,7 @@ fn manifest(text: &str) -> Value {
 }
 
 // Restrict paths used in both a shell script and a GitHub request. Only
-// immediate, regular directories with simple names can be suggested.
+// regular directories with simple names can be suggested.
 fn folder_name(value: &str) -> bool {
     value.len() <= 80
         && value != "node_modules"
@@ -44,6 +44,48 @@ fn folder_name(value: &str) -> bool {
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+}
+
+// The complete Git tree records each parent directory. Require real folders
+// all the way down, and a regular manifest and lockfile in the same folder.
+fn package_folders(files: &[Value]) -> Vec<&str> {
+    use std::collections::HashMap;
+    let by_path: HashMap<_, _> = files
+        .iter()
+        .filter_map(|file| Some((file["path"].as_str()?, file)))
+        .collect();
+    let mut folders = Vec::new();
+    for (&path, &file) in &by_path {
+        let Some(folder) = path.strip_suffix("/package.json") else {
+            continue;
+        };
+        if !regular(file)
+            || file["size"].as_u64().is_none_or(|n| n > 1024 * 1024)
+            || !folder.split('/').all(folder_name)
+        {
+            continue;
+        }
+        let mut parent = folder;
+        while by_path
+            .get(parent)
+            .is_some_and(|entry| entry["type"] == "tree")
+        {
+            let Some((next, _)) = parent.rsplit_once('/') else {
+                if by_path
+                    .get(format!("{folder}/package-lock.json").as_str())
+                    .is_some_and(|lock| {
+                        regular(lock) && lock["size"].as_u64().is_some_and(|n| n > 0)
+                    })
+                {
+                    folders.push(folder);
+                }
+                break;
+            };
+            parent = next;
+        }
+    }
+    folders.sort_by_cached_key(|name| (name.to_ascii_lowercase(), *name));
+    folders
 }
 
 fn folder_script(folder: &str) -> String {
@@ -80,7 +122,7 @@ impl Github {
     /// Check test prerequisites for the verified commit. Return a fixed preview
     /// or setup guidance. Propagate access errors and incomplete directory reads.
     pub(super) async fn test_plan(&self, revision: &str) -> Result<Value> {
-        self.preview_tests(revision, None).await
+        self.preview_tests(revision, None, None).await
     }
 
     /// Inspect a verified revision. With a project and branch for an interactive
@@ -90,6 +132,7 @@ impl Github {
         &self,
         revision: &str,
         editor: Option<(&str, &str)>,
+        selected: Option<&str>,
     ) -> Result<Value> {
         let root = self.directory(revision).await?;
         if let Some(folder) = entry(&root, ".gitterup") {
@@ -118,13 +161,33 @@ impl Github {
             if let Some((project, branch)) = editor
                 && entry(&root, ".gitterup").is_none_or(|e| e["type"] == "tree")
             {
-                return self.folder_options(project, branch, revision, &root).await;
+                return self
+                    .folder_options(project, branch, revision, selected)
+                    .await;
             }
             return Ok(missing(
                 "No test instructions found. Ask the maintainer to add .gitterup/check.sh with the commands that test this project, or set up npm tests.",
             ));
         };
-        self.npm_plan(&root, package, "", revision).await
+        self.npm_plan(&root, package, revision).await
+    }
+
+    /// Recheck a folder chosen in the interactive preview. Reject a changed
+    /// default revision, workflow, inaccessible project or unlisted folder.
+    /// Return setup guidance only. No repository files or checks are changed.
+    pub(crate) async fn preview_folder(
+        &self,
+        project: &str,
+        revision: &str,
+        folder: &str,
+    ) -> Result<Value> {
+        let (branch, sha, _) = self.inspect(crate::Scenario::Project).await?;
+        ensure!(
+            revision == sha,
+            "The project changed. Choose Check again to refresh the folder list."
+        );
+        self.preview_tests(&sha, Some((project, &branch)), Some(folder))
+            .await
     }
 
     async fn folder_options(
@@ -132,52 +195,53 @@ impl Github {
         project: &str,
         branch: &str,
         revision: &str,
-        root: &[Value],
+        selected: Option<&str>,
     ) -> Result<Value> {
-        let mut folders: Vec<_> = root
-            .iter()
-            .filter_map(|folder| {
-                let name = folder["path"].as_str()?;
-                (folder["type"] == "tree" && folder_name(name)).then_some((name, folder))
-            })
-            .collect();
-        folders.sort_by_key(|(name, _)| name.to_ascii_lowercase());
-        let mut options = Vec::new();
-        // Bound extra GitHub reads. Automatic checks never take this path.
-        let limited = folders.len() > 8;
-        for (name, folder) in folders.into_iter().take(8) {
-            let id = folder["sha"]
-                .as_str()
-                .filter(|id| id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit()))
-                .context("Invalid test folder ID")?;
-            let files = self.directory(id).await?;
-            let Some(package) = entry(&files, "package.json") else {
-                continue;
-            };
-            let plan = self
-                .npm_plan(&files, package, &format!("{name}/"), revision)
-                .await?;
-            if plan["state"] == "ready" {
-                let source = folder_script(name);
-                let editor = super::file_editor(project, branch, ".gitterup/check.sh", &source)?;
-                options.push(json!({"folder":name,"source":source,"editor":editor}));
-            }
-        }
+        // One recursive listing avoids a separate network request per directory.
+        // Read only the selected manifest. Watch and queue checks skip discovery.
+        let files = self.directory(&format!("{revision}?recursive=1")).await?;
+        let folders = package_folders(&files);
         let mut advice = missing(
             "No test instructions found. Ask the maintainer to add .gitterup/check.sh with the commands that test this project, or set up npm tests.",
         );
-        advice["options"] = json!(options);
-        advice["limited"] = json!(limited);
+        let folder = if let Some(name) = selected {
+            folders
+                .iter()
+                .copied()
+                .find(|&path| path == name)
+                .context("Choose a folder from the current project list.")?
+        } else if let Some(name) = folders.first() {
+            *name
+        } else {
+            return Ok(advice);
+        };
+        let manifest_path = format!("{folder}/package.json");
+        let raw = self
+            .request(
+                reqwest::Method::GET,
+                &format!("/contents/{manifest_path}?ref={revision}"),
+                None,
+                true,
+            )
+            .await?;
+        let plan = manifest(
+            raw.as_str()
+                .context("Could not read package.json. Check project access.")?,
+        );
+        if plan["state"] == "ready" {
+            let source = folder_script(folder);
+            let editor = super::file_editor(project, branch, ".gitterup/check.sh", &source)?;
+            advice["options"] = json!([{"folder":folder,"source":source,"editor":editor}]);
+        } else {
+            advice = plan;
+        }
+        advice["folders"] = json!(folders);
+        advice["selected"] = json!(folder);
+        advice["revision"] = json!(revision);
         Ok(advice)
     }
 
-    async fn npm_plan(
-        &self,
-        root: &[Value],
-        package: &Value,
-        prefix: &str,
-        revision: &str,
-    ) -> Result<Value> {
+    async fn npm_plan(&self, root: &[Value], package: &Value, revision: &str) -> Result<Value> {
         if !regular(package) || package["size"].as_u64().is_none_or(|n| n > 1024 * 1024) {
             return Ok(missing(
                 "GitterUp can preview a regular package.json up to 1 MiB. Ask the maintainer to review this file or provide .gitterup/check.sh.",
@@ -193,7 +257,7 @@ impl Github {
         let raw = self
             .request(
                 reqwest::Method::GET,
-                &format!("/contents/{prefix}package.json?ref={revision}"),
+                &format!("/contents/package.json?ref={revision}"),
                 None,
                 true,
             )
@@ -288,10 +352,16 @@ async fn review_nested_projects_without_claiming_readiness_or_exposing_commands(
     }
     let calls = Arc::new(AtomicUsize::new(0));
     let count = calls.clone();
-    let id = "a".repeat(40);
-    let names = [
+    let mut entries = vec![
+        json!({"path":"apps","type":"tree"}),
+        json!({"path":"apps/site","type":"tree"}),
+        json!({"path":"node_modules","type":"tree"}),
+        json!({"path":"alias","type":"blob","mode":"120000"}),
+    ];
+    for name in [
         "web",
         "API",
+        "apps/site/web",
         "no-tests",
         "docs",
         "other",
@@ -300,44 +370,78 @@ async fn review_nested_projects_without_claiming_readiness_or_exposing_commands(
         "tools",
         "zzz",
         "untrusted'",
-    ];
-    let mut entries = names
-        .map(|name| json!({"path":name,"type":"tree","sha":id}))
-        .to_vec();
-    entries.push(json!({"path":"alias","type":"blob","mode":"120000"}));
+        "node_modules/pkg",
+        "missing/path",
+        "alias/path",
+        ".hidden",
+        "bad-lock",
+        "no-lock",
+    ] {
+        entries.push(json!({"path":name,"type":"tree"}));
+        entries.push(
+            json!({"path":format!("{name}/package.json"),"type":"blob","mode":"100644","size":33}),
+        );
+        if name != "no-lock" {
+            let mode = if name == "bad-lock" {
+                "120000"
+            } else {
+                "100644"
+            };
+            entries.push(json!({"path":format!("{name}/package-lock.json"),"type":"blob","mode":mode,"size":90}));
+        }
+    }
     let routes=Router::new()
         .route("/",get(||async {Json(json!({"private":true,"fork":false,"archived":false,"default_branch":"release/test","id":1}))}))
         .route("/commits/HEAD",get(||async {Json(json!({"sha":"tip"}))}))
         .route("/contents/.github/workflows/gitterup-project.yml",get(||async {include_str!("../../.github/workflows/gitterup-project.yml")}))
-        .route("/git/trees/tip",get(move ||{
-            let tree=entries.clone();
+        .route("/git/trees/tip",get(move |uri:axum::http::Uri|{
+            let tree=if uri.query()==Some("recursive=1"){entries.clone()}else{vec![json!({"path":"apps","type":"tree"})]};
             async move {Json(json!({"truncated":false,"tree":tree}))}
         }))
-        .route(&format!("/git/trees/{id}"),get(move ||{
+        .route("/contents/{*path}",get(move |uri:axum::http::Uri|{
             count.fetch_add(1,Ordering::SeqCst);
-            async {Json(json!({"truncated":false,"tree":[
-                {"path":"package.json","mode":"100644","type":"blob","size":35},
-                {"path":"package-lock.json","mode":"100644","type":"blob","size":70}
-            ]}))}
-        }))
-        .route("/contents/{folder}/package.json",get(|uri:axum::http::Uri|async move{
+            async move {
             assert_eq!(uri.query(),Some("ref=tip"));
             match uri.path() {
-                "/contents/web/package.json"|"/contents/API/package.json"=>r#"{"scripts":{"test":"private command"}}"#,
+                "/contents/apps/site/web/package.json"|"/contents/zzz/package.json"|"/contents/API/package.json"=>r#"{"scripts":{"test":"private command"}}"#,
                 _=>"{}",
             }
-        }));
+        }}));
     let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
     assert!(gh.require_tests("tip").await.is_err());
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     let plan = gh.project_setup("example/site").await.unwrap();
     assert_eq!(plan["state"], "tests_missing");
-    assert_eq!(plan["limited"], true);
-    assert_eq!(calls.load(Ordering::SeqCst), 8);
-    assert!(!plan.to_string().contains("private command"));
-    let options = plan["options"].as_array().unwrap();
-    assert_eq!(options.len(), 2);
-    for (option, folder) in options.iter().zip(["API", "web"]) {
+    assert_eq!(
+        plan["folders"],
+        json!([
+            "API",
+            "apps/site/web",
+            "docs",
+            "no-tests",
+            "other",
+            "sample",
+            "stuff",
+            "tools",
+            "web",
+            "zzz"
+        ])
+    );
+    assert_eq!(plan["selected"], "API");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let nested = gh
+        .preview_folder("example/site", "tip", "apps/site/web")
+        .await
+        .unwrap();
+    let last = gh
+        .preview_folder("example/site", "tip", "zzz")
+        .await
+        .unwrap();
+    for (preview, folder) in [(&plan, "API"), (&nested, "apps/site/web"), (&last, "zzz")] {
+        assert!(!preview.to_string().contains("private command"));
+        assert_eq!(preview["selected"], folder);
+        assert_eq!(preview["options"].as_array().unwrap().len(), 1);
+        let option = &preview["options"][0];
         assert_eq!(option["folder"], folder);
         assert_eq!(option["source"], folder_script(folder));
         let url = reqwest::Url::parse(option["editor"].as_str().unwrap()).unwrap();
@@ -348,5 +452,20 @@ async fn review_nested_projects_without_claiming_readiness_or_exposing_commands(
         assert_eq!(query["filename"], ".gitterup/check.sh");
         assert_eq!(query["value"], option["source"].as_str().unwrap());
     }
+    let missing = gh
+        .preview_folder("example/site", "tip", "no-tests")
+        .await
+        .unwrap();
+    assert_eq!(missing["folders"], plan["folders"]);
+    assert_eq!(missing["selected"], "no-tests");
+    assert!(missing.get("options").is_none());
+    for (revision, folder) in [("old", "API"), ("tip", "../web"), ("tip", "other-project")] {
+        assert!(
+            gh.preview_folder("example/site", revision, folder)
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
     server.abort();
 }

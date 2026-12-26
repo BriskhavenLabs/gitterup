@@ -52,13 +52,14 @@
   let setup=$state<import('svelte').ComponentProps<typeof ProjectSetup>['info']|null>(null)
   let testPlan=$state<'npm'|'script'|null>(null)
   let inspection=0
-  async function inspectProject(){
+  function inspectProject(){return previewProject()}
+  async function previewProject(choice?:{folder:string;revision:string}){
     const request=++inspection
     testPlan=null
     selected='project'
     setup={state:'loading'}
     try{
-      const result=await (await api('project-setup')).json()
+      const result=await (await api('project-setup',choice?'POST':'GET',choice)).json()
       if(request!==inspection)return
       if(result.state==='ready')testPlan=result.plan??null
       setup=result.state==='ready'?null:result
@@ -335,7 +336,7 @@
   <button aria-pressed={project} disabled={busy||blocked||data.checksDisabled} onclick={inspectProject}>Project code</button>
 </div>
 {#if reviewing && setup}
-  <ProjectSetup info={setup} project={data.project} retry={inspectProject} {online}/>
+  <ProjectSetup info={setup} project={data.project} retry={inspectProject} choose={previewProject} {online}/>
 {:else}
 <section class="hero">
   <div class="content">
