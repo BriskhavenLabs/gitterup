@@ -48,9 +48,17 @@ fn safe(value: &str) -> bool {
 }
 fn page(title: &str, body: &str) -> Response {
     Html(format!(r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GitterUp · {title}</title>
-<style>body{{overflow-wrap:anywhere;margin:9vh auto;padding:0 24px;max-width:520px;font:17px/1.55 system-ui;color:#25231f;background:#faf9f5}}strong{{color:#a6360b}}textarea{{width:100%;box-sizing:border-box;background:white;padding:12px;border-radius:10px}}summary{{cursor:pointer;font-weight:bold}}h1{{line-height:1.15}}button,a,select{{display:block;width:100%;box-sizing:border-box;border:1px solid #cbc4bd;border-radius:12px;padding:14px;margin:16px 0;font:inherit;color:inherit;cursor:pointer;text-align:center}}button,a{{background:#ff762f;border:0;font-weight:700;text-decoration:none}}a+form button{{background:#e7e4df}}</style>
+<style>body{{overflow-wrap:anywhere;margin:9vh auto;padding:0 24px;max-width:520px;font:17px/1.55 system-ui;color:#25231f;background:#faf9f5}}strong{{color:#a6360b}}textarea{{width:100%;box-sizing:border-box;background:white;padding:12px;border-radius:10px}}summary{{cursor:pointer;font-weight:bold}}h1{{line-height:1.15}}button,a,select{{display:block;width:100%;box-sizing:border-box;border:1px solid #cbc4bd;border-radius:12px;padding:14px;margin:16px 0;font:inherit;color:inherit;cursor:pointer;text-align:center}}button,a{{background:#ff762f;border:0;font-weight:700;text-decoration:none}}a+form button,.secondary{{background:#e7e4df}}
+button:disabled{{opacity:.55;cursor:default}}
+ul,#projects{{max-height:32vh;overflow:auto;background:white;border-radius:12px;padding-block:6px}}
+#projects label:not([hidden]){{display:block;padding:10px;cursor:pointer}}
+#projects label:has(:checked){{background:#fff0de}}
+#search{{width:100%;box-sizing:border-box;padding:10px;border:1px solid #978e83;border-radius:10px;font:inherit;margin:4px 0 10px}}
+#summary{{display:block;margin:8px 0;font-weight:bold}}
+</style>
 <strong>GitterUp</strong><h1>{title}</h1>{body}</html>"#)).into_response()
 }
+const POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://github.com";
 async fn protect(State(s): State<Setup>, req: Request, next: Next) -> Response {
     if tokio::time::Instant::now() >= s.expires {
         return StatusCode::GONE.into_response();
@@ -68,7 +76,8 @@ async fn protect(State(s): State<Setup>, req: Request, next: Next) -> Response {
     let h = res.headers_mut();
     h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     h.insert(header::REFERRER_POLICY, "same-origin".parse().unwrap());
-    h.insert(header::CONTENT_SECURITY_POLICY,"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://github.com".parse().unwrap());
+    h.entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert(POLICY.parse().unwrap());
     res
 }
 impl Setup {
@@ -201,20 +210,71 @@ async fn projects(State(s): State<Setup>) -> Response {
     if names.is_empty() {
         return page("No active private projects yet", &retry);
     }
-    picker(&names, &s.path, installation)
+    let saved = Selection::load(&s.root).ok();
+    let choices = saved.as_ref().map_or_else(Vec::new, |saved| {
+        previous_choices(saved, app.id, installation, &names)
+    });
+    picker(&names, &s.path, installation, &choices)
 }
-fn picker(names: &[(String, u64)], path: &str, installation: u64) -> Response {
-    let options:String=names.iter().map(|(n,id)| format!(r#"<label style="display:block;padding:8px"><input type="checkbox" name="project" value="{installation}:{id}:{n}"> {n}</label>"#)).collect();
+
+// A reused name or a new installation needs a fresh selection.
+fn previous_choices(
+    saved: &Selection,
+    app_id: u64,
+    installation: u64,
+    names: &[(String, u64)],
+) -> Projects {
+    if saved.app.id != app_id || saved.installation != installation {
+        return Vec::new();
+    }
+    let selected: std::collections::HashSet<_> = std::iter::once(&saved.project)
+        .chain(&saved.additional)
+        .collect();
+    names
+        .iter()
+        .filter(|(name, id)| selected.contains(name) && saved.ids.get(name) == Some(id))
+        .cloned()
+        .collect()
+}
+fn picker(
+    names: &[(String, u64)],
+    path: &str,
+    installation: u64,
+    choices: &[(String, u64)],
+) -> Response {
+    let selected: std::collections::HashSet<_> = choices.iter().collect();
+    let options: String = names
+        .iter()
+        .map(|project| {
+            let (name, id) = project;
+            let checked = if selected.contains(project) { " checked" } else { "" };
+            format!(r#"<label><input type="checkbox" name="project" value="{installation}:{id}:{name}"{checked}> {name}</label>"#)
+        })
+        .collect();
     let count = names.len();
     let all = hidden(names, installation);
-    page(
+    let nonce = Uuid::new_v4().simple();
+    let script = include_str!("picker.js");
+    let mut response = page(
         "Choose projects",
         &format!(
-            r#"<p>Private projects available <b>{count}</b></p><p>Choose only projects you trust. We’ll check their setup without running any jobs.</p>
-<form method="post" action="{path}/choose">{options}<button>Review selection</button></form>
-<form method="post" action="{path}/choose">{all}<button>Review all listed projects</button></form>"#
+            r#"<p>Choose from {count} private projects. Select only those you trust. We’ll check their setup without running any jobs.</p>
+<div id="filters" hidden>
+<label>Find a project<input id="search" type="search" autocomplete="off"></label>
+<label><input id="selected-only" type="checkbox"> Show selected only</label>
+<output id="summary" aria-live="polite"></output></div>
+<form method="post" action="{path}/choose"><div id="projects">{options}</div><button id="review">Review selection</button></form>
+<form id="all" method="post" action="{path}/choose">{all}<button class="secondary">Review all listed projects</button></form>
+<script nonce="{nonce}">{script}</script>"#
         ),
-    )
+    );
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        format!("{POLICY}; script-src 'nonce-{nonce}'")
+            .parse()
+            .unwrap(),
+    );
+    response
 }
 
 fn review(names: &[(String, u64)], path: &str, installation: u64) -> Response {
@@ -226,9 +286,9 @@ fn review(names: &[(String, u64)], path: &str, installation: u64) -> Response {
     page(
         "Connect these projects?",
         &format!(
-            r#"<p>Projects selected <b>{count}</b></p><p>Anyone with access to this dashboard can run checks for these projects. New projects stay disconnected until you choose them.</p>
-<form method="post" action="{path}/choose"><ul>{list}</ul><button name="confirm" value="yes">Connect</button></form>
-<form method="post" action="{path}/projects"><button>Change selection</button></form>"#
+            r#"<p>Projects selected <b>{count}</b></p><p>Anyone with access to this dashboard can run checks for these projects. This list replaces any previous selection for this account. New projects stay disconnected until you choose them.</p>
+<form method="post" action="{path}/choose"><ul>{list}</ul><button name="confirm" value="yes">Connect</button>
+<button class="secondary" formaction="{path}/edit">Change selection</button></form>"#
         ),
     )
 }
@@ -293,7 +353,7 @@ impl Readiness {
             for (name, _) in &self.ready {
                 body.push_str(&format!("<li>{name}</li>"));
             }
-            body.push_str(&format!(r#"</ul><p>Anyone using this dashboard can run checks on these projects. Add the others later under Manage projects.</p>
+            body.push_str(&format!(r#"</ul><p>Anyone using this dashboard can run checks on these projects. Connecting only these replaces any previous selection for this account. Add the others later under Manage projects.</p>
 <form method="post" action="{path}/choose">{fields}<button name="confirm" value="yes">Connect ready projects</button></form>"#));
         }
         if !self.missing.is_empty() {
@@ -321,8 +381,8 @@ impl Readiness {
         }
         let fields = hidden(choices, installation);
         body.push_str(&format!(r#"<p>When all selected projects are ready, try again. Automatic checks stay off.</p>
-<form method="post" action="{path}/choose">{fields}<button name="confirm" value="yes">Check again and connect all selected projects</button></form>
-<form method="post" action="{path}/projects"><button>Change selection</button></form>"#));
+<form method="post" action="{path}/choose">{fields}<button name="confirm" value="yes">Check again and connect all selected projects</button>
+<button class="secondary" formaction="{path}/edit">Change selection</button></form>"#));
         page("Review project setup", &body)
     }
 }
@@ -374,6 +434,14 @@ fn selection(
 }
 
 async fn choose(State(s): State<Setup>, Form(fields): Form<Vec<(String, String)>>) -> Response {
+    process_selection(s, fields, false).await
+}
+
+async fn edit(State(s): State<Setup>, Form(fields): Form<Vec<(String, String)>>) -> Response {
+    process_selection(s, fields, true).await
+}
+
+async fn process_selection(s: Setup, fields: Vec<(String, String)>, editing: bool) -> Response {
     let Ok(app) = s.registration() else {
         return StatusCode::FORBIDDEN.into_response();
     };
@@ -393,8 +461,8 @@ async fn choose(State(s): State<Setup>, Form(fields): Form<Vec<(String, String)>
         }
         Err(status) => return status.into_response(),
     };
-    if choices.is_empty() {
-        return picker(&names, &s.path, installation);
+    if editing || choices.is_empty() {
+        return picker(&names, &s.path, installation, &choices);
     }
     if !confirmed {
         return review(&choices, &s.path, installation);
@@ -536,6 +604,7 @@ pub(crate) async fn begin(
         .route("/callback", get(callback))
         .route(&format!("{}/projects", s.path), post(projects))
         .route(&format!("{}/choose", s.path), post(choose))
+        .route(&format!("{}/edit", s.path), post(edit))
         .layer(middleware::from_fn_with_state(s.clone(), protect))
         .with_state(s);
     Ok((url, async move {
@@ -551,6 +620,26 @@ pub(crate) async fn begin(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn restore_only_unchanged_projects_from_the_same_connection() {
+        let saved: Selection = serde_json::from_value(json!({
+            "app":{"id":42,"slug":"example","owner":{"login":"example"}},
+            "installation":7, "project":"example/site", "additional":["example/docs","example/old"],
+            "ids":{"example/site":1,"example/docs":2,"example/old":3,"example/unused":4}
+        }))
+        .unwrap();
+        let names = vec![
+            ("example/site".into(), 1),
+            ("example/docs".into(), 22),
+            ("example/renamed".into(), 3),
+            ("example/unused".into(), 4),
+            ("example/new".into(), 5),
+        ];
+        assert_eq!(previous_choices(&saved, 42, 7, &names), names[..1]);
+        assert!(previous_choices(&saved, 43, 7, &names).is_empty());
+        assert!(previous_choices(&saved, 42, 8, &names).is_empty());
+    }
+
     #[tokio::test]
     async fn bulk_review_keeps_only_the_requested_projects() {
         use axum::extract::FromRequest;
@@ -642,12 +731,29 @@ mod tests {
         // serve a test route or include these fictional projects in a build.
         if let Some(folder) = std::env::var_os("GITTERUP_TEST_PAGES") {
             use std::io::Write;
+            let catalog: Projects = (1..=500)
+                .map(|i| (format!("example/project-{i:03}"), i))
+                .collect();
+            let pair = [catalog[0].clone(), catalog[499].clone()];
             for (name, response) in [
-                ("choose", picker(&names, "/local", 7)),
+                ("large", picker(&catalog, "/local", 7, &[])),
+                ("edited", picker(&catalog, "/local", 7, &pair)),
+                ("pair", review(&pair, "/local", 7)),
+                ("choose", picker(&names, "/local", 7, &[])),
                 ("review", review(&names, "/local", 7)),
                 ("report", report.report("/local", 7, &names)),
             ] {
-                let bytes = axum::body::to_bytes(response.into_body(), 32000)
+                if let Some(policy) = response
+                    .headers()
+                    .get(axum::http::header::CONTENT_SECURITY_POLICY)
+                {
+                    std::fs::write(
+                        PathBuf::from(&folder).join(format!("{name}.policy")),
+                        policy.as_bytes(),
+                    )
+                    .unwrap();
+                }
+                let bytes = axum::body::to_bytes(response.into_body(), 512000)
                     .await
                     .unwrap();
                 std::fs::File::create_new(PathBuf::from(&folder).join(name))

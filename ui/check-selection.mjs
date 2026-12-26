@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
-import {mkdtemp,rm} from 'node:fs/promises'
+import {mkdtemp,readFile,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {chromium} from 'playwright'
@@ -54,9 +54,53 @@ try{
     assert.deepEqual(submissions[2],{projects:['7:42:example/other'],confirm:'yes'})
     assert.deepEqual(submissions[3],submissions[1])
     assert.equal(external,false)
+    await page.unrouteAll()
+    const pair=['7:1:example/project-001','7:500:example/project-500']
+    const visits=[]
+    await page.route('**/*',async route=>{
+      const request=route.request()
+      const path=request.url().slice(origin.length)
+      const file={'/local':'large','/local/choose':'pair','/local/edit':'edited'}[path]
+      if(!request.url().startsWith(origin)||!file){
+        external=true
+        return route.abort()
+      }
+      const fields=new URLSearchParams(request.postData())
+      visits.push([path,fields.getAll('project'),fields.get('confirm')])
+      const headers=file==='pair'?{}:{
+        'Content-Security-Policy':await readFile(join(dir,file+'.policy'),'utf8')
+      }
+      return route.fulfill({path:join(dir,file),contentType:'text/html',headers})
+    })
+    await page.goto(origin+'/local')
+    const search=page.getByRole('searchbox')
+    const selected=page.getByLabel('Show selected only')
+    const summary=page.locator('#summary')
+    await search.waitFor()
+    await fits()
+    assert.equal(await summary.textContent(),'500 shown · 0 selected')
+    assert.ok(await button('Review selection').isDisabled())
+    await search.fill('  PROJECT-500 ')
+    assert.ok(await button('Review all listed projects').isHidden())
+    await page.getByLabel('example/project-500').check()
+    await search.fill('missing')
+    assert.equal(await summary.textContent(),'No matches · 1 selected')
+    await search.fill('001')
+    await page.getByLabel('example/project-001').check()
+    assert.equal(visits.length,1)
+    await button('Review selection').click()
+    await button('Change selection').click()
+    await selected.check()
+    assert.equal(await summary.textContent(),'2 shown · 2 selected')
+    await fits()
+    assert.deepEqual(visits,[['/local',[],null],['/local/choose',pair,null],['/local/edit',pair,null]])
+    assert.ok(await button('Review all listed projects').isHidden())
+    await page.getByLabel('example/project-001').uncheck()
+    assert.equal(await summary.textContent(),'1 shown · 1 selected')
+    assert.equal(external,false)
     await page.close()
   }
-  console.log('Ready subset and full selection passed at phone and desktop widths.')
+  console.log('Search, edit, ready subset and full selection passed at phone and desktop widths.')
 }finally{
   await browser?.close()
   await rm(dir,{recursive:true,force:true})

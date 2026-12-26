@@ -2,6 +2,7 @@
 !Cargo.toml
 !Cargo.lock
 !src/**/*.rs
+!src/picker.js
 !images/ubuntu.sh
 !.github/workflows/gitterup-check.yml
 !.github/workflows/gitterup-project.yml
