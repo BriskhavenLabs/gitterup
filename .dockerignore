@@ -3,6 +3,7 @@
 !Cargo.lock
 !src/**/*.rs
 !src/picker.js
+!src/github/npm-folder.sh
 !src/confirm.js
 !images/ubuntu.sh
 !.github/workflows/gitterup-check.yml

@@ -164,6 +164,23 @@ try {
     await page.getByText(review.message).waitFor()
     assert.equal(await button('Test project').count(),0)
     assert.equal(await page.getByRole('link',{name:'Review on GitHub'}).count(),0)
+    const options=['api','web'].map(folder=>({folder,source:'cd -- ./'+folder+'\nnpm test',editor:'https://github.com/example/sample/new/main?value='+folder}))
+    review={state:'tests_missing',options,limited:true}
+    await button('Check again').click()
+    const folder=page.getByLabel('Which folder should GitterUp test?')
+    await folder.waitFor()
+    assert.equal(await folder.inputValue(),'api')
+    await folder.selectOption('web')
+    const instructions=page.getByLabel('Folder test instructions')
+    assert.equal(await instructions.inputValue(),options[1].source)
+    assert.equal(await page.getByRole('link',{name:'Review on GitHub'}).getAttribute('href'),options[1].editor)
+    await page.getByText(/Only the first eight/).waitFor()
+    assert.equal(await button('Test project').count(),0)
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+    review={state:'tests_missing',options:[options[0]]}
+    await button('Check again').click()
+    await folder.waitFor({state:'detached'})
+    assert.equal(await instructions.inputValue(),options[0].source)
     review={state:'ready',plan:'npm'}
     await button('Check again').click()
     await page.getByText(/Found npm tests/).waitFor()
@@ -485,7 +502,7 @@ try {
     await page.getByText(/GitHub denied access. Check permissions/).waitFor()
     denied=false
     await button('Check GitHub access').click()
-    await page.getByText('GitterUp can read this project and its runner list.').waitFor()
+    await page.getByText('GitterUp can read this project and its runner list.',{exact:true}).waitFor()
     await alert.waitFor({state:'hidden'})
     await button('Close project settings').click()
     delete state.overview

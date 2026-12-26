@@ -64,12 +64,21 @@ pub(crate) fn valid_repo(repo: &str) -> bool {
 /// Return a GitHub editor URL for the exact starter file, without saving anything.
 /// Reject invalid projects and propagate URL parsing errors.
 pub(crate) fn editor(project: &str, branch: &str, scenario: Scenario) -> Result<String> {
-    ensure!(valid_repo(project), "Invalid project");
     let (file, source) = workflow(scenario);
+    file_editor(
+        project,
+        branch,
+        &format!(".github/workflows/{file}"),
+        source,
+    )
+}
+
+fn file_editor(project: &str, branch: &str, file: &str, source: &str) -> Result<String> {
+    ensure!(valid_repo(project), "Invalid project");
     let mut url = reqwest::Url::parse(&format!("https://github.com/{project}/new/"))?;
     url.path_segments_mut().unwrap().pop_if_empty().push(branch);
     url.query_pairs_mut()
-        .append_pair("filename", &format!(".github/workflows/{file}"))
+        .append_pair("filename", file)
         .append_pair("value", source);
     Ok(url.into())
 }
@@ -294,8 +303,9 @@ impl Github {
     ) -> Result<Value> {
         let (file, source) = workflow(scenario);
         match self.inspect_for(scenario, expected).await {
-            Ok((_, revision, _)) if scenario == Scenario::Project => {
-                self.test_plan(&revision).await
+            Ok((branch, revision, _)) if scenario == Scenario::Project => {
+                self.preview_tests(&revision, Some((project, &branch)))
+                    .await
             }
             Ok(_) => Ok(json!({"state":"ready"})),
             Err(error) => match error.downcast_ref::<WorkflowIssue>() {

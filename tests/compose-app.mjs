@@ -93,6 +93,14 @@ function fixture(){
     const base=another?'/repos/second/site':other?'/repos/example/other':'/repos/'+project
     if(path===base && another)return json({...repository,id:44,full_name:'second/site'})
     if(path===base)return json(other?{...repository,id:43,full_name:'example/other'}:repository)
+    if(mode==='nested'){
+      if(path===base+'/git/trees/revision')return json({truncated:false,tree:[{path:'web',type:'tree',sha:'b'.repeat(40)}]})
+      if(path===base+'/git/trees/'+'b'.repeat(40))return json({truncated:false,tree:[
+        {path:'package.json',type:'blob',mode:'100644',size:50},
+        {path:'package-lock.json',type:'blob',mode:'100644',size:100}
+      ]})
+      if(path===base+'/contents/web/package.json?ref=revision')return json({scripts:{test:'private command'}})
+    }
     if(path===base+'/git/trees/revision')return json({truncated:false,tree:[{path:'.gitterup',type:'tree',sha:'a'.repeat(40)}]})
     if(path===base+'/git/trees/'+'a'.repeat(40))return json({truncated:false,tree:[{path:'check.sh',type:'blob',mode:'100644',size:42}]})
     if(path===base+'/actions/runners?per_page=1&page=1'){
@@ -249,6 +257,20 @@ async function visit(service,setupHost="setup"){
       assert.doesNotMatch(denied.body,/private test response|access_tokens|installations\//)
       assert.deepEqual(JSON.parse((await call('/api/status')).body).jobs,[])
     }else{
+      writeFileSync('/tmp/discovery','nested')
+      const preview=await call('/api/project-setup')
+      assert.equal(preview.code,200)
+      assert.doesNotMatch(preview.body,/private command/)
+      const plan=JSON.parse(preview.body)
+      assert.equal(plan.state,'tests_missing')
+      assert.deepEqual(plan.options.map(o=>o.folder),['web'])
+      const option=plan.options[0]
+      assert.ok(option.source.includes("cd -- './web'"))
+      const editor=new URL(option.editor)
+      assert.equal(editor.searchParams.get('filename'),'.gitterup/check.sh')
+      assert.equal(editor.searchParams.get('value'),option.source)
+      assert.deepEqual(JSON.parse((await call('/api/status')).body).jobs,[])
+      writeFileSync('/tmp/discovery','')
       assert.deepEqual(JSON.parse((await call('/api/project-setup')).body),{state:'ready',plan:'script'})
       const review=JSON.parse((await call('/api/workflows')).body)
       assert.deepEqual(review.jobs.map(j=>j.state),['Compatible','Compatible','Needs changes'])
