@@ -187,6 +187,7 @@ pub(crate) async fn run(root: &Path, prepare: bool) -> Result<()> {
     }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     if !report.lima {
+        eprintln!("Downloading and verifying Lima…");
         crate::mac_lima::install(root).await?;
     }
     prepare_image(root, false).await
@@ -243,6 +244,7 @@ async fn prepare_image(root: &Path, new_only: bool) -> Result<()> {
     machine::ready(&image).await?;
     let name = reserve(&marker).await?;
     let result = machine::verify_image(&image, &name).await;
+    eprintln!("Removing the temporary computer…");
     machine::dispose(&name)
         .await
         .context("Could not remove the temporary test computer. Retry preparation.")?;

@@ -18,6 +18,8 @@ try{
     let pendingLink=false
     let failInspection=false
     let interrupted=false
+    let finishSetup
+    let pause=true
     let attempts=0
     let broken=false
     let saved=false
@@ -34,6 +36,7 @@ try{
         return null
       }
       if(action==='inspect'&&broken)return {system:'Apple Silicon Mac',cores:8,memory:16,free:80,virtualization:true,template:true,lima:true,issue:null}
+      if(action==='prepare'&&pause)await new Promise(resolve=>{finishSetup=resolve})
       if(action==='prepare'&&broken)throw new Error('The local build test failed.')
       if(action==='repair_image'){broken=false;return progress()}
       if(action==='inspect'&&failInspection)throw Error('Inspection interrupted')
@@ -52,7 +55,13 @@ try{
       if(action==='connected')return {connected:true,running:false}
       return null
     })
-    await page.addInitScript(()=>{window.__TAURI_INTERNALS__={invoke:window.desktop}})
+    await page.addInitScript(()=>{window.__TAURI_INTERNALS__={
+      transformCallback:()=>1,
+      invoke:(name,{progress,...args})=>{
+        if(progress)window.setupStage=stage=>progress.onmessage(stage)
+        return window.desktop(name,args)
+      }
+    }})
     await page.goto(server.resolvedUrls.local[0]+'?welcome')
     const button=name=>page.getByRole('button',{name,exact:true})
     async function verify(label){
@@ -68,7 +77,20 @@ try{
     await page.getByText(/private copy of Lima/).waitFor()
     assert.deepEqual(calls,['inspect','inspect'])
     await button('Prepare this Mac').click()
+    const status=page.getByRole('status')
+    await status.waitFor()
+    for(const [stage,label] of [['ubuntu','Downloading and starting Ubuntu'],['sample','Running the sample build'],['cleanup','Removing the temporary computer'],['unknown','Removing the temporary computer']]){
+      await page.evaluate(value=>window.setupStage(value),stage)
+      await status.filter({hasText:label}).waitFor()
+      assert.equal(await button('Organization').count(),0)
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+    }
+    await page.getByText(/Time elapsed · 0:0[1-9]/).waitFor()
+    pause=false
+    finishSetup()
     await button('Organization').click()
+    await page.evaluate(()=>window.setupStage('ubuntu'))
+    assert.equal(await status.count(),0)
     assert.ok(await button('Open default browser').isDisabled())
     await page.getByLabel('Organization name').fill('example')
     await verify('Open default browser')

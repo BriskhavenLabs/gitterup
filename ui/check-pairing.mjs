@@ -66,7 +66,13 @@ try{
     if(action==='start_worker'){launch('worker',['agent']);return}
     throw Error('Unexpected desktop request')
   })
-  await worker.addInitScript(()=>{window.__TAURI_INTERNALS__={invoke:window.desktop}})
+  await worker.addInitScript(()=>{window.__TAURI_INTERNALS__={
+      transformCallback:()=>1,
+      invoke:(name,{progress,...args})=>{
+        if(progress)window.setupStage=stage=>progress.onmessage(stage)
+        return window.desktop(name,args)
+      }
+    }})
   await worker.goto(server.resolvedUrls.local[0]+'?welcome')
   await button(worker,'Join an existing installation').click()
   await button(worker,'Verify this Mac').click()

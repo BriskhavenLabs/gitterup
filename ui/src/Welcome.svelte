@@ -1,6 +1,6 @@
 <script lang="ts">
   import {onMount} from 'svelte'
-  import {invoke} from '@tauri-apps/api/core'
+  import {Channel,invoke} from '@tauri-apps/api/core'
   import {ArrowUp, ArrowUpRight, Check, LoaderCircle, CircleAlert, Monitor} from '@lucide/svelte'
   import SetupLink from './SetupLink.svelte'
   import Machine from './Machine.svelte'
@@ -75,17 +75,34 @@
       step=result.connected?'start':'connect';busy=''
     }catch(e){failure(e)}
   }
+  const preparation=new Map([
+    ['lima','Downloading and verifying Lima'],
+    ['ubuntu','Downloading and starting Ubuntu'],
+    ['tools','Installing build tools'],
+    ['verify','Starting a temporary computer'],
+    ['sample','Running the sample build'],
+    ['cleanup','Removing the temporary computer']
+  ])
+  let elapsed=$state<number|null>(null)
   async function prepare(repair=false){
-    busy=repair?'Building and testing a replacement':report?.template?'Testing a sample build':'Downloading and testing Linux'
+    busy='Checking this Mac'
     error='';offerRepair=false
-
+    const started=performance.now()
+    elapsed=0
+    const clock=window.setInterval(()=>elapsed=Math.floor((performance.now()-started)/1000),1000)
+    let active=true
     try{
-      const result=await send<Progress & {worker:boolean}>(repair?'repair_image':'prepare')
+      const progress=new Channel<string>(stage=>{
+        const text=preparation.get(stage)
+        if(active && text)busy=text
+      })
+      const result=await invoke<Progress & {worker:boolean}>('first_run',{action:repair?'repair_image':'prepare',progress})
       verified=true
       account(result)
       if(result.registered || result.connected)joining=false
       step=result.worker?'worker':result.connected?'start':joining?'enroll':'connect';busy=''
     }catch(e){
+      active=false;busy="Checking this Mac"
       // Preparation can leave a newly saved image or unfinished cleanup.
       // Only offer a replacement after checking what is actually on disk.
       try{
@@ -93,6 +110,10 @@
         offerRepair=report.template && !report.cleanupPending && !report.issue
       }catch{offerRepair=false}
       failure(e)
+    }finally{
+      active=false
+      window.clearInterval(clock)
+      elapsed=null
     }
   }
   async function poll(id:number){
@@ -224,6 +245,10 @@
           <p class="hint">Keep the dashboard here and run checks on another computer. This skips the Linux download. You’ll need to pair a computer after setup.</p>
           <button class="quiet" disabled={!!busy} onclick={()=>managerSetup()}>Manage other computers only</button>
         </details>
+      {:else if step==='inspect' && elapsed!==null}
+        <p class="waiting" role="status"><LoaderCircle class="motion-safe:animate-spin" size={18}/>{busy}…</p>
+        <p class="hint">Time elapsed · {Math.floor(elapsed/60)}:{String(elapsed%60).padStart(2,'0')}</p>
+        <p>Keep this window open. Setup can take several minutes. You won’t need a GitHub account for this test.</p>
       {:else if step==='inspect' && report}
         <p class="hint">{joining?'Join your existing dashboard. This Mac will run checks without a GitHub sign-in.':'Set up the dashboard and run checks on this Mac.'}</p>
         <div class="specs">
@@ -335,7 +360,7 @@
           <button class="quiet" disabled={!!busy||!!workerStatus?.assigned} onclick={()=>disconnecting=true}>Disconnect this Mac</button>
         {/if}
       {/if}
-      {#if busy}<p class="waiting" role="status"><LoaderCircle class="motion-safe:animate-spin" size={18}/>{busy}…</p>{/if}
+      {#if busy && elapsed===null}<p class="waiting" role="status"><LoaderCircle class="motion-safe:animate-spin" size={18}/>{busy}…</p>{/if}
     </div>
     <div class="art"><Machine running={!!busy||step==='waiting'||step==='approval'} passed={step==='start'||(step==='joined'&&!!workerStatus?.connected)}/></div>
   </section>

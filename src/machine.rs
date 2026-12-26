@@ -159,7 +159,9 @@ pub(crate) async fn prepare(image: &str, name: &str) -> Result<()> {
 /// tools under the normal job account. Return the runner version or a startup,
 /// isolation, compilation or listener error. The caller must remove the guest.
 pub(crate) async fn verify_image(image: &str, guest: &str) -> Result<String> {
+    eprintln!("Starting a temporary computer…");
     prepare(image, guest).await?;
+    eprintln!("Running the sample build…");
     let status = timeout(
         Duration::from_secs(30),
         lima()
@@ -359,6 +361,7 @@ pub(crate) async fn create_image(image: &str) -> Result<()> {
         "Could not download or start Ubuntu. Check your internet connection and Lima, then retry."
     );
     let result = async {
+        eprintln!("Installing build tools…");
         let mut process = lima()
             .args(["shell", "--workdir=/", image, "sudo", "bash", "-s"])
             .stdin(Stdio::piped())

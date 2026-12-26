@@ -117,6 +117,44 @@ fn manager(file: &Path, dir: &Path) -> Command {
         .stdin(Stdio::null());
     cmd
 }
+// Stream only known setup steps. Lima can also write arbitrary diagnostics
+// to this pipe. Keep those out of the webview and drain it through cleanup.
+fn prepare_mac(cmd: &mut Command, mut notify: impl FnMut(&str)) -> Result<()> {
+    let mut child = cmd.stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
+    let mut reason = None;
+    let output = BufReader::new(child.stderr.take().context("Missing setup output")?);
+    let read = output
+        .split(b'\n')
+        .try_for_each(|line| -> std::io::Result<()> {
+            let line = line?;
+            let text = String::from_utf8_lossy(&line);
+            match text.trim_end() {
+                "Downloading and verifying Lima…" => notify("lima"),
+                "Preparing Ubuntu for private checks…" => notify("ubuntu"),
+                "Installing build tools…" => notify("tools"),
+                "Starting a temporary computer…" => notify("verify"),
+                "Running the sample build…" => notify("sample"),
+                "Removing the temporary computer…" => notify("cleanup"),
+                other if reason.is_none() => {
+                    reason = other.strip_prefix("Error: ").map(str::to_owned)
+                }
+                _ => {}
+            }
+            Ok(())
+        });
+    let status = child.wait()?;
+    read?;
+    if !status.success() {
+        bail!(
+            "{}",
+            reason
+                .as_deref()
+                .unwrap_or("Check disk space and your connection, then retry.")
+        );
+    }
+    Ok(())
+}
+
 fn install_binary(source: &Path, dir: &Path) -> Result<PathBuf> {
     use std::os::unix::fs::OpenOptionsExt;
     let folder = dir.join("bin");
@@ -348,6 +386,7 @@ impl Setup {
         enrollment: Option<Value>,
         dir: &Path,
         source: &Path,
+        notify: impl FnMut(&str),
     ) -> Result<Value> {
         match action {
             "enroll" => {
@@ -485,15 +524,7 @@ impl Setup {
                 } else {
                     ["preflight", "--prepare"]
                 };
-                let result = manager(source, dir).args(args).output()?;
-                if !result.status.success() {
-                    let error = String::from_utf8_lossy(&result.stderr);
-                    let reason = error
-                        .lines()
-                        .find_map(|line| line.strip_prefix("Error: "))
-                        .unwrap_or("Check disk space and your connection, then retry.");
-                    bail!("{reason}")
-                }
+                prepare_mac(manager(source, dir).args(args), notify)?;
                 self.manager_role = Some(Role::Manager);
                 let mut result = resume::progress(dir, false);
                 result["worker"] = json!(dir.join("worker-link.json").is_file());
@@ -572,11 +603,13 @@ async fn first_run(
     action: String,
     org: Option<String>,
     enrollment: Option<Value>,
+    progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<Value, String> {
     if window.label() != "welcome" {
         return Err("Open the setup window first".into());
     }
     let setup = state.inner().clone();
+    let progress = progress.map(|id| id.channel_on::<_, String>(window.as_ref().clone()));
     tauri::async_runtime::spawn_blocking(move || -> Result<Value> {
         let dir = root()?;
         let source = window.app_handle().path().resource_dir()?.join("gitterup");
@@ -602,7 +635,12 @@ async fn first_run(
             window.close()?;
             return Ok(Value::Null);
         }
-        guard.action(&action, org, enrollment, &dir, &source)
+        guard.action(&action, org, enrollment, &dir, &source, |stage| {
+            if let Some(channel) = &progress {
+                // Finish cleanup even if the window has closed.
+                let _ = channel.send(stage.to_owned());
+            }
+        })
     })
     .await
     .map_err(|_| "Setup stopped. Reopen the app and retry.".to_string())?
@@ -695,7 +733,7 @@ mod tests {
         };
         for org in [None, Some("example".to_string())] {
             let result = setup
-                .action("connect_link", org.clone(), None, &dir, &source)
+                .action("connect_link", org.clone(), None, &dir, &source, |_| {})
                 .unwrap();
             let url = local(result["url"].as_str().unwrap(), true).unwrap();
             let (port, body) = read_page(&url);
@@ -704,7 +742,7 @@ mod tests {
                 org.is_some()
             );
             setup
-                .action("cancel_connect", None, None, &dir, &source)
+                .action("cancel_connect", None, None, &dir, &source, |_| {})
                 .unwrap();
             assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
             assert!(!dir.join("app.json").exists() && !dir.join("project.json").exists());
@@ -712,7 +750,14 @@ mod tests {
         // Simulate GitHub having returned a registration before the user
         // closed the original link. No key or GitHub access is needed here.
         let previous = setup
-            .action("connect_link", Some("example".into()), None, &dir, &source)
+            .action(
+                "connect_link",
+                Some("example".into()),
+                None,
+                &dir,
+                &source,
+                |_| {},
+            )
             .unwrap();
         fs::write(
             dir.join("app.json"),
@@ -720,7 +765,7 @@ mod tests {
         )
         .unwrap();
         let progress = setup
-            .action("cancel_connect", None, None, &dir, &source)
+            .action("cancel_connect", None, None, &dir, &source, |_| {})
             .unwrap();
         assert_eq!(progress["owner"], "example");
         assert_eq!(progress["connected"], false);
@@ -731,7 +776,7 @@ mod tests {
             child: None,
         };
         let next = reopened
-            .action("connect_link", None, None, &dir, &source)
+            .action("connect_link", None, None, &dir, &source, |_| {})
             .unwrap();
         assert_ne!(previous["url"], next["url"]);
         let url = local(next["url"].as_str().unwrap(), true).unwrap();
@@ -815,21 +860,46 @@ test -f "$2/ready" || exit 1
         fs::set_permissions(&source, fs::Permissions::from_mode(0o700))?;
         let mut setup = Setup::default();
         fs::write(dir.join("setup-guest"), "pending")?;
-        let result = setup.action("repair_image", None, None, &dir, &source);
+        let result = setup.action("repair_image", None, None, &dir, &source, |_| {});
         assert!(result.unwrap_err().to_string().contains("cleanup"));
         fs::remove_file(dir.join("setup-guest"))?;
         assert!(
             setup
-                .action("repair_image", None, None, &dir, &source)
+                .action("repair_image", None, None, &dir, &source, |_| {})
                 .is_err()
         );
         assert!(setup.manager_role.is_none());
         fs::write(dir.join("ready"), "")?;
-        let result = setup.action("repair_image", None, None, &dir, &source)?;
+        let result = setup.action("repair_image", None, None, &dir, &source, |_| {})?;
         assert_eq!(result["connected"], false);
         assert!(setup.manager_role == Some(Role::Manager));
         fs::remove_dir_all(dir)?;
         Ok(())
+    }
+
+    #[test]
+    fn setup_progress_filters_diagnostics_and_waits_for_exit() {
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            r#"exec >&2
+echo "Downloading and verifying Lima…"
+echo "Preparing Ubuntu for private checks…"
+echo "private details: Installing build tools…"
+echo "Installing build tools…"
+echo "Starting a temporary computer…"
+echo "Running the sample build…"
+echo "Removing the temporary computer…"
+echo "Error: Cleanup failed"
+exit 1"#,
+        ]);
+        let mut steps = Vec::new();
+        let result = prepare_mac(&mut cmd, |stage| steps.push(stage.to_owned()));
+        assert_eq!(
+            steps,
+            ["lima", "ubuntu", "tools", "verify", "sample", "cleanup"]
+        );
+        assert_eq!(result.unwrap_err().to_string(), "Cleanup failed");
     }
 
     #[test]
@@ -839,7 +909,7 @@ test -f "$2/ready" || exit 1
             child: None,
         };
         let dir = Path::new("/Example");
-        let result = setup.action("enroll", None, None, dir, dir);
+        let result = setup.action("enroll", None, None, dir, dir, |_| {});
         assert_eq!(result.unwrap_err().to_string(), "Verify this Mac first.");
         let cfg: Value = plist::from_bytes(&service(dir, Role::ManagerOnly).unwrap()).unwrap();
         assert_eq!(
