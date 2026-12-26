@@ -61,6 +61,12 @@ worker_ready() {
 start_worker() {
     systemctl --user reset-failed gitterup-worker.service || return 1
     systemctl --user start gitterup-worker.service || return 1
+    wait_for_worker
+}
+
+# Wait for the service to load the worker identity. Takes no arguments.
+# Return failure if the running executable never reports readiness.
+wait_for_worker() {
     local i
     for ((i=0; i<40; i++)); do
         if worker_ready; then return 0; fi
@@ -172,6 +178,7 @@ if [[ $# == 1 && $1 == --disconnect ]]; then
 fi
 [[ $# == 0 ]] || stop "Run without arguments to install, or use --update, --rollback or --disconnect."
 if systemctl --user is-active --quiet gitterup-worker.service; then
+    wait_for_worker || stop "The worker service is not ready. Check the service log."
     echo "The worker service is already running. Check its status on your manager."
     exit 0
 fi
@@ -182,30 +189,69 @@ echo "Setup needs 24 GiB of free space. Each check uses 3 cores and 5 GiB of mem
 echo "Keep your GitHub credentials on the manager."
 confirm "Prepare this worker?"
 if ! command -v "qemu-system-$arch" >/dev/null || ! command -v qemu-img >/dev/null ||
-    ! command -v jq >/dev/null || ! command -v curl >/dev/null ||
+    ! command -v ssh >/dev/null || ! command -v jq >/dev/null || ! command -v curl >/dev/null ||
     [[ ! -f /usr/lib/ipxe/qemu/efi-virtio.rom || ! -f "$firmware" ]]; then
-    confirm "Install QEMU, firmware, jq, curl and certificates through Ubuntu using sudo?"
-    sudo apt-get update
-    sudo apt-get install -y "${packages[@]}" qemu-utils ipxe-qemu jq curl ca-certificates
+    confirm "Install QEMU, firmware, SSH, jq, curl and certificates through Ubuntu using sudo?"
+    echo "Updating the Ubuntu package list…"
+    sudo apt-get -qq update
+    echo "Installing tools for a headless worker. This may take a few minutes…"
+    # Preserve errors and password prompts. Keep routine package messages out
+    # of the pairing instructions and show recent details on failure.
+    log=$(mktemp)
+    trap 'rm -f "$log"' EXIT
+    if ! { sudo apt-get install -y --no-install-recommends "${packages[@]}" \
+        qemu-utils ipxe-qemu jq curl ca-certificates openssh-client; } >"$log"; then
+        tail -n 12 "$log" >&2
+        stop "Ubuntu could not install the worker tools. Resolve the error and run setup again."
+    fi
+    grep -E 'newly installed|additional disk space' "$log" || true
+    rm -f "$log"
+    trap - EXIT
 fi
 if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
-    confirm "Allow this user to create virtual machines by joining the kvm group using sudo?"
-    sudo usermod -aG kvm "$(id -un)"
-    stop "Sign out and back in, then run the installer again."
+    if ! id -Gn "$(id -un)" | tr ' ' '\n' | grep -Fx kvm >/dev/null; then
+        confirm "Allow this user to create virtual machines by joining the kvm group using sudo?"
+        sudo usermod -aG kvm "$(id -un)"
+    fi
+    stop "Access is pending. Sign out of all sessions and sign back in, or restart Ubuntu. Then run ./install-worker.sh again."
+fi
+# A new shell can have access while a long-running user service manager
+# still has the old groups. Check both before preparing the base image.
+if ! systemd-run --user --wait --quiet --pipe /bin/sh -c 'test -r /dev/kvm && test -w /dev/kvm' </dev/null; then
+    stop "The background service cannot use virtualization yet. Restart Ubuntu and run ./install-worker.sh again."
 fi
 if ! command -v limactl >/dev/null; then
     confirm "Download and verify Lima 2.3.0 for this user?"
     tmp=$(mktemp -d)
     trap 'rm -f "$tmp/lima.tgz"; rmdir "$tmp"' EXIT
+    echo "Downloading Lima and verifying the download…"
     curl -fsSL --retry 3 "https://github.com/lima-vm/lima/releases/download/v2.3.0/lima-2.3.0-Linux-$arch.tar.gz" -o "$tmp/lima.tgz"
-    echo "$digest  $tmp/lima.tgz" | sha256sum -c -
+    echo "$digest  $tmp/lima.tgz" | sha256sum -c --status - || stop "Lima did not match the expected checksum."
     mkdir -p "$HOME/.local"
     tar --keep-old-files -xzf "$tmp/lima.tgz" -C "$HOME/.local"
+    rm -f "$tmp/lima.tgz"
+    rmdir "$tmp"
+    trap - EXIT
 fi
 
 mkdir -p "$HOME/.local/bin" "$data" "$(dirname "$unit")"
 if [[ ! -e "$app" ]]; then install -m 700 "$source_dir/gitterup" "$app"; fi
-"$app" --data "$data" preflight --prepare
+echo "Preparing a clean build computer. The first download and test can take several minutes."
+# Stream simple milestones. Keep the full diagnostic output private and
+# temporary, showing the last few lines only if preparation fails.
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+if ! "$app" --data "$data" preflight --prepare 2>&1 | tee "$log" | sed -un '
+    /Downloading the image/c Downloading Ubuntu…
+    /Starting QEMU/c Starting Ubuntu and installing build tools…
+    /Linux image ready/c Checking the new image…
+'; then
+    tail -n 10 "$log" >&2
+    stop "Preparation stopped. Resolve the error above and run ./install-worker.sh again."
+fi
+rm -f "$log"
+trap - EXIT
+echo "Build computer verified."
 if [[ ! -f "$data/worker-link.json" ]]; then
     echo "On the manager choose Add computer, then Create code."
     read -r -p "Name for this computer: " name
@@ -226,6 +272,5 @@ else
 fi
 systemctl --user daemon-reload
 systemctl --user enable --now gitterup-worker.service
-sleep 2
-systemctl --user is-active --quiet gitterup-worker.service || stop "The worker did not start. Check the service log."
+wait_for_worker || stop "The worker did not finish starting. Check the service log."
 echo "Worker started. Check the connection on the manager and run a machine check."

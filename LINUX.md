@@ -25,7 +25,11 @@ cd worker-bundle
 ./install-worker.sh
 ```
 
-Setup asks before installing Ubuntu packages, granting your account access to virtualization or downloading Lima, which manages the disposable machines. If asked to sign out, sign back in and run the same command again. The first run downloads Ubuntu and build tools, then starts and removes a test machine. Wait for the pairing prompt before creating a code.
+Setup asks before installing Ubuntu packages, granting your account access to virtualization or downloading Lima, which manages the disposable machines. The worker runs without a desktop. Setup skips optional graphics packages.
+
+If setup says **Access is pending**, sign out of all sessions on that computer and sign back in, or restart Ubuntu. Run `./install-worker.sh` again in the same folder. Setup remembers the permission grant. If the background service still lacks access, restart Ubuntu to refresh its permissions.
+
+The first run downloads Ubuntu and build tools, then starts and removes a test machine. This can take several minutes. Wait for **Build computer verified** before creating the pairing code. If preparation fails, the installer shows the last few diagnostic lines. Fix the problem and rerun the installer.
 
 ## Connect once
 
