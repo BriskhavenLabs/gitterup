@@ -699,6 +699,7 @@ mod tests {
         };
         manager.computers = pairing::Computers::new(Default::default(), Some(worker), None);
         let (mut job, _) = manager.start(crate::Scenario::Project, true).unwrap();
+        job.stage = "running".into();
         job.result = Some("success".into());
         let name = job.name.clone();
         let count = Arc::new(AtomicUsize::new(0));
@@ -810,6 +811,7 @@ mod tests {
         };
         manager.computers = pairing::Computers::new(Default::default(), Some(worker), None);
         let (mut job, _) = manager.start(crate::Scenario::Project, true).unwrap();
+        job.stage = "running".into();
         job.result = Some("interrupted".into());
         let mut finishing = job.clone();
         let copy = manager.clone();
@@ -842,6 +844,67 @@ mod tests {
         assert!(manager.start(crate::Scenario::Check, true).is_ok());
         server.abort();
     }
+    #[tokio::test]
+    async fn lost_access_after_preparation_keeps_the_slot_until_verified() {
+        use axum::response::IntoResponse;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut manager = crate::tests::fixture();
+        manager
+            .gh
+            .use_test_server(listener.local_addr().unwrap().port());
+        let denied = Arc::new(AtomicBool::new(true));
+        let access = denied.clone();
+        let routes = axum::Router::new().route(
+            "/actions/runners",
+            axum::routing::get(move || {
+                let blocked = access.load(Ordering::SeqCst);
+                async move {
+                    if blocked {
+                        axum::http::StatusCode::FORBIDDEN.into_response()
+                    } else {
+                        axum::Json(serde_json::json!({"runners":[]})).into_response()
+                    }
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        let (tx, mut rx) = mpsc::channel(1);
+        let worker = Link::reported(Uuid::new_v4(), true, 30, false);
+        *worker.channel.lock().unwrap() = Some(tx);
+        manager.computers = pairing::Computers::new(Default::default(), Some(worker), None);
+        let (mut job, _) = manager.start(crate::Scenario::Project, true).unwrap();
+        job.stage = "preparing".into();
+        job.result = Some("error".into());
+        let name = job.name.clone();
+        let responder = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (command, answer) = rx.recv().await.unwrap();
+                assert!(matches!(command,Command::Dispose(id) if id==name));
+                answer.send(true).unwrap();
+            }
+        });
+        manager.finish(&mut job).await.unwrap();
+        manager.release(&job);
+        assert_eq!(job.cleanup, "blocked");
+        assert!(
+            job.cleanup_help
+                .as_deref()
+                .unwrap()
+                .contains("denied access")
+        );
+        assert!(manager.start(crate::Scenario::Project, true).is_err());
+        denied.store(false, Ordering::SeqCst);
+        manager.recover_one(job).await.unwrap();
+        responder.await.unwrap();
+        let history = manager.jobs().unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].cleanup, "clean");
+        assert!(history[0].cleanup_help.is_none());
+        assert!(manager.occupancy().unwrap().is_empty());
+        server.abort();
+    }
+
     #[tokio::test]
     async fn reconnect_only_disposes_the_original_guest_once() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -1,4 +1,6 @@
 //! The manager owns GitHub credentials. Only a single-use registration goes to a guest.
+mod issue;
+pub(crate) use issue::Issue;
 pub(crate) mod queue;
 use crate::{Job, Scenario};
 use anyhow::{Context, Result, bail, ensure};
@@ -66,6 +68,15 @@ pub(crate) fn editor(project: &str, branch: &str, scenario: Scenario) -> Result<
     Ok(url.into())
 }
 
+#[derive(Debug)]
+struct RunnerNotFound;
+impl std::fmt::Display for RunnerNotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GitHub couldn’t confirm runner removal.")
+    }
+}
+impl std::error::Error for RunnerNotFound {}
+
 impl Github {
     /// Point test requests at a loopback listener on the supplied port. Infallible.
     #[cfg(test)]
@@ -128,7 +139,7 @@ impl Github {
             if let Some(data) = &body {
                 req = req.json(data)
             }
-            let response = req.send().await.context("Could not reach GitHub")?;
+            let response = req.send().await.context(Issue::Connection)?;
             if response.status() == StatusCode::UNAUTHORIZED
                 && let Some(access) = &self.access
             {
@@ -141,8 +152,13 @@ impl Github {
             }
             break response;
         };
+        if let Some(issue) = Issue::classify(&res, path.is_empty(), false) {
+            return Err(issue.into());
+        }
         if method == Method::DELETE && res.status() == StatusCode::NOT_FOUND {
-            return Ok(Value::Null);
+            // A missing response can also mean access changed. Recheck the
+            // complete runner list before reporting that cleanup succeeded.
+            return Err(RunnerNotFound.into());
         }
         if raw && res.status() == StatusCode::NOT_FOUND {
             return Ok(Value::Null);
@@ -381,6 +397,7 @@ impl Github {
     }
     async fn remove_idle(&self, job: &Job) -> Result<bool> {
         let mut page = 1;
+        let mut verifying = false;
         loop {
             let list = self
                 .get(&format!("/actions/runners?per_page=100&page={page}"))
@@ -394,16 +411,29 @@ impl Github {
                     job.runner_id.is_none_or(|saved| saved == id),
                     "Runner identity changed"
                 );
-                if r["busy"] == true {
+                ensure!(
+                    !verifying,
+                    "GitHub still lists this runner. Check access and retry cleanup."
+                );
+                if r["busy"].as_bool().context("Missing runner status")? {
                     return Ok(false);
                 }
-                self.request(
-                    Method::DELETE,
-                    &format!("/actions/runners/{id}"),
-                    None,
-                    false,
-                )
-                .await?;
+                let result = self
+                    .request(
+                        Method::DELETE,
+                        &format!("/actions/runners/{id}"),
+                        None,
+                        false,
+                    )
+                    .await;
+                if let Err(error) = result {
+                    if !error.is::<RunnerNotFound>() {
+                        return Err(error);
+                    }
+                    verifying = true;
+                    page = 1;
+                    continue;
+                }
                 return Ok(true);
             }
             if rows.len() < 100 {
@@ -725,4 +755,50 @@ async fn shared_transport_keeps_authorization_on_the_correct_request() {
     assert_eq!(one.unwrap(), true);
     assert_eq!(two.unwrap(), true);
     server.abort();
+}
+
+#[tokio::test]
+async fn ambiguous_delete_needs_a_fresh_runner_list() {
+    use axum::{
+        Json, Router,
+        response::IntoResponse,
+        routing::{delete, get},
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    for outcome in ["denied", "present", "gone"] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut gh = Github::new("example/project", "example".into()).unwrap();
+        gh.use_test_server(listener.local_addr().unwrap().port());
+        let mut job = Job::new("example/project", Scenario::Project);
+        job.runner_id = Some(42);
+        let name = job.name.clone();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let calls = reads.clone();
+        let routes = Router::new()
+            .route(
+                "/actions/runners",
+                get(move || {
+                    let repeat = calls.fetch_add(1, Ordering::SeqCst) > 0;
+                    let list = json!({"runners":[{"id":42,"name":name,"busy":false}]});
+                    async move {
+                        match (repeat, outcome) {
+                            (true, "denied") => StatusCode::FORBIDDEN.into_response(),
+                            (true, "gone") => Json(json!({"runners":[]})).into_response(),
+                            _ => Json(list).into_response(),
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/actions/runners/42",
+                delete(|| async { StatusCode::NOT_FOUND }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        assert_eq!(gh.remove(&job).await.is_ok(), outcome == "gone");
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+        server.abort();
+    }
 }

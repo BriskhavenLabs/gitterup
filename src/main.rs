@@ -161,6 +161,10 @@ struct Job {
     #[serde(default)]
     branch: Option<String>,
     cleanup: String,
+    #[serde(default)]
+    no_cleanup: bool,
+    #[serde(default)]
+    cleanup_help: Option<String>,
 }
 impl Job {
     fn new(project: &str, scenario: Scenario) -> Self {
@@ -188,6 +192,8 @@ impl Job {
             repo_id: None,
             branch: None,
             cleanup: "pending".into(),
+            no_cleanup: false,
+            cleanup_help: None,
         }
     }
 }
@@ -683,6 +689,15 @@ impl Manager {
         Ok(true)
     }
     async fn finish(&self, job: &mut Job) -> Result<()> {
+        job.cleanup_help = None;
+        // We persist "preparing" before creating a guest. A failed access
+        // check before that point cannot have left a guest or runner behind.
+        if job.stage == "checking" && job.run_id.is_none() && job.runner_id.is_none() {
+            job.no_cleanup = true;
+            job.cleanup = "clean".into();
+            job.stage = "finished".into();
+            return self.save_finished(job).await;
+        }
         job.finished = None;
         job.cleanup = "pending".into();
         // A failed progress write must never strand a guest or its registration.
@@ -700,6 +715,12 @@ impl Manager {
             Ok::<_, anyhow::Error>(removed)
         };
         let (guest, runner) = tokio::join!(dispose, self.gh.remove(&registration));
+        if let Err(error) = &runner {
+            job.cleanup_help = Some(github::Issue::warning(
+                error,
+                "GitHub hasn’t confirmed runner removal. Check GitHub access and runner status.",
+            ));
+        }
         match (guest, runner) {
             (Ok(true), Ok(())) => {
                 job.cleanup = "clean".into();
@@ -715,6 +736,9 @@ impl Manager {
                 job.stage = "attention".into();
             }
         }
+        self.save_finished(job).await
+    }
+    async fn save_finished(&self, job: &mut Job) -> Result<()> {
         job.finished = Some(now());
         // Retry only the final write. Keep the slot until the result is durable.
         while let Err(error) = self.save(job) {

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {generateKeyPairSync, verify, randomUUID} from 'node:crypto'
-import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
+import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
 import {request} from 'node:http'
 import {createServer} from 'node:https'
 import {tmpdir} from 'node:os'
@@ -35,6 +35,7 @@ function fixture(){
       const scope=JSON.parse(text)
       if(scope.repository_ids){
         assert.deepEqual(scope.repository_ids,[42])
+        if(existsSync('/tmp/denied'))return res.writeHead(422).end('private test response')
         return json({token:'selected-only'})
       }
       assert.deepEqual(scope,{permissions:{metadata:'read'}})
@@ -96,7 +97,15 @@ async function visit(service){
     assert.ok(status.container && status.managerOnly && !status.watch)
     assert.deepEqual(status.projects,[project])
     assert.equal((await call('/api/status?project=example/other')).code,403)
-    assert.equal(JSON.parse((await call('/api/project-setup')).body).state,'ready')
+    if(existsSync('/tmp/denied')){
+      const denied=await call('/api/project-setup')
+      assert.equal(denied.code,409)
+      assert.match(denied.body,/project is still selected on GitHub/)
+      assert.doesNotMatch(denied.body,/private test response|access_tokens|installations\//)
+      assert.deepEqual(JSON.parse((await call('/api/status')).body).jobs,[])
+    }else{
+      assert.equal(JSON.parse((await call('/api/project-setup')).body).state,'ready')
+    }
   }
 }
 
@@ -158,8 +167,12 @@ services:
     probe('manager',initial)
     compose(['exec','-T','manager','sh','-ec','test -r /keys/11.pem && test ! -w /keys/11.pem && ! grep -r -q "PRIVATE KEY" /data'])
     compose(['restart','-t','1','manager'])
-    probe('manager',await link(args,initial))
-    console.log('Read-only signing, denied project and manager restart passed.')
+    const restarted=await link(args,initial)
+    compose(['exec','-T','fixture','touch','/tmp/denied'])
+    probe('manager',restarted)
+    compose(['exec','-T','fixture','rm','/tmp/denied'])
+    probe('manager',restarted)
+    console.log('Read-only signing, denied project, restored access and manager restart passed.')
 
     // Keep the fixture alive to verify signatures after restoring to empty volumes.
     compose(['stop','-t','1','manager'])

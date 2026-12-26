@@ -1,5 +1,5 @@
 //! GitHub App credentials stay on the manager. A project gets its own expiring token.
-use crate::now;
+use crate::{github::Issue, now};
 use anyhow::{Context, Result, ensure};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -142,17 +142,24 @@ impl Registration {
         installation: u64,
         project: Option<(&str, Option<u64>)>,
     ) -> Result<String> {
-        let value: Value = client
+        let response = client
             .post(format!(
                 "https://api.github.com/app/installations/{installation}/access_tokens"
             ))
             .bearer_auth(self.jwt()?)
             .json(&scope(project)?)
             .send()
-            .await?
-            .error_for_status()?
+            .await
+            .context(Issue::Connection)?;
+        if let Some(issue) = Issue::classify(&response, false, true) {
+            return Err(issue.into());
+        }
+        let value: Value = response
+            .error_for_status()
+            .context(Issue::App)?
             .json()
-            .await?;
+            .await
+            .context(Issue::App)?;
         Ok(value["token"]
             .as_str()
             .filter(|s| !s.is_empty())

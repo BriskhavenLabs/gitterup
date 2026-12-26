@@ -10,7 +10,7 @@
   import ProjectSetup from './ProjectSetup.svelte'
   import Machine from './Machine.svelte'
 
-  type Job = {template?:string|null;failed_job?:number|null;waiting_id?:string|null;queued_job?:number|null;worker_id:string|null;automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
+  type Job = {no_cleanup?:boolean;cleanup_help?:string|null;template?:string|null;failed_job?:number|null;waiting_id?:string|null;queued_job?:number|null;worker_id:string|null;automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
   type Snapshot={overview?:Summary[];localCapacity?:Hosts["localCapacity"];image?:import('svelte').ComponentProps<typeof BuildImage>['image']|null;waiting?:{id:string;worker:string|null;local:boolean;sha:string;scenario:string}|null;revision?:number;checksDisabled?:boolean;managerOnly?:boolean;container?:boolean;recovering?:string[];addOrganization?:boolean;desktop?:boolean;paused?:string[];projects?:string[];occupancy?:Record<string,string>;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];lastScan?:number|null;watch:{either?:boolean;worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
   const token=location.hash.slice(1)||sessionStorage.getItem('session')||''
   if(location.hash){sessionStorage.removeItem('project');sessionStorage.setItem('session',token);history.replaceState(null,'',location.pathname)}
@@ -129,6 +129,7 @@
     if(releasing)return 'The temporary computer is gone. GitHub can take a few minutes to release it. We’ll keep checking automatically.'
     if(recovering)return 'Checking the previous run and removing its temporary computer.'
     if(reconnecting)return 'Cleanup will resume automatically when '+(current?.worker_name||'the paired computer')+' reconnects. The check won’t run again.'
+    if(blocked && current?.cleanup_help)return current.cleanup_help+' Retry cleanup after resolving the problem.'
     if(blocked)return offline?'Reconnect this computer before retrying cleanup.':'Retry cleanup to release this computer. This won’t start another check.'
     if(busy && current?.stage==='confirming')return 'The build process has ended. We’re waiting for GitHub to report the result.'
     if(busy && current?.stage==='running' && current.step_name)return current.step_name+'…'
@@ -278,7 +279,7 @@
       <p>{caption}</p>
       {#if current && !busy}
         <div class="result-info">
-          {#if current.cleanup==='clean'}<span><ShieldCheck size={16}/>Cleanup verified</span>{/if}
+          {#if current.cleanup==='clean'}<span><ShieldCheck size={16}/> {current.no_cleanup?'No cleanup needed':'Cleanup verified'}</span>{/if}
           {#if current.run_id && current.result!=='success'}
             <a href={runUrl(current)} target="_blank" rel="noreferrer">
               {current.failed_job?'View failed job':'View GitHub run'} <ArrowUpRight size={15}/>
@@ -415,7 +416,7 @@
       <div class="detail">
         <span>{j.worker_name || "This computer"}</span>
         {#if j.automatic}<span>{j.queued_job?'Requested on GitHub':'Automatic check'}</span>{/if}
-        <span>Cleanup · {j.cleanup==='clean'?'Verified':j.stage==='reconnect'?'Waiting to reconnect':j.cleanup==='blocked'?'Needs attention':'Pending'}</span>
+        <span>Cleanup · {j.no_cleanup?'Not needed':j.cleanup==='clean'?'Verified':j.stage==='reconnect'?'Waiting to reconnect':j.cleanup==='blocked'?'Needs attention':'Pending'}</span>
         {#if j.template}<span>Image · {j.template}</span>{/if}
         {#if j.sha}<span>Commit · {j.sha.slice(0,8)}</span>{/if}
         {#if j.run_id}<a href={runUrl(j)} target="_blank" rel="noreferrer">{j.failed_job?'View failed job':'View GitHub run'} <ArrowUpRight size={14}/></a>{/if}

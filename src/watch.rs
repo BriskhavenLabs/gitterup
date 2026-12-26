@@ -1,6 +1,6 @@
 //! Watch one explicitly enabled project's default branch. Collapse multiple updates
 //! into the newest available revision and remember each claim across restarts.
-use crate::{Job, Manager, Scenario, Target};
+use crate::{Job, Manager, Scenario, Target, github::Issue};
 use anyhow::{Context, Result, ensure};
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
@@ -289,25 +289,35 @@ impl Manager {
         turns
             .lookups
             .insert(self.project.clone(), (w.version, Instant::now()));
-        let Ok((branch, sha, repo)) = self.gh.inspect(Scenario::Project).await else {
-            return self.report_scan(
+        let (branch, sha, repo) = match self.gh.inspect(Scenario::Project).await {
+            Ok(project) => project,
+            Err(error) => return self.report_scan(
                 w.version,
-                Some("Couldn’t verify the project. Check GitHub access and the project workflow."),
-            );
+                Some(&Issue::warning(
+                    &error,
+                    "Couldn’t verify the project. Check GitHub access and the project workflow.",
+                )),
+            ),
         };
         if repo != w.repo || branch != w.branch {
             return self.report_scan(w.version,Some("The project or its main branch changed. Review it before enabling checks again."));
         }
         let ticket = if w.queue {
-            let Ok(next) = self
+            let next = match self
                 .gh
                 .queued(repo, &branch, &sha, |id| self.claimed(id))
                 .await
-            else {
-                return self.report_scan(
-                    w.version,
-                    Some("Couldn’t check the GitHub queue. We’ll try again in a minute."),
-                );
+            {
+                Ok(next) => next,
+                Err(error) => {
+                    return self.report_scan(
+                        w.version,
+                        Some(&Issue::warning(
+                            &error,
+                            "Couldn’t check the GitHub queue. We’ll try again in a minute.",
+                        )),
+                    );
+                }
             };
             if next.is_none() {
                 return self.report_scan(w.version, None);
@@ -405,6 +415,56 @@ mod tests {
     fn pair(m: &mut Manager, id: Uuid, online: bool, free: u64, busy: bool) {
         let worker = crate::link::Link::reported(id, online, free, busy);
         m.computers = crate::link::pairing::Computers::new(Default::default(), Some(worker), None);
+    }
+
+    #[tokio::test]
+    async fn denied_project_does_not_tie_up_shared_capacity() {
+        use axum::{Router, http::StatusCode, routing::get};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut m = crate::tests::fixture();
+        m.gh.use_test_server(listener.local_addr().unwrap().port());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let requests = calls.clone();
+        let routes = Router::new()
+            .route(
+                "/",
+                get(move || {
+                    let n = requests.fetch_add(1, Ordering::SeqCst);
+                    async move {
+                        match n {
+                            0 => (StatusCode::FORBIDDEN, "private response"),
+                            1 => (StatusCode::TOO_MANY_REQUESTS, "private response"),
+                            _ => (StatusCode::NOT_FOUND, "private response"),
+                        }
+                    }
+                }),
+            )
+            .fallback(|| async { StatusCode::FORBIDDEN });
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        let id = Uuid::new_v4();
+        pair(&mut m, id, true, 20, false);
+        let mut w = either_watch(id);
+        w.either = false;
+        m.write_watch(&w).unwrap();
+        for expected in ["denied access", "limiting requests", "couldn’t find"] {
+            m.poll(w.clone(), &mut Turns::default()).await.unwrap();
+            let warning = m.watch().unwrap().unwrap().warning.unwrap();
+            assert!(warning.contains(expected) && !warning.contains("private response"));
+            assert!(m.jobs().unwrap().is_empty());
+            assert_eq!(m.last_scan(&w), None);
+        }
+        let (job, stop) = m.start(Scenario::Project, true).unwrap();
+        let result = m.drive(job, stop).await.unwrap();
+        assert_eq!(result.result.as_deref(), Some("error"));
+        assert_eq!(result.cleanup, "clean");
+        assert!(result.no_cleanup && result.detail.unwrap().contains("couldn’t find"));
+        assert!(m.occupancy().unwrap().is_empty());
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+        let mut other = m.clone();
+        other.project = "example/other".into();
+        assert!(other.start(Scenario::Project, true).is_ok());
+        server.abort();
     }
 
     #[tokio::test]

@@ -146,6 +146,8 @@ impl Summary {
                 "waiting for reconnection"
             } else if j.cleanup == "blocked" {
                 "cleanup needs attention"
+            } else if j.no_cleanup {
+                "no cleanup needed"
             } else if j.cleanup == "clean" {
                 "cleanup verified"
             } else {
@@ -162,6 +164,11 @@ impl Summary {
                 text(result),
                 text(stage)
             ));
+            if j.cleanup == "blocked"
+                && let Some(help) = &j.cleanup_help
+            {
+                lines.push(text(help));
+            }
         }
         lines
     }
