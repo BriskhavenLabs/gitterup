@@ -29,12 +29,58 @@ pub(crate) struct Selection {
     pub(crate) ids: std::collections::BTreeMap<String, u64>,
 }
 
+// Keep credentials in memory only. Never include their values in diagnostics.
+struct InstallationToken {
+    value: String,
+    expires_at: u64,
+    received: std::time::Instant,
+}
+
+impl InstallationToken {
+    fn parse(response: &Value, current: u64) -> Result<Self> {
+        let value = response["token"]
+            .as_str()
+            .filter(|v| !v.trim().is_empty())
+            .context(Issue::App)?;
+        let expires_at = response["expires_at"]
+            .as_str()
+            .and_then(|date| {
+                time::OffsetDateTime::parse(date, &time::format_description::well_known::Rfc3339)
+                    .ok()
+            })
+            .and_then(|date| u64::try_from(date.unix_timestamp()).ok())
+            .context(Issue::Expiration)?;
+        // Allow time for a request to finish, even with small clock differences.
+        ensure!(expires_at.saturating_sub(current) > 60, Issue::Expiration);
+        Ok(Self {
+            value: value.to_owned(),
+            expires_at,
+            received: std::time::Instant::now(),
+        })
+    }
+
+    fn reusable(&self, current: u64) -> bool {
+        // Wall time accounts for sleep. Elapsed time caps reuse if the clock moves back.
+        self.expires_at.saturating_sub(current) > 300
+            && self.received.elapsed() < Duration::from_secs(3000)
+    }
+
+    #[cfg(test)]
+    fn example(value: String) -> Self {
+        Self {
+            value,
+            expires_at: now() + 3600,
+            received: std::time::Instant::now(),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Access {
     #[cfg(test)]
     test_issuer: Option<Arc<std::sync::atomic::AtomicUsize>>,
     selection: Selection,
-    cache: Arc<Mutex<Option<(std::time::Instant, String)>>>,
+    cache: Arc<Mutex<Option<InstallationToken>>>,
 }
 
 #[cfg(all(target_os = "macos", not(test)))]
@@ -164,7 +210,7 @@ impl Registration {
         client: &Client,
         installation: u64,
         project: Option<(&str, Option<u64>)>,
-    ) -> Result<String> {
+    ) -> Result<InstallationToken> {
         let response = client
             .post(format!(
                 "https://api.github.com/app/installations/{installation}/access_tokens"
@@ -183,11 +229,7 @@ impl Registration {
             .json()
             .await
             .context(Issue::App)?;
-        Ok(value["token"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .context("Missing installation token")?
-            .to_owned())
+        InstallationToken::parse(&value, now())
     }
     // Keep the destination fixed. Never send a credential to a link from a response.
     async fn list_page(client: &Client, path: &str, token: &str, page: u64) -> Result<Value> {
@@ -229,13 +271,16 @@ impl Registration {
     pub(crate) async fn projects(&self) -> Result<(u64, Vec<(String, u64)>)> {
         let client = client()?;
         let id = self.installation(&client).await?;
-        let token = self.mint(&client, id, None).await?;
+        let mut token = self.mint(&client, id, None).await?;
         let mut names = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let mut total = None;
         for page in 1.. {
+            if page > 1 && !token.reusable(now()) {
+                token = self.mint(&client, id, None).await?;
+            }
             let response =
-                Self::list_page(&client, "installation/repositories", &token, page).await?;
+                Self::list_page(&client, "installation/repositories", &token.value, page).await?;
             if let Some(count) = response["total_count"].as_u64() {
                 ensure!(total.is_none_or(|n| n == count), Issue::ListChanged);
                 total = Some(count);
@@ -365,7 +410,7 @@ impl Access {
             return self
                 .cached(async {
                     let id = issuer.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    Ok(format!("example-{id}"))
+                    Ok(InstallationToken::example(format!("example-{id}")))
                 })
                 .await;
         }
@@ -384,7 +429,7 @@ impl Access {
         let mut cache = self.cache.lock().await;
         if cache
             .as_ref()
-            .is_some_and(|(_, current)| current == rejected)
+            .is_some_and(|current| current.value == rejected)
         {
             *cache = None;
         }
@@ -392,24 +437,48 @@ impl Access {
 
     async fn cached(
         &self,
-        mint: impl std::future::Future<Output = Result<String>>,
+        mint: impl std::future::Future<Output = Result<InstallationToken>>,
     ) -> Result<String> {
         let mut cache = self.cache.lock().await;
-        if let Some((start, token)) = cache.as_ref()
-            && start.elapsed() < Duration::from_secs(3000)
+        if let Some(token) = cache.as_ref()
+            && token.reusable(now())
         {
-            return Ok(token.clone());
+            return Ok(token.value.clone());
         }
-        let start = std::time::Instant::now();
+        *cache = None;
         let token = mint.await?;
-        *cache = Some((start, token.clone()));
-        Ok(token)
+        let value = token.value.clone();
+        *cache = Some(token);
+        Ok(value)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn expiration_accounts_for_sleep_clock_changes_and_request_time() {
+        let response = json!({"token":"private","expires_at":"1970-01-01T02:00:00+01:00"});
+        let mut token = InstallationToken::parse(&response, 0).unwrap();
+        assert!(token.reusable(3299));
+        assert!(!token.reusable(3300));
+        assert!(!token.reusable(7200));
+        token.received -= Duration::from_secs(3001);
+        assert!(!token.reusable(1));
+        for bad in [
+            response,
+            json!({"token":"private"}),
+            json!({"token":"private","expires_at":"private"}),
+        ] {
+            let error = InstallationToken::parse(&bad, 3540).err().unwrap();
+            assert!(matches!(
+                error.downcast_ref::<Issue>(),
+                Some(Issue::Expiration)
+            ));
+            assert!(!error.to_string().contains("private"));
+        }
+    }
+
     #[tokio::test]
     async fn renewal_is_scoped_and_serialized() {
         let selection:Selection=serde_json::from_value(json!({"app":{"id":1,"slug":"sample","owner":{"login":"example"}},"installation":2,"project":"example/alpha"})).unwrap();
@@ -417,10 +486,11 @@ mod tests {
         second.installation = 3;
         let a = selection.access();
         let b = second.access();
-        let mint = |value: &'static str| async move { Ok(value.to_owned()) };
+        let mint =
+            |value: &'static str| async move { Ok(InstallationToken::example(value.to_owned())) };
         a.cached(mint("old")).await.unwrap();
         b.cached(mint("separate")).await.unwrap();
-        a.cache.lock().await.as_mut().unwrap().0 -= Duration::from_secs(3001);
+        a.cache.lock().await.as_mut().unwrap().expires_at = now() + 299;
         let (one, two) = tokio::join!(a.cached(mint("renewed")), a.cached(mint("other")));
         let current = one.unwrap();
         assert_ne!(current, "old");

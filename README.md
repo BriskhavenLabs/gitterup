@@ -109,6 +109,8 @@ Return to the setup tab and choose **Find my projects**. Search by name and sele
 
 If setup stops, look for the explanation beside each project. An empty repository needs an initial version, such as a README. If GitHub denies access to the runner list, ask the owner to review the app’s permissions for that project. A successful read confirms that the list is visible. Your first machine check tests whether GitterUp can actually register and remove a temporary runner.
 
+GitterUp gets temporary GitHub App access separately for each project. It checks the expiration time before reuse, including after the manager wakes from sleep. If setup reports an expiration problem, check the manager’s date and time and try again. Your app registration stays saved.
+
 Switch projects at the top of the dashboard. Each tab has its own selection. History and automatic checks belong to each project. All projects share the same computers. Each computer runs one check at a time and becomes available again after cleanup. Every dashboard user can operate all connected projects. For a terminal command, use `gitterup --selected example/site status` to choose one connected project.
 
 If GitHub hasn’t shown your installation yet, finish installing the app or ask an organization owner to check your request. Setup provides a message you can copy. Keep the private setup link to yourself. If access is suspended, ask the owner to restore it. Choose **Check again** after access changes. If the link expires, reopen setup for the same account with the same data folder. You can reuse the saved registration.

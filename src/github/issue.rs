@@ -6,6 +6,7 @@ use reqwest::{Response, StatusCode};
 pub(crate) enum Issue {
     Connection,
     Authorization,
+    Expiration,
     SigningKey,
     Permission,
     RunnerPermission,
@@ -29,6 +30,7 @@ impl std::fmt::Display for Issue {
             Self::Connection => "Couldn’t reach GitHub. Check the manager’s internet connection.",
             Self::SigningKey if cfg!(target_os="macos") => "GitterUp can’t use the saved app key. Unlock the login Keychain on the manager Mac and check that GitterUp can access its key.",
             Self::SigningKey => "GitterUp can’t use the saved app key. Check that the matching key volume is mounted and readable.",
+            Self::Expiration => "GitterUp couldn’t get a valid expiration time for GitHub access. Check the manager’s date and time, then try again.",
             Self::Authorization => "GitHub rejected the credential. Check your GitHub App installation or renew the developer token.",
             Self::RunnerPermission => "GitHub denied access to this project’s runner list. Ask the owner to check that the GitHub App can manage runners for this project.",
             Self::RunnerList => "GitterUp couldn’t read the list of build computers. Check the project’s GitHub Actions settings and try again.",

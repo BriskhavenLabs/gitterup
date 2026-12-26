@@ -15,11 +15,13 @@ const repository = {id:42,full_name:project,private:true,archived:false,fork:fal
 
 // The throwaway app key exists only in the test service and the setup volume.
 function fixture(){
+  let listGrants=0
   const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048})
   const second=generateKeyPairSync('rsa',{modulusLength:2048})
   const pem=privateKey.export({type:'pkcs8',format:'pem'})
   const server=createServer({key:readFileSync('/test/server.key'),cert:readFileSync('/test/server.crt')},async(req,res)=>{
     const json=value=>res.end(JSON.stringify(value))
+    const grant=(token,seconds=3600)=>json({token,expires_at:new Date(Date.now()+seconds*1000).toISOString()})
     const token=req.headers.authorization?.slice(7)
     const path=req.url
     const mode=existsSync('/tmp/discovery')?readFileSync('/tmp/discovery','utf8'):''
@@ -41,10 +43,10 @@ function fixture(){
         const scope=JSON.parse(body)
         if(scope.repository_ids){
           assert.deepEqual(scope.repository_ids,[44])
-          return json({token:'second-only'})
+          return grant('second-only')
         }
         assert.deepEqual(scope,{permissions:{metadata:'read'}})
-        return json({token:'second-list'})
+        return grant('second-list')
       }
       assert.equal(issuer,'11')
       if(path==='/app/installations?per_page=100&page=1'){
@@ -63,18 +65,23 @@ function fixture(){
       if(scope.repository_ids){
         if(scope.repository_ids[0]===43){
           assert.deepEqual(scope.repository_ids,[43])
-          return json({token:'other-only'})
+          return grant('other-only')
         }
         assert.deepEqual(scope.repository_ids,[42])
         if(existsSync('/tmp/denied'))return res.writeHead(422).end('private test response')
-        return json({token:'selected-only'})
+        if(existsSync('/tmp/expired'))return grant('expired-private-value',-120)
+        return grant('selected-only')
       }
       assert.deepEqual(scope,{permissions:{metadata:'read'}})
-      return json({token:'list-only'})
+      if(mode==='no-expiry')return json({token:'list-only'})
+      if(mode==='expired')return grant('list-only',-60)
+      if(mode==='refresh' && ++listGrants===1)return grant('first-page-only',180)
+      return grant('list-only')
     }
     if(path.startsWith('/installation/repositories?')){
       if(token==='second-list')return json({total_count:1,repositories:[{...repository,id:44,full_name:'second/site'}]})
-      assert.equal(token,'list-only')
+      // Require fresh access before the second page, without waiting for a real expiry.
+      assert.equal(token,mode==='refresh'&&path.endsWith('&page=1')?'first-page-only':'list-only')
       if(mode==='empty')return json({total_count:1,repositories:[{...repository,archived:true}]})
       if(path.endsWith('&page=1')){
         const ignored=Array.from({length:99},(_,i)=>({...repository,id:100+i,archived:true,full_name:'example/archived-'+i}))
@@ -219,6 +226,7 @@ async function visit(service,setupHost="setup"){
     assert.equal((await call(list,new URLSearchParams(),'https://example.invalid')).code,403)
     const change=mode=>writeFileSync('/tmp/discovery',mode)
     for(const [mode,reason] of Object.entries({
+      'no-expiry':'Check the manager’s date and time',expired:'Check the manager’s date and time',
       missing:'Finish installing your app',paused:'App access is paused',auth:'Check the app connection',
       limit:'limiting requests',empty:'No active private projects yet',outage:'temporarily unavailable',
       short:'list changed',count:'list changed',duplicate:'list changed'
@@ -229,8 +237,10 @@ async function visit(service,setupHost="setup"){
       assert.ok(retry.body.includes(reason) && retry.body.includes('Check again'),mode)
       assert.doesNotMatch(retry.body,/private test response|example\/site|PRIVATE KEY|list-only/)
     }
-    change('')
+    change('refresh')
     const available=await call(list,new URLSearchParams())
+    change('')
+    assert.doesNotMatch(available.body,/first-page-only|list-only/)
     assert.ok(available.body.indexOf('example/other')<available.body.indexOf('example/site'))
     assert.ok(!available.body.includes('example/archived-'))
     assert.ok(available.body.includes('example/other') && available.body.includes('7:42:example/site'))
@@ -489,6 +499,16 @@ volumes:
     console.log('Missing key detected for only its projects and restored without restart.')
     // The ordinary project clients have warm caches. Verification must still
     // see a denial from a new token request and continue to the next account.
+    mark('touch','expired')
+    assert.throws(()=>verify(),error=>{
+      assert.match(error.stdout,/example\/site · .*expiration time/)
+      assert.equal(error.stdout.match(/runner list readable/g)?.length,2)
+      assert.doesNotMatch(error.stdout,/expired-private-value|access_tokens/)
+      return true
+    })
+    mark('rm','expired')
+    assert.equal(verify().match(/runner list readable/g).length,3)
+    console.log('Expired access stopped only the affected project. Fresh access restored it.')
     mark('touch','denied')
     assert.throws(()=>verify(),error=>{
       assert.match(error.stdout,/example\/site · GitHub couldn’t grant access/)
