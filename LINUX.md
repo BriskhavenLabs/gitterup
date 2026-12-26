@@ -41,6 +41,18 @@ The worker runs as a user service. It can stop after your last session ends. On 
 
 Check the service with `systemctl --user status gitterup-worker.service`. If setup stopped after pairing, rerun the same installer to finish. To stop, pause work and wait for cleanup, then run `systemctl --user disable --now gitterup-worker.service`. Restart with `systemctl --user enable --now gitterup-worker.service`.
 
+## Update or roll back a paired worker
+
+Keep the previous bundle. Build or obtain a trusted replacement bundle for the same processor and copy it into a new folder. The installer runs the supplied executable as your account. Its version check cannot prove who built it.
+
+1. On the manager, pause the computer and wait for cleanup. From the terminal use `gitterup machines list` and then `gitterup machines drain ID` with the paired computer’s full ID. Leave the worker service running.
+2. On Ubuntu, enter the new bundle folder and run `./install-worker.sh --update`. Confirm the restart. The installer checks the service, locks out new assignments, saves the current executable, and switches versions. It leaves the pairing, service settings and base image alone.
+3. Check the manager for reconnection. The local start check verifies that the worker process loaded its pairing. It cannot confirm a network connection. When connected, resume the computer and run a machine check. Resuming lets any waiting work start.
+
+If startup fails the installer tries to restore the previous worker automatically. If the service starts but cannot reconnect, leave it paused and run `./install-worker.sh --rollback` in the new bundle folder. After a successful switch the previous version becomes the next rollback target. Check the connection before resuming.
+
+A custom service, active assignment, incomplete cleanup or another update prevents switching. Resolve the condition before retrying. If recovery itself fails, leave the computer paused and inspect the service log and the saved copy in the dated private folder shown by the installer. Keep the backups under `~/.local/share/gitterup` private.
+
 ## Move to another manager
 
 Wait for cleanup. On the old manager choose **Manage computer**, **Remove computer** and **Confirm removal** to revoke access. On the worker run this from the same installer folder.

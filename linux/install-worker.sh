@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prepare one Ubuntu worker, pair it and start a per-user login service.
 # Run beside the bundled gitterup executable without arguments to install,
-# or pass --disconnect to retire an idle worker. Stop on a
+# --update or --rollback to switch versions, or --disconnect to retire an idle worker. Stop on a
 # missing prerequisite, unconfirmed change, failed check or service error.
 set -euo pipefail
 umask 077
@@ -45,8 +45,102 @@ esac
 systemctl --user show-environment >/dev/null || stop "Sign in to a session with a user service manager."
 [[ ! -e "$data/project.json" && ! -e "$data/manager-link.json" ]] || stop "This account already manages projects."
 [[ ! -L "$app" && ! -L "$unit" ]] || stop "An existing symbolic link needs review."
+# Check the user service's actual process and readiness marker. No arguments.
+# Return failure when the running worker is missing, stale or not yet ready.
+worker_ready() {
+    local pid
+    pid=$(systemctl --user show -p MainPID --value gitterup-worker.service) || return 1
+    [[ "$pid" =~ ^[1-9][0-9]*$ && -f "$data/service.ready" &&
+       "$(<"$data/service.ready")" == "worker $pid" &&
+       "/proc/$pid/exe" -ef "$app" ]] &&
+        systemctl --user is-active --quiet gitterup-worker.service
+}
+
+# Start the installed executable and wait for it to load the pairing.
+# No arguments. Fail after 20 seconds or if the service cannot start.
+start_worker() {
+    systemctl --user reset-failed gitterup-worker.service || return 1
+    systemctl --user start gitterup-worker.service || return 1
+    local i
+    for ((i=0; i<40; i++)); do
+        if worker_ready; then return 0; fi
+        sleep 0.5
+    done
+    return 1
+}
+
+# Recover the preserved executable after an interrupted or rejected switch.
+# Called on exit while holding the update lock. Keep backups even on failure.
+restore_worker() {
+    trap - EXIT HUP INT TERM
+    echo "The switch failed. Restoring the previous worker." >&2
+    if systemctl --user stop gitterup-worker.service &&
+        install -m 700 "$backup/gitterup" "$stage" &&
+        mv -fT "$stage" "$app" && start_worker; then
+        echo "Previous worker restored. Check its connection before resuming." >&2
+    else
+        echo "Recovery needs attention. Keep the worker paused. Backup: $backup" >&2
+    fi
+    exit 1
+}
+
+# Replace only the executable of an idle, running, paired worker. Accept
+# --update or --rollback. Exit without a switch if checks or confirmation fail.
+switch_worker() {
+    local candidate="$source_dir/gitterup" previous version
+    [[ -f "$app" && -f "$data/worker-link.json" && ! -L "$data/worker-link.json" ]] ||
+        stop "Start a paired worker before changing versions."
+    cmp -s "$source_dir/gitterup-worker.service" "$unit" ||
+        stop "Existing service settings differ. They were left unchanged."
+    [[ $(systemctl --user show -p FragmentPath --value gitterup-worker.service) == "$unit" &&
+       -z $(systemctl --user show -p DropInPaths --value gitterup-worker.service) ]] ||
+        stop "Custom service settings need review."
+    echo "First pause this computer on the manager and wait for cleanup."
+    confirm "Switch worker versions and restart the service now?"
+    exec 9>>"$data/upgrade.lock"
+    flock -n 9 || stop "A check or update is starting. Try again later."
+    [[ ! -e "$data/assigned-guest" && ! -e "$data/setup-guest" && ! -e "$data/disconnecting" ]] ||
+        stop "Wait for checks and cleanup to finish before switching versions."
+    worker_ready || stop "Start the installed worker and wait for it to become ready."
+    if [[ "$1" == --rollback ]]; then
+        [[ -f "$data/previous-worker" && ! -L "$data/previous-worker" ]] ||
+            stop "No previous worker is saved."
+        previous=$(<"$data/previous-worker")
+        [[ "$previous" =~ ^quarantine-[0-9]{4}-[0-9]{2}-[0-9]{2}-[[:alnum:]]{6}$ &&
+           ! -L "$data/$previous" ]] || stop "Invalid backup location."
+        candidate="$data/$previous/gitterup"
+    fi
+    [[ -f "$candidate" && -x "$candidate" && ! -L "$candidate" ]] ||
+        stop "Worker executable is unavailable."
+    if cmp -s "$app" "$candidate"; then
+        echo "Already using this worker."
+        return
+    fi
+    backup=$(mktemp -d "$data/quarantine-$(date +%F)-XXXXXX")
+    echo "Previous worker executable from $app before $1. Pairing and images remain in place." > "$backup/README.md"
+    install -m 700 "$app" "$backup/gitterup"
+    stage=$(mktemp "$HOME/.local/bin/.gitterup-XXXXXX")
+    trap 'rm -f "$stage"' EXIT
+    install -m 700 "$candidate" "$stage"
+    version=$("$stage" --version) || stop "The replacement failed its version check."
+    [[ "$version" == "gitterup "* ]] || stop "The replacement is not a GitterUp executable."
+    printf '%s\n' "${backup##*/}" > "$backup/previous-worker"
+    trap restore_worker EXIT
+    trap 'exit 1' HUP INT TERM
+    systemctl --user stop gitterup-worker.service
+    mv -fT "$stage" "$app"
+    start_worker || stop "The new worker did not start."
+    mv -fT "$backup/previous-worker" "$data/previous-worker"
+    trap - EXIT HUP INT TERM
+    echo "Worker restarted. Verify its connection on the manager before resuming."
+}
+
+if [[ $# == 1 && ( $1 == --update || $1 == --rollback ) ]]; then
+    switch_worker "$1"
+    exit 0
+fi
 if [[ -e "$app" ]] && ! cmp -s "$app" "$source_dir/gitterup"; then
-    stop "Another version is installed. It was left unchanged."
+    stop "Another version is installed. Use --update on a paired worker."
 fi
 if [[ $# == 1 && $1 == --disconnect ]]; then
     [[ -f "$data/worker-link.json" && ! -L "$data/worker-link.json" ]] ||
@@ -76,7 +170,7 @@ if [[ $# == 1 && $1 == --disconnect ]]; then
     echo "Disconnected. Run the installer again to join another manager."
     exit 0
 fi
-[[ $# == 0 ]] || stop "Run without arguments to install or use --disconnect."
+[[ $# == 0 ]] || stop "Run without arguments to install, or use --update, --rollback or --disconnect."
 if systemctl --user is-active --quiet gitterup-worker.service; then
     echo "The worker service is already running. Check its status on your manager."
     exit 0
