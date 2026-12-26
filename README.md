@@ -110,6 +110,23 @@ From a terminal connected to the running manager, use `gitterup repos list` and 
 
 A review reads up to 40 workflow files in name order, with a limit of 128 KiB and 256 jobs per file. It identifies skipped files. Large directories, missing workflow folders and denied access can prevent review. Always review the source before moving work.
 
+### Preview changes and rollback
+
+In the workflow review, look for **Preview changes and rollback**. This shows the proposed file edits and a separate undo patch for the same commit. Nothing is applied. Keep your existing build and its checks while trying GitterUp.
+
+- Missing GitterUp files can be added alongside existing jobs. The project test uses a trusted `.gitterup/check.sh` script or the npm test command described below. Check that your project has one of those before adopting it.
+- The original ARM64-only templates can be upgraded to allow Linux ARM64 and x64 workers. Check that every computer you allow can run the same tools. The earlier templates under `src/github/legacy` are reference copies for comparison and rollback. They are never dispatched.
+- Current templates stay unchanged. A custom version, an ambiguous name or an incomplete list prevents patch export. Other workflows, triggers, permissions and required reviews stay in place.
+
+For terminal review use `gitterup --selected example/site repos migrate`. To export, replace the example project and `COMMIT` with the full revision from the preview. Save both outputs before making any changes. Use new filenames in a private directory.
+
+```sh
+gitterup --selected example/site repos migrate --revision COMMIT --patch forward > proposed.patch
+gitterup --selected example/site repos migrate --revision COMMIT --patch rollback > rollback.patch
+```
+
+If either command fails, discard the incomplete export and review again. Export checks the current default branch each time. Review both patches on a separate branch at the displayed revision and use your normal pull request process. GitterUp does not push, open a pull request or merge. Wait for work and cleanup to finish before switching routes. For rollback, pause automatic checks, drain the computers and review the undo patch against the files actually deployed. Restore the matching manager version if reverting to earlier templates. Verify your original checks before resuming.
+
 ### Manage projects
 
 Choose **Manage projects** to change which projects can run checks. These settings apply to everyone using this manager.

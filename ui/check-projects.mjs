@@ -54,7 +54,9 @@ try {
     assert.equal(route.request().method(),'GET')
     scans++
     if(scans===1)return route.fulfill({status:409,body:'Check project access.'})
-    return route.fulfill({json:{revision:'abcd1234',remaining:1,jobs:[
+    return route.fulfill({json:{revision:'abcd1234',remaining:scans===2?1:0,
+      migration:scans===2?{steps:[],blocked:true,forward:'',rollback:''}:
+        {steps:['Add a separate workflow.'],blocked:false,forward:'new file',rollback:'remove file'},jobs:[
       {file:'build.yml',job:'verify',route:'ubuntu-latest',state:'Needs changes',reasons:['Review tools.']},
       {file:'other.yml',job:'deploy',route:'windows-latest',state:'Unsupported',reasons:['Keep this route.']}
     ]}})
@@ -66,7 +68,13 @@ try {
   await button(first,'Review workflows').click()
   await first.getByText('Keep this route.').waitFor()
   await first.getByText(/Partial review/).waitFor()
-  assert.equal(scans,2)
+  await first.getByText('Manual review needed').waitFor()
+  assert.equal(await first.getByText('Preview changes and rollback').count(),0)
+  await button(first,'Review again').click()
+  await first.getByText('Preview changes and rollback').click()
+  assert.equal(await first.getByLabel('Proposed changes').inputValue(),'new file')
+  assert.equal(await first.getByLabel('Rollback',{exact:true}).inputValue(),'remove file')
+  assert.equal(scans,3)
   assert.ok(await first.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
   await first.getByText('Which builds can run here?').click()
   const stale=await context.newPage()

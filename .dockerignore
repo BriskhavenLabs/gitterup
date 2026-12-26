@@ -15,3 +15,5 @@
 !ui/src/**
 !linux/install-worker.sh
 !linux/gitterup-worker.service
+
+!src/github/legacy/*.yml

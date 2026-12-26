@@ -10,6 +10,7 @@ pub(crate) struct Report {
     pub(crate) revision: String,
     pub(crate) jobs: Vec<Entry>,
     pub(crate) remaining: usize,
+    pub(crate) migration: super::migration::Plan,
 }
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Entry {
@@ -189,6 +190,7 @@ impl Github {
         files.sort_by_key(|(name, _)| *name);
         let remaining = files.len().saturating_sub(40);
         let mut jobs = Vec::new();
+        let mut sources = std::collections::HashMap::new();
         for (file, item) in files.into_iter().take(40) {
             if item["type"] != "file"
                 || !item["size"].as_u64().is_some_and(|size| size <= 128 * 1024)
@@ -212,6 +214,9 @@ impl Github {
                 .await?;
             if let Some(source) = contents.as_str().filter(|s| s.len() <= 128 * 1024) {
                 jobs.extend(inspect(file, source));
+                if file == super::WORKFLOW || file == workflow(Scenario::Project).0 {
+                    sources.insert(file.to_owned(), source.to_owned());
+                }
             } else {
                 jobs.push(unknown(file, "This workflow could not be read."))
             }
@@ -220,6 +225,7 @@ impl Github {
             revision,
             jobs,
             remaining,
+            migration: super::migration::plan(entries, &sources, remaining),
         })
     }
 }

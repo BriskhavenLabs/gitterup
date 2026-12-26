@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {generateKeyPairSync, verify, randomUUID} from 'node:crypto'
-import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
+import {mkdirSync,existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
 import {request} from 'node:http'
 import {createServer} from 'node:https'
 import {tmpdir} from 'node:os'
@@ -51,9 +51,11 @@ function fixture(){
     if(path===base)return json(repository)
     if(path===base+'/commits/HEAD')return json({sha:'revision'})
     if(path===base+'/contents/.github/workflows?ref=revision'){
+      if(existsSync('/tmp/legacy'))return json(['gitterup-check.yml','old build.yaml'].map(name=>({name,type:'file',size:4000})))
       return json(['gitterup-check.yml','gitterup-project.yml','old build.yaml'].map(name=>({name,type:'file',size:4000})))
     }
     if(path===base+'/contents/.github/workflows/old%20build.yaml?ref=revision')return res.end('jobs: {build: {runs-on: ubuntu-latest}}')
+    if(existsSync('/tmp/legacy') && path===base+'/contents/.github/workflows/gitterup-check.yml?ref=revision')return res.end(readFileSync('/legacy/gitterup-check.yml'))
     for(const file of ['gitterup-check.yml','gitterup-project.yml']){
       if(path===base+'/contents/.github/workflows/'+file+'?ref=revision')return res.end(readFileSync('/workflows/'+file))
     }
@@ -113,6 +115,8 @@ async function visit(service){
       const review=JSON.parse((await call('/api/workflows')).body)
       assert.deepEqual(review.jobs.map(j=>j.state),['Compatible','Compatible','Needs changes'])
       assert.equal(review.remaining,0)
+      assert.equal(review.migration.forward,'')
+      assert.equal(review.migration.blocked,false)
     }
   }
 }
@@ -163,6 +167,7 @@ services:
       - ${dir}:/test:ro
       - ${process.cwd()}/tests/compose-app.mjs:/trial.mjs:ro
       - ${process.cwd()}/.github/workflows:/workflows:ro
+      - ${process.cwd()}/src/github/legacy:/legacy:ro
 `)
     const probe=(service,url)=>compose(['exec','-T','fixture','node','/trial.mjs',service],url)
     compose(['up','-d','--no-build','fixture','setup'])
@@ -173,6 +178,28 @@ services:
     const args=['exec','-T','manager','cat','/data/dashboard.url']
     const initial=await link(args)
     probe('manager',initial)
+    compose(['exec','-T','fixture','touch','/tmp/legacy'])
+    const migrate=(...args)=>compose(['exec','-T','manager','gitterup','--data','/data','repos','migrate',...args])
+    assert.match(migrate(),/Update gitterup-check.yml from ARM64/)
+    assert.throws(()=>migrate('--patch','forward','--revision','old'),error=>String(error.stderr).includes('Revision changed'))
+    const patch=direction=>migrate('--patch',direction,'--revision','revision')
+    const forward=patch('forward'),rollback=patch('rollback')
+    const folder=join(dir,'.github/workflows')
+    mkdirSync(folder,{recursive:true})
+    const original=readFileSync('src/github/legacy/gitterup-check.yml')
+    writeFileSync(join(folder,'gitterup-check.yml'),original)
+    writeFileSync(join(folder,'old build.yaml'),'jobs: {build: {runs-on: ubuntu-latest}}')
+    const apply=diff=>run('git',['apply','--no-index','-'],diff)
+    apply(forward)
+    for(const file of ['gitterup-check.yml','gitterup-project.yml']){
+      assert.deepEqual(readFileSync(join(folder,file)),readFileSync(join('.github/workflows',file)))
+    }
+    apply(rollback)
+    assert.deepEqual(readFileSync(join(folder,'gitterup-check.yml')),original)
+    assert.ok(!existsSync(join(folder,'gitterup-project.yml')))
+    assert.equal(readFileSync(join(folder,'old build.yaml'),'utf8'),'jobs: {build: {runs-on: ubuntu-latest}}')
+    compose(['exec','-T','fixture','rm','/tmp/legacy'])
+    console.log('Migration and rollback restored the original files. Stale export rejected.')
     compose(['exec','-T','manager','sh','-ec','test -r /keys/11.pem && test ! -w /keys/11.pem && ! grep -r -q "PRIVATE KEY" /data'])
     compose(['restart','-t','1','manager'])
     const restarted=await link(args,initial)

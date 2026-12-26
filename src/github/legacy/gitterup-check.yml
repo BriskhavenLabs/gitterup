@@ -1,0 +1,46 @@
+name: GitterUp machine check
+run-name: GitterUp ${{ inputs.ticket }}
+on:
+  workflow_dispatch:
+    inputs:
+      ticket:
+        description: Unique worker label supplied by GitterUp
+        required: true
+        type: string
+      scenario:
+        description: What to verify
+        type: choice
+        options: [check, failure, cancellation]
+        default: check
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: [self-hosted, Linux, ARM64, "${{ inputs.ticket }}"]
+    timeout-minutes: 5
+    steps:
+      - name: Check the new environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          test "$(id -u)" != 0
+          test ! -d /Users
+          test ! -S /var/run/docker.sock
+          if sudo -n true 2>/dev/null; then exit 1; fi
+          test ! -e "$HOME/.gitterup-previous-job"
+          touch "$HOME/.gitterup-previous-job"
+      - name: Compile and run a small program
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s\n' '#include <stdio.h>' 'int main(void) { puts("Ready"); }' > hello.c
+          cc -Wall -Werror hello.c -o hello
+          test "$(./hello)" = Ready
+      - name: Exercise failure reporting
+        if: inputs.scenario == 'failure'
+        run: exit 1
+      - name: Wait for cancellation
+        if: inputs.scenario == 'cancellation'
+        run: sleep 120

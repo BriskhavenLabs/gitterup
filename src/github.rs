@@ -1,6 +1,7 @@
 //! The manager owns GitHub credentials. Only a single-use registration goes to a guest.
 pub(crate) mod inventory;
 mod issue;
+mod migration;
 pub(crate) use issue::Issue;
 pub(crate) mod queue;
 use crate::{Job, Scenario};
