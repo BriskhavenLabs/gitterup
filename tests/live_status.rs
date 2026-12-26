@@ -117,6 +117,55 @@ fn read_running_manager_without_credentials_or_writes() {
             .contains("drained and paused")
     );
     assert!(machines("example/two", &["list"], true).contains("This computer · paused"));
+    for (args, reason) in [
+        (vec!["run", "--live"], "Choose a project"),
+        (
+            vec![
+                "--selected",
+                "example/one",
+                "run",
+                "--live",
+                "--scenario",
+                "project",
+            ],
+            "Resume this computer",
+        ),
+        (
+            vec![
+                "--selected",
+                "example/two",
+                "run",
+                "--live",
+                "--on",
+                "paired",
+            ],
+            "No paired computer",
+        ),
+        (
+            vec![
+                "--selected",
+                "example/one",
+                "run",
+                "--live",
+                "--scenario",
+                "failure",
+            ],
+            "support only",
+        ),
+        (
+            vec!["--project", "example/other", "run", "--live"],
+            "Choose a connected project",
+        ),
+        (vec!["run", "--on", "either"], "--live"),
+    ] {
+        let result = cli().args(args).output().unwrap();
+        let message = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success() && result.stdout.is_empty());
+        assert!(
+            message.contains(reason) && !message.contains(secret),
+            "{message}"
+        );
+    }
     machines("example/two", &["resume", "local"], true);
     assert!(machines("example/one", &["list"], true).contains("This computer · idle"));
     trial.0.kill().unwrap();

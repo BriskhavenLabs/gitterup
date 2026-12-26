@@ -173,7 +173,7 @@
     if(pending||!online)return
     pending=true;error=''
     try {
-      const computer=either?'either-'+eitherId:remote?'paired':'local'
+      const computer=either?'either-'+eitherId:remote?'paired-'+data!.worker!.id:'local'
       await api('watch/'+(data?.watch?'off':(trigger==='queue'?'queue-':'')+computer),'POST')
       eitherId=''
       update(await (await api('status')).json())
@@ -219,7 +219,7 @@
     if(pending||!online)return
     pending=true;error=''
     try {
-      await api(blocked?'jobs/'+current!.name+'/cleanup':busy?'jobs/'+current!.name+'/cancel':remote?'remote/'+mode:mode==='project'?'project-check':'jobs','POST')
+      await api(blocked?'jobs/'+current!.name+'/cleanup':busy?'jobs/'+current!.name+'/cancel':remote?'remote/'+data!.worker!.id+'/'+mode:mode==='project'?'project-check':'jobs','POST')
       update(await (await api('status')).json())
     }catch(e){error=(e as Error).message}finally{pending=false}
   }

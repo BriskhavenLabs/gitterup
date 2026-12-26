@@ -25,7 +25,8 @@ pub(crate) fn guest_name() -> String {
     format!("gu-{}", suffix.to_ascii_lowercase())
 }
 
-fn valid(name: &str) -> bool {
+/// Check a generated guest name before using it in a path. No I/O or errors.
+pub(crate) fn valid(name: &str) -> bool {
     name.strip_prefix("gu-").is_some_and(|id| match id.len() {
         24 => id.bytes().all(|b| b.is_ascii_hexdigit()),
         20 => id

@@ -127,7 +127,7 @@ try{
     return s.worker?.online && s.worker.id
   },30)
   await api('projects/computers','POST',{previous:(await api()).allowed,next:{local:false,worker:peer}})
-  const first=await api('remote/check','POST')
+  const first=await api('remote/'+peer+'/check','POST')
   assert.equal(first.worker_id,peer)
   await until('prepared machine',async()=>{
     const job=(await api()).jobs[0]
@@ -163,7 +163,7 @@ try{
   assert.equal(original.result,'error')
   await verify(original,'cancelled')
   console.log('Reconciled original run',original.run_id)
-  const second=await api('remote/check','POST')
+  const second=await api('remote/'+peer+'/check','POST')
   const done=await until('new machine check',async()=>{
     const s=await api()
     return s.jobs[0].finished && !s.occupancy[peer] && s

@@ -58,9 +58,11 @@ try{
   assert.equal((await done)[0],0)
   agent=launch('agent')
   await page.getByText(/Connected. Allow this computer/).waitFor()
-  assert.equal((await first.api('remote/check','POST')).status,409)
+  const peer=(await (await first.api('status')).json()).worker.id
+  assert.equal((await first.api('remote/'+peer+'/check','POST')).status,409)
   await button('Allow for this project').click()
   await page.getByText('Connected. Allowed to run checks for '+first.state.project+'.').waitFor()
+  assert.equal((await first.api('remote/'+crypto.randomUUID()+'/check','POST')).status,409)
   assert.equal(await page.getByLabel('Run on').count(),0)
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
   console.log('Native worker connected. Local execution rejected.')
@@ -81,6 +83,9 @@ try{
   const machines=(...args)=>compose('exec','-T','manager','gitterup','--data','/data','machines',...args)
   const id=before.worker.id
   assert.ok(machines('list').includes(id))
+  const submit=on=>compose('exec','-T','manager','gitterup','--data','/data','run','--live','--on',on)
+  assert.throws(()=>submit('local'),err=>String(err.stderr).includes('requires a paired computer'))
+  assert.throws(()=>submit(crypto.randomUUID()),err=>String(err.stderr).includes('exact ID'))
   const exited=once(agent,'exit')
   agent.kill()
   await exited
@@ -95,6 +100,10 @@ try{
   assert.equal((await first.api('status')).status,401)
   assert.equal(next.state.worker.id,before.worker.id)
   assert.deepEqual(next.state.paused,[id])
+  for(let i=0;i<120&&!(await (await next.api("status")).json()).worker.online;i++)await wait(250)
+  assert.ok((await (await next.api("status")).json()).worker.online)
+  assert.throws(()=>submit('paired'),err=>String(err.stderr).includes('Resume this computer'))
+  assert.deepEqual((await (await next.api('status')).json()).jobs,before.jobs)
   assert.ok(machines('resume',id).includes('resumed'))
   assert.ok(!machines('list').includes('paused'))
   console.log('Offline drain refused completion, reconnection drained, pause survived restart and resume worked.')

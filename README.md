@@ -182,7 +182,22 @@ The short report shows the project, computer availability, automatic checks, wai
 
 This command reads the local dashboard through its private session. It needs no GitHub sign-in and starts no work. Use the dashboard for setup, recent results and actions. Plain `gitterup status` still prints saved job history as JSON for the configured project.
 
-For terminal use, stop the idle dashboard service and run `gitterup run` from the build directory. Use `status` to inspect recent runs or `recover` after an interrupted check. Recovery reconciles the existing job without dispatching it again. Restarting the manager also runs recovery for the configured project.
+### Start a check from the terminal
+
+Leave the desktop manager running. Use `gitterup run --live` for a machine check, or run the latest trusted default branch with the following command.
+
+```sh
+gitterup --selected example/site run --live --scenario project --on paired
+```
+
+Replace the example with a project from `gitterup repos list`. Choose a project explicitly when several are connected. A single configured `GITTERUP_PROJECT` also selects it. The terminal uses the local dashboard session and needs no separate GitHub sign-in. Inside Compose use `docker compose exec -T manager gitterup --data /data run --live`.
+
+- Choose `--on local`, `--on paired`, or the exact ID from `gitterup machines list`. Without a choice a build-capable manager uses itself and a dedicated manager uses the paired computer.
+- Choose `--on either` to permit both computers for one check. It prefers the paired computer and can use the local one when available. The project must allow both.
+- Press **Ctrl+C** to request cancellation and wait for cleanup. If the connection drops, check `gitterup status --live` before trying again. The manager owns the work and can finish it after the terminal closes.
+- Progress goes to standard error. The final job record goes to standard output as JSON. Only a successful job with verified cleanup exits zero. Keep the record private.
+
+For standalone testing with the service stopped, use `gitterup run` from the build directory. Use `status` to inspect recent runs or `recover` after an interrupted check. Recovery reconciles the existing job without dispatching it again. Restarting the manager also runs recovery for the configured project.
 
 ### Pause a build computer for maintenance
 
@@ -305,7 +320,7 @@ npm test
 
 Only use trusted code, dependencies and contributors. The test script can run arbitrary commands in the disposable guest. Keep credentials and deployment steps out of tests. **Machine check** tests the computer without checking out your source. GitterUp uses its own [test script](.gitterup/check.sh) to build the interface and test the manager.
 
-Run `gitterup run --scenario project` for the terminal equivalent. The manager verifies the workflow file, dispatched revision, job count, runner name and registration ID before reporting success. These are result checks. Restrict access to trusted repositories and collaborators before execution.
+Run `gitterup run --live --scenario project` through the running manager. The manager verifies the workflow file, dispatched revision, job count, runner name and registration ID before reporting success. These are result checks. Restrict access to trusted repositories and collaborators before execution.
 
 ## Try a second Mac
 

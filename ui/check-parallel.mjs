@@ -69,7 +69,7 @@ try{
     return job
   }
   const local=await setup('local'),paired=await setup(either?'local':'paired')
-  const b=await start(paired,'/api/remote/project')
+  const b=await start(paired,'/api/remote/'+initial.worker.id+'/project')
   const a=await start(local,'/api/project-check')
   assert.equal(a.worker_id,null)
   assert.equal(b.worker_id,initial.worker.id)

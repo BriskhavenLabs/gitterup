@@ -100,6 +100,7 @@ impl Manager {
             Target::Paired => {
                 self.require_allowed(false, self.computers.worker().map(|worker| worker.id))
             }
+            Target::Worker(id) => self.require_allowed(false, Some(*id)),
             Target::Either(id) => self.require_allowed(true, Some(*id)),
         }
     }
@@ -121,6 +122,30 @@ mod tests {
             Some(Link::reported(id, true, 40, false)),
             None,
         );
+    }
+
+    #[tokio::test]
+    async fn replacement_cannot_receive_requests_for_an_earlier_pairing() {
+        let mut m = fixture();
+        let old = Uuid::new_v4();
+        let new = Uuid::new_v4();
+        pair(&mut m, new);
+        m.set_allowed(Allowed {
+            local: false,
+            worker: Some(new),
+        })
+        .unwrap();
+        assert!(
+            m.reserve(Scenario::Check, Target::Worker(old), None)
+                .is_err()
+        );
+        assert!(m.enable(Target::Worker(old), false).await.is_err());
+        assert!(m.jobs().unwrap().is_empty());
+        assert!(m.watch().unwrap().is_none());
+        let (job, _) = m
+            .reserve(Scenario::Check, Target::Worker(new), None)
+            .unwrap();
+        assert_eq!(job.worker_id, Some(new));
     }
 
     #[tokio::test]

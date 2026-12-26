@@ -111,7 +111,7 @@ impl Manager {
     /// target, changed workflow, existing watch or concurrent job.
     pub(crate) async fn enable(&self, target: Target, queue: bool) -> Result<()> {
         ensure!(
-            matches!(target, Target::Paired) || !self.manager_only,
+            matches!(target, Target::Paired | Target::Worker(_)) || !self.manager_only,
             "Choose a paired computer"
         );
         self.require_checks()?;

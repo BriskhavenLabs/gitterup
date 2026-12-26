@@ -54,8 +54,8 @@ try {
         return route.fulfill({json:placed})
       }
       if(path==='/api/watch/queue-either-worker-1')state.watch={branch:'main',computer:'Build Mac or this computer',worker:worker.id,queue:true,either:true}
-      if(path==='/api/watch/paired')state.watch={branch:'main',computer:worker.name,worker:worker.id}
-      if(path==='/api/watch/queue-paired')state.watch={queue:true,branch:'main',computer:worker.name}
+      if(path==='/api/watch/paired-worker-1')state.watch={branch:'main',computer:worker.name,worker:worker.id}
+      if(path==='/api/watch/queue-paired-worker-1')state.watch={queue:true,branch:'main',computer:worker.name}
       if(path==='/api/watch/off')state.watch=null
       await route.fulfill({status:204})
     })
@@ -150,7 +150,7 @@ try {
     assert.ok(await button('Machine check').isDisabled())
     await button('Turn off').click()
     await button('Turn off').waitFor({state:'detached'})
-    assert.deepEqual(calls,['/api/watch/queue-either-worker-1','/api/watch/off','/api/watch/queue-paired','/api/watch/off','/api/watch/paired','/api/watch/off'])
+    assert.deepEqual(calls,['/api/watch/queue-either-worker-1','/api/watch/off','/api/watch/queue-paired-worker-1','/api/watch/off','/api/watch/paired-worker-1','/api/watch/off'])
     await button('Stop check').waitFor()
     assert.equal(await button('Test project on either computer').count(),0)
     const local={...job,name:'local-job',scenario:'check',started:124,worker_id:null,worker_name:null,stage:'running',automatic:false}

@@ -154,9 +154,9 @@ async fn project(axum::Extension(app): axum::Extension<App>) -> Result<Json<Job>
 }
 async fn remote(
     axum::Extension(app): axum::Extension<App>,
-    Path(kind): Path<String>,
+    Path((id, kind)): Path<(uuid::Uuid, String)>,
 ) -> Result<Json<Job>, Error> {
-    begin(app, manual_kind(&kind)?, Target::Paired)
+    begin(app, manual_kind(&kind)?, Target::Worker(id))
 }
 async fn either(
     axum::Extension(app): axum::Extension<App>,
@@ -247,7 +247,11 @@ async fn watch(
     let name = target.strip_prefix("queue-").unwrap_or(&target);
     let choice = match name {
         "local" => Target::Local,
-        "paired" => Target::Paired,
+        name if name.starts_with("paired-") => Target::Worker(
+            name[7..]
+                .parse()
+                .map_err(|_| (StatusCode::BAD_REQUEST, "Unknown computer".into()))?,
+        ),
         _ => {
             let id = name
                 .strip_prefix("either-")
@@ -522,7 +526,7 @@ fn routes(app: App) -> Router {
         .route("/api/image/{action}", post(change_image))
         .route("/api/status", get(state))
         .route("/api/events", get(events))
-        .route("/api/remote/{kind}", post(remote))
+        .route("/api/remote/{id}/{kind}", post(remote))
         .route("/api/either/{id}/{kind}", post(either))
         .route("/api/waiting/{kind}", post(enqueue))
         .route("/api/waiting/{id}/cancel", post(unqueue))

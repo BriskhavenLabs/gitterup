@@ -86,6 +86,12 @@ enum Action {
     Run {
         #[arg(long, value_enum, default_value = "check")]
         scenario: Scenario,
+        /// Submit one check through the running manager and wait for cleanup.
+        #[arg(long)]
+        live: bool,
+        /// Choose local, paired, either or a paired machine ID with --live.
+        #[arg(long, requires = "live")]
+        on: Option<String>,
     },
     /// Start the local dashboard.
     Serve {
@@ -214,6 +220,7 @@ impl Job {
 pub(crate) enum Target {
     Local,
     Paired,
+    Worker(Uuid),
     Either(Uuid),
 }
 
@@ -400,7 +407,7 @@ impl Manager {
         waiting: Option<&waiting::Waiting>,
     ) -> Result<(Job, tokio::sync::watch::Receiver<bool>)> {
         ensure!(
-            matches!(target, Target::Paired) || !self.manager_only,
+            matches!(target, Target::Paired | Target::Worker(_)) || !self.manager_only,
             "Choose a paired computer"
         );
         // Hold through persistence. The updater takes the exclusive lock before
@@ -414,7 +421,7 @@ impl Manager {
         self.require_checks()?;
         self.require_target(&target)?;
         let remote = match target {
-            Target::Paired => true,
+            Target::Worker(_) | Target::Paired => true,
             Target::Local => false,
             Target::Either(id) => {
                 self.available_target(id, link::Capacity::current(false).available(), &lock)?
@@ -1001,6 +1008,23 @@ async fn main() -> Result<()> {
         .data
         .or_else(|| dirs::data_local_dir().map(|p| p.join("gitterup")))
         .context("Choose a data directory")?;
+    if let Action::Run {
+        scenario,
+        live: true,
+        ref on,
+    } = opts.command
+    {
+        let selected = opts.selected.as_deref();
+        ensure!(
+            opts.project.is_empty()
+                || selected.is_none_or(|name| opts.project.split(',').any(|p| p.trim() == name)),
+            "The selected project must match the configured project list."
+        );
+        let project = selected.or_else(|| {
+            (!opts.project.is_empty() && !opts.project.contains(',')).then_some(opts.project.trim())
+        });
+        return live::run::submit(&root, project, scenario, on.as_deref()).await;
+    }
     if let Action::Repos { action } = opts.command {
         return live::repos::run(&root, opts.selected.as_deref(), action).await;
     }
@@ -1172,7 +1196,7 @@ async fn main() -> Result<()> {
             m.gh.inspect(Scenario::Check).await?;
             println!("Ready for a private Linux machine check.");
         }
-        Action::Run { scenario } => {
+        Action::Run { scenario, .. } => {
             m.recover().await?;
             let (j, s) = m.start(scenario, false)?;
             let name = j.name.clone();
