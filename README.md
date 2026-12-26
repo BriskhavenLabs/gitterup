@@ -180,6 +180,10 @@ If the paired computer goes offline during a check, keep the manager running. Af
 
 Use `gitterup status --live` on the Mac running the desktop manager. If you built from source, use `./target/release/gitterup status --live`. For Docker Compose, run `docker compose exec -T manager gitterup --data /data status --live` from the stack folder.
 
+**Find problems quickly.** With several projects connected, click the number that need attention to see just those projects. Open one to review its checks. The list flags a failed or interrupted last project test, problems saving results or cleaning up, and warnings about automatic checks. A machine diagnostic does not replace a project test result.
+
+Run `gitterup alerts` for the same report from the running manager, or `gitterup --selected example/site alerts` for one project. Add `--check` after `alerts` in scripts. Exit code 3 means attention is needed, 0 means the report is clear, and 1 means the manager could not provide the report. These are local snapshots. They do not fetch GitHub changes or send notifications.
+
 **Local job time** measures the GitHub job on its assigned computer, from job start to completion. It includes the runner’s own setup and final steps. Expand a row in **Recent checks** to compare it with the full check duration, which also covers waiting, preparing the computer and cleaning up. The total adds the job seconds for the finished checks shown in this project, including failed and cancelled jobs with verified timing. Overlapping jobs count separately. Older checks or jobs without valid timestamps are excluded. This measures usage, not billed minutes or savings.
 
 The short report shows the project, computer availability, automatic checks, waiting requests, active work and the latest result. A successful build can still need cleanup. If multiple projects are connected, the report defaults to the dashboard’s first project. Use `gitterup --selected example/site status --live` to choose another. Replace `example/site` with the name shown in the dashboard.

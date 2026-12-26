@@ -2,6 +2,7 @@ export type RequestTarget = {local:boolean; worker:string|null}
 export type Summary = {
   name:string
   disabled:boolean
+  alerts?:string[]
   warning:boolean
   waiting:RequestTarget|null
   last:{result:'passed'|'failed'|'stopped'|'interrupted';worker:string|null}|null
@@ -46,6 +47,7 @@ export function waitReason(request:RequestTarget,data:Computers):string{
  * automatic check warning. No external state or errors.
  */
 export function attention(item:Summary):boolean{
+  if(item.alerts)return item.alerts.length>0
   return item.warning || item.work.some(w=>['blocked','saving','reconnect'].includes(w.stage))
     || item.last?.result==='failed' || item.last?.result==='interrupted'
 }

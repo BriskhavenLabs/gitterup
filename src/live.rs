@@ -11,6 +11,7 @@ use std::{collections::HashMap, path::Path, time::Duration};
 struct Summary {
     project: String,
     projects: Vec<String>,
+    overview: Option<Vec<ProjectAlerts>>,
     manager_only: bool,
     allowed: Option<crate::placement::Allowed>,
     checks_disabled: bool,
@@ -23,6 +24,11 @@ struct Summary {
     waiting: Option<serde::de::IgnoredAny>,
     jobs: Vec<crate::Job>,
     recovering: Vec<String>,
+}
+#[derive(Deserialize)]
+struct ProjectAlerts {
+    name: String,
+    alerts: Option<Vec<String>>,
 }
 #[derive(Deserialize)]
 struct Worker {
@@ -207,6 +213,47 @@ pub(crate) async fn show(root: &Path, selected: Option<&str>) -> Result<()> {
         println!("{line}");
     }
     Ok(())
+}
+
+/// Print current alerts from the running manager at root for one selected project
+/// or all connected projects. Return whether any need attention. Fail if the
+/// session is unavailable or the manager cannot report every requested project.
+pub(crate) async fn alerts(root: &Path, selected: Option<&str>) -> Result<bool> {
+    let state = Session::open(root)?.read(selected).await?;
+    let overview = state
+        .overview
+        .context("Update the manager to read project alerts")?;
+    ensure!(
+        !state.projects.is_empty()
+            && state.projects.iter().eq(overview.iter().map(|p| &p.name))
+            && selected.is_none_or(|s| state.projects.iter().any(|p| p == s)),
+        "Incomplete project list. Update the manager to read alerts."
+    );
+    let mut lines = Vec::new();
+    for p in overview {
+        if selected.is_some_and(|s| s != p.name) {
+            continue;
+        }
+        let messages = p
+            .alerts
+            .context("Update the manager to read project alerts")?;
+        if !messages.is_empty() {
+            let reasons = messages
+                .iter()
+                .map(|s| text(s))
+                .collect::<Vec<_>>()
+                .join(" · ");
+            lines.push(format!("{} · {reasons}", text(&p.name)));
+        }
+    }
+    if lines.is_empty() {
+        println!("No projects need attention.");
+        return Ok(false);
+    }
+    for line in lines {
+        println!("{line}");
+    }
+    Ok(true)
 }
 
 struct Session {

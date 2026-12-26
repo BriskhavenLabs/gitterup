@@ -62,6 +62,23 @@ def _measure(root, names, manager, start):
         assert sum(item["last"]["result"] == "failed" for item in state["overview"]) == 50
         assert len(state["jobs"]) == 50
         assert all(job["project"] == project for job in state["jobs"])
+    def alerts(*args):
+        return subprocess.run(
+            ["target/release/gitterup", "--data", str(root), *args, "alerts", "--check"],
+            capture_output=True, text=True, timeout=10
+        )
+
+    all_projects = alerts()
+    assert all_projects.returncode == 3, all_projects.stderr
+    assert all_projects.stdout.splitlines() == [
+        f"{name} · Last project test failed" for name in names[::10]
+    ]
+    selected = alerts("--selected", names[10])
+    assert selected.returncode == 3
+    assert selected.stdout.strip() == f"{names[10]} · Last project test failed"
+    clean = alerts("--selected", names[1])
+    assert clean.returncode == 0 and clean.stdout.strip() == "No projects need attention."
+    assert alerts("--selected", "example/unconnected").returncode == 1
     print(
         f"500 projects, 50,000 jobs, 25 reads. Median {statistics.median(times):.1f} ms, "
         f"max {max(times):.1f} ms, last response {len(data) // 1024} KiB"

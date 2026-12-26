@@ -12,6 +12,7 @@ pub(super) struct Project {
     waiting: Option<Request>,
     last: Option<Outcome>,
     work: Vec<Work>,
+    alerts: Vec<&'static str>,
 }
 
 impl Project {
@@ -60,7 +61,7 @@ ORDER BY p.key,active.rowid DESC";
 /// Summarize the supplied catalog in its existing order. Overlay in-memory
 /// recovery and save states. Propagate database and malformed record errors.
 pub(super) fn read(catalog: &[Manager], reservations: &Active) -> anyhow::Result<Vec<Project>> {
-    if catalog.len() < 2 {
+    if catalog.is_empty() {
         return Ok(Vec::new());
     }
     let keys = catalog.iter().map(Manager::storage_key).collect::<Vec<_>>();
@@ -104,6 +105,7 @@ pub(super) fn read(catalog: &[Manager], reservations: &Active) -> anyhow::Result
                 waiting,
                 last,
                 work: Vec::new(),
+                alerts: Vec::new(),
             });
         }
         if let Some(name) = row.get::<_, Option<String>>(7)? {
@@ -126,6 +128,28 @@ pub(super) fn read(catalog: &[Manager], reservations: &Active) -> anyhow::Result
                 _ => "preparing",
             };
             projects[i].work.push(Work { worker, stage });
+        }
+    }
+    // Send only fixed messages, never a workflow's output or a raw API error.
+    for project in &mut projects {
+        for item in &project.work {
+            let message = match item.stage {
+                "saving" => "Cannot save a result",
+                "blocked" => "Cleanup needs attention",
+                "reconnect" => "Reconnect the computer to finish cleanup",
+                _ => continue,
+            };
+            if !project.alerts.contains(&message) {
+                project.alerts.push(message);
+            }
+        }
+        if project.warning {
+            project.alerts.push("Review automatic checks");
+        }
+        match project.last.as_ref().map(|last| last.result) {
+            Some("failed") => project.alerts.push("Last project test failed"),
+            Some("interrupted") => project.alerts.push("Last project test was interrupted"),
+            _ => (),
         }
     }
     Ok(projects)
@@ -161,6 +185,10 @@ mod tests {
         let overview = read(&catalog, &m.active).unwrap();
         assert_eq!(overview[0].last.as_ref().unwrap().result, "failed");
         assert!(overview[1].last.is_none());
+        assert_eq!(overview[0].alerts, ["Last project test failed"]);
+        assert!(overview[1].alerts.is_empty());
+        let single = read(&catalog[..1], &m.active).unwrap();
+        assert_eq!(single[0].alerts, overview[0].alerts);
         let history = m.jobs().unwrap();
         assert_eq!(history.len(), 51);
         assert_eq!(history.last().unwrap().name, job.name);
@@ -217,6 +245,14 @@ mod tests {
         assert_eq!(row.work[0].worker, remote.worker_id);
         assert_eq!(row.work[1].stage, "saving");
         assert!(row.warning && row.waiting_here());
+        assert_eq!(
+            row.alerts,
+            [
+                "Reconnect the computer to finish cleanup",
+                "Cannot save a result",
+                "Review automatic checks"
+            ]
+        );
         assert!(list[1].work.is_empty() && !list[1].warning && !list[1].waiting_here());
         assert!(!serde_json::to_string(&list).unwrap().contains("private"));
         m.release(&local);

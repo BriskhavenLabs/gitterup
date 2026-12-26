@@ -119,6 +119,12 @@ enum Action {
         #[command(subcommand)]
         action: live::machines::Action,
     },
+    /// List projects needing attention on this manager. Use --selected to limit the report.
+    Alerts {
+        /// Exit with code 3 if any project needs attention.
+        #[arg(long)]
+        check: bool,
+    },
     /// Show recent jobs without connecting to GitHub.
     Status {
         /// Read a short summary from the running desktop or Compose manager instead.
@@ -1034,6 +1040,13 @@ async fn main() -> Result<()> {
         });
         return live::run::submit(&root, project, scenario, on.as_deref()).await;
     }
+    if let Action::Alerts { check } = opts.command {
+        let found = live::alerts(&root, opts.selected.as_deref()).await?;
+        if check && found {
+            std::process::exit(3);
+        }
+        return Ok(());
+    }
     if let Action::Repos { action } = opts.command {
         return live::repos::run(&root, opts.selected.as_deref(), action).await;
     }
@@ -1191,6 +1204,7 @@ async fn main() -> Result<()> {
         | Action::Connect { .. }
         | Action::Image { .. }
         | Action::Init
+        | Action::Alerts { .. }
         | Action::Repos { .. }
         | Action::Machines { .. }
         | Action::Worker => unreachable!(),

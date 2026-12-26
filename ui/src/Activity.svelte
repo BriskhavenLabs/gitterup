@@ -22,14 +22,16 @@
 </script>
 
 <section aria-label="Project overview">
-  <button class="toggle" aria-expanded={expanded} onclick={()=>expanded=!expanded}>
+  <div class="toggle">
     <Activity size={17}/>
     <strong>{items.length} projects</strong>
-    {#if counts['Needs attention']}<span class="issue">{counts['Needs attention']} need{counts['Needs attention']===1?'s':''} attention</span>{/if}
+    {#if counts['Needs attention']}
+      <button class="issue" onclick={()=>{search='';filter='Needs attention';expanded=true}}>{counts['Needs attention']} need{counts['Needs attention']===1?'s':''} attention</button>
+    {/if}
     {#if counts.Active}<span>{counts.Active} active</span>{/if}
     {#if counts.Waiting}<span>{counts.Waiting} waiting</span>{/if}
-    <span class="end">{expanded?'Hide':'View all'}<ChevronDown size={16}/></span>
-  </button>
+    <button class="end" aria-expanded={expanded} onclick={()=>{expanded=!expanded;if(expanded){filter='All';search=''}}}>{expanded?'Hide':'View all'}<ChevronDown size={16}/></button>
+  </div>
   {#if expanded}
     <div class="controls">
       <input type="search" bind:value={search} placeholder="Find a project or organization" aria-label="Find a project or organization"/>
@@ -69,6 +71,9 @@
   button:hover{background:#edf2ed}
   .toggle,.controls{display:flex;flex-wrap:wrap;gap:6px 14px;padding:12px 16px;align-items:center;justify-content:flex-start}
   .end,.name{display:flex;align-items:center;gap:6px;font-weight:750}
+  .toggle{font-size:14px;padding-block:6px}
+  .toggle button{width:auto;padding:8px 4px;border-radius:6px}
+  .toggle button.issue{text-decoration:underline;text-underline-offset:3px}
   .end{margin-left:auto}
   .issue{color:#a03416;font-weight:700}
   .controls{padding-top:4px}
