@@ -2,6 +2,7 @@
 pub(crate) mod inventory;
 mod issue;
 mod migration;
+mod test_plan;
 pub(crate) use issue::Issue;
 pub(crate) mod queue;
 use crate::{Job, Scenario};
@@ -257,6 +258,9 @@ impl Github {
     ) -> Result<Value> {
         let (file, source) = workflow(scenario);
         match self.inspect_for(scenario, expected).await {
+            Ok((_, revision, _)) if scenario == Scenario::Project => {
+                self.test_plan(&revision).await
+            }
             Ok(_) => Ok(json!({"state":"ready"})),
             Err(error) => match error.downcast_ref::<WorkflowIssue>() {
                 Some(WorkflowIssue::Missing(branch)) => Ok(json!({
@@ -676,6 +680,14 @@ async fn preview_project_tests_without_writing_or_dispatching() {
         let routes=Router::new()
             .route("/",get(||async {Json(json!({"private":true,"fork":false,"archived":false,"default_branch":"release/test","id":12}))}))
             .route("/commits/HEAD",get(||async {Json(json!({"sha":"abc"}))}))
+            .route("/git/trees/abc", get(||async {Json(json!({"truncated":false,"tree":[
+                {"path":"package.json","mode":"100644","type":"blob","size":50},
+                {"path":"package-lock.json","mode":"100644","type":"blob","size":90}
+            ]}))}))
+            .route("/contents/package.json", get(|uri:axum::http::Uri|async move {
+                assert_eq!(uri.query(),Some("ref=abc"));
+                r#"{"scripts":{"test":"private command"}}"#
+            }))
             .route(&format!("/contents/.github/workflows/{file}"),get(move |uri:axum::http::Uri| async move {
                 assert_eq!(uri.query(),Some("ref=abc"));
                 (status,contents)
@@ -694,6 +706,9 @@ async fn preview_project_tests_without_writing_or_dispatching() {
         }
         let preview = result.unwrap();
         assert_eq!(preview["state"], expected);
+        if expected == "ready" {
+            assert_eq!(preview, json!({"state":"ready","plan":"npm"}));
+        }
         if expected == "missing" {
             let editor = reqwest::Url::parse(preview["editor"].as_str().unwrap()).unwrap();
             assert_eq!(editor.host_str(), Some("github.com"));

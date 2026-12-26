@@ -315,8 +315,10 @@ For the development check, build the release manager first, then run `cargo test
 Choose **Project code** to check the latest code on the default branch. GitterUp checks for a small [workflow file](.github/workflows/gitterup-project.yml) that tells GitHub how to start the tests.
 
 1. If the file is missing, choose **Review on GitHub**. Review the contents and save the proposed file using your usual review process. If the editor is empty, copy the file from **Preview the test file**. If a different file exists, compare it first. GitterUp cannot write or replace files on GitHub.
-2. Once the file is on the default branch, choose **Check again**.
+2. Once the file is on the default branch, choose **Check again**. The dashboard looks for a nonempty test script first. Otherwise it checks the npm files and looks for a test command. If anything is missing, follow the guidance and check again. You can still test the computer separately.
 3. Choose **Test project**. A new Ubuntu computer downloads the source and runs the tests. The dashboard shows the result and a link to GitHub.
+
+This preview reads file names and sizes at one revision. For npm it also reads a regular package.json up to 1 MiB. It never runs commands, saves changes or returns the commands to the dashboard. The preview is guidance when choosing **Project code**. Automatic checks and terminal runs still use the workflow directly. New commits, dependencies and test failures can change the outcome.
 
 For an npm project with `package.json`, `package-lock.json` and a test script in the root, the workflow runs `npm ci` and `npm test` with Node.js 26. For other projects, add a Bash script at `.gitterup/check.sh`. That script takes priority and runs from the root. Install any additional tools it needs and return a nonzero exit code on failure. For example, a project with its npm package under `web/` can use this script.
 

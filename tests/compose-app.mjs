@@ -49,6 +49,8 @@ function fixture(){
     assert.equal(req.method,'GET')
     const base='/repos/'+project
     if(path===base)return json(repository)
+    if(path===base+'/git/trees/revision')return json({truncated:false,tree:[{path:'.gitterup',type:'tree',sha:'a'.repeat(40)}]})
+    if(path===base+'/git/trees/'+'a'.repeat(40))return json({truncated:false,tree:[{path:'check.sh',type:'blob',mode:'100644',size:42}]})
     if(path===base+'/commits/HEAD')return json({sha:'revision'})
     if(path===base+'/contents/.github/workflows?ref=revision'){
       if(existsSync('/tmp/legacy'))return json(['gitterup-check.yml','old build.yaml'].map(name=>({name,type:'file',size:4000})))
@@ -111,7 +113,7 @@ async function visit(service){
       assert.doesNotMatch(denied.body,/private test response|access_tokens|installations\//)
       assert.deepEqual(JSON.parse((await call('/api/status')).body).jobs,[])
     }else{
-      assert.equal(JSON.parse((await call('/api/project-setup')).body).state,'ready')
+      assert.deepEqual(JSON.parse((await call('/api/project-setup')).body),{state:'ready',plan:'script'})
       const review=JSON.parse((await call('/api/workflows')).body)
       assert.deepEqual(review.jobs.map(j=>j.state),['Compatible','Compatible','Needs changes'])
       assert.equal(review.remaining,0)

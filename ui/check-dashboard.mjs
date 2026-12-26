@@ -102,8 +102,18 @@ try {
     await button('Check again').click()
     await page.getByRole('heading',{name:'Review your test setup'}).waitFor()
     assert.equal(await page.getByRole('link',{name:'Review on GitHub'}).count(),0)
-    review={state:'ready'}
+    review={state:'tests_missing',message:'Ask the maintainer to add package-lock.json.'}
     await button('Check again').click()
+    await page.getByText(review.message).waitFor()
+    assert.equal(await button('Test project').count(),0)
+    assert.equal(await page.getByRole('link',{name:'Review on GitHub'}).count(),0)
+    review={state:'ready',plan:'npm'}
+    await button('Check again').click()
+    await page.getByText(/Found npm tests/).waitFor()
+    review={state:'ready',plan:'script'}
+    await button('Project code').click()
+    await page.getByText(/Found the project’s own test instructions/).waitFor()
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
     await page.getByLabel('Run automatically').selectOption('queue')
     const either=page.getByLabel('Use either computer')
     assert.equal(await either.isChecked(),false)

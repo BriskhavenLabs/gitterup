@@ -13,7 +13,11 @@
   {#if info.state==='loading'}
     <h1>Checking {project}…</h1>
   {:else}
-    {#if info.state==='error'}
+    {#if info.state==='tests_missing'}
+      <h1>Set up tests for {project}</h1>
+      <p>{info.message}</p>
+      <p>After the change is saved on GitHub, choose Check again. You can still run a machine check without testing project code.</p>
+    {:else if info.state==='error'}
       <h1>Couldn’t check the test setup</h1>
       <p>{info.message}</p>
     {:else}

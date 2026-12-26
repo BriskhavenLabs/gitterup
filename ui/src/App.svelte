@@ -47,13 +47,19 @@
   let pending=$state(false)
   let selected=$state<'check'|'project'|null>(null)
   let setup=$state<import('svelte').ComponentProps<typeof ProjectSetup>['info']|null>(null)
+  let testPlan=$state<'npm'|'script'|null>(null)
+  let inspection=0
   async function inspectProject(){
+    const request=++inspection
+    testPlan=null
     selected='project'
     setup={state:'loading'}
     try{
       const result=await (await api('project-setup')).json()
+      if(request!==inspection)return
+      if(result.state==='ready')testPlan=result.plan??null
       setup=result.state==='ready'?null:result
-    }catch(e){setup={state:'error',message:(e as Error).message}}
+    }catch(e){if(request===inspection)setup={state:'error',message:(e as Error).message}}
   }
   let target=$state<string|null>(null)
   function chooseComputer(id:string){
@@ -306,6 +312,9 @@
         <p class="outcome">{outcome(current)}</p>
       {/if}
       <p>{caption}</p>
+      {#if project && testPlan && !activeJob && permitted}
+        <p class="plan">{testPlan==='script'?'Found the project’s own test instructions in .gitterup/check.sh.':'Found npm tests. The computer will install dependencies with npm ci and run npm test.'}</p>
+      {/if}
       {#if current && !busy}
         <div class="result-info">
           {#if current.cleanup==='clean'}<span><ShieldCheck size={16}/> {current.no_cleanup?'No cleanup needed':'Cleanup verified'}</span>{/if}
@@ -468,6 +477,7 @@
 </div>
 
 <style>
+  .plan {font-size:14px;overflow-wrap:anywhere}
   .usage {font-size:14px;color:#374f42;margin:0 0 14px}
   .switch {background:none;color:#1f5845;font-size:14px;font-weight:650;text-align:left;margin:0;padding:12px 0;box-shadow:none;overflow-wrap:anywhere}
   .switch:hover {text-decoration:underline}
