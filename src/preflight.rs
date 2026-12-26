@@ -14,7 +14,6 @@ struct Report {
     free: u64,
     virtualization: bool,
     lima: bool,
-    brew: bool,
     qemu: bool,
     firmware: bool,
     template: bool,
@@ -51,8 +50,6 @@ impl Report {
             Some(
                 "Free space on the build drive and check again. Allow 24 GiB for setup and 15 GiB for later checks.",
             )
-        } else if !self.lima && !self.brew {
-            Some("Install Lima to run Linux on this Mac, then check again.")
         } else {
             None
         }
@@ -102,7 +99,11 @@ async fn available(tool: &str) -> bool {
 }
 
 async fn inspect() -> Result<Report> {
-    let lima = available("limactl").await;
+    let lima = machine::lima()
+        .arg("--version")
+        .status()
+        .await
+        .is_ok_and(|status| status.success());
     let linux = cfg!(all(
         target_os = "linux",
         any(target_arch = "x86_64", target_arch = "aarch64")
@@ -156,7 +157,6 @@ async fn inspect() -> Result<Report> {
             .await
             && available("qemu-img").await,
         lima,
-        brew: Path::new("/opt/homebrew/bin/brew").is_file(),
         template: lima && machine::has_base().await?,
         issue: None,
     };
@@ -168,8 +168,8 @@ async fn inspect() -> Result<Report> {
     Ok(report)
 }
 
-/// Report hardware and prerequisites as JSON. With consent, install missing Lima through
-/// Homebrew and test the build image. Return an error for failed setup or incomplete cleanup.
+/// Report hardware and prerequisites as JSON. With consent, install a private copy of Lima on
+/// Apple Silicon when missing and test the build image. Return an error for failed setup or incomplete cleanup.
 pub(crate) async fn run(root: &Path, prepare: bool) -> Result<()> {
     // An interrupted download can itself be the reason the drive is too full.
     if prepare {
@@ -185,17 +185,9 @@ pub(crate) async fn run(root: &Path, prepare: bool) -> Result<()> {
     if let Some(reason) = report.issue {
         anyhow::bail!(reason)
     }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     if !report.lima {
-        let status = Command::new("/opt/homebrew/bin/brew")
-            .env("HOMEBREW_NO_AUTO_UPDATE", "1")
-            .env("HOMEBREW_NO_INSTALL_CLEANUP", "1")
-            .args(["install", "lima"])
-            .status()
-            .await?;
-        ensure!(
-            status.success(),
-            "Lima could not be installed. Check your connection and retry."
-        );
+        crate::mac_lima::install(root).await?;
     }
     prepare_image(root, false).await
 }
@@ -289,7 +281,6 @@ mod tests {
             free: 28,
             virtualization: false,
             lima: false,
-            brew: false,
             qemu: false,
             firmware: false,
             template: false,
@@ -329,7 +320,6 @@ mod tests {
             free: 20,
             virtualization: true,
             lima: true,
-            brew: false,
             qemu: false,
             firmware: false,
             template: false,
@@ -342,6 +332,8 @@ mod tests {
         assert!(report.issue().is_some());
         report.virtualization = true;
         report.lima = false;
-        assert!(report.issue().is_some());
+        report.template = false;
+        report.free = 24;
+        assert!(report.issue().is_none());
     }
 }

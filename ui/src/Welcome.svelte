@@ -211,7 +211,7 @@
             <button class="quiet" disabled={!!busy} onclick={manageOnly}>Manage other computers only</button>
           {/if}
         {:else}
-          <p>{report.template?'We’ll test your existing Linux image and remove the temporary copy.':(report.lima?'':'We’ll install Lima using Homebrew. ')+'We’ll download Ubuntu and the tools for GitHub checks. Allow 24 GiB of free space and several minutes.'}</p>
+          <p>{report.template?'We’ll test your existing Linux image and remove the temporary copy.':(report.lima?'':'We’ll download and verify a private copy of Lima (50 MB) for GitterUp. ')+'We’ll download Ubuntu and the tools for GitHub checks. Allow 24 GiB of free space and several minutes.'}</p>
           <p class="hint">Each check can use 3 cores and 5 GiB of memory. Your personal folders stay outside the temporary computer.</p>
           <button disabled={!!busy} onclick={prepare}>{report.template?'Verify this Mac':'Prepare this Mac'}</button>
         {/if}

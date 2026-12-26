@@ -4,6 +4,8 @@ mod github;
 mod images;
 mod link;
 mod live;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod mac_lima;
 mod machine;
 mod organizations;
 mod placement;
@@ -1170,6 +1172,8 @@ async fn main() -> Result<()> {
         return live::show(&root, opts.selected.as_deref()).await;
     }
     std::fs::create_dir_all(&root)?;
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    mac_lima::select(&root)?;
     if let Action::Image { action } = opts.command {
         return images::run(&root, &opts.image, action, None).await;
     }

@@ -7,7 +7,12 @@ use tokio::{
     time::{Duration, timeout},
 };
 
-fn lima() -> Command {
+/// Build a Lima command with GitHub credentials removed and output hidden.
+/// No arguments or errors. The caller supplies the action before launch.
+pub(crate) fn lima() -> Command {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let mut cmd = crate::mac_lima::command();
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
     let mut cmd = Command::new("limactl");
     cmd.kill_on_drop(true)
         .env_remove("GH_TOKEN")

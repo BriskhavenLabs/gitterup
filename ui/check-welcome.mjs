@@ -29,7 +29,7 @@ try{
       }
       if(action==='inspect'&&failInspection)throw Error('Inspection interrupted')
       if(action==='inspect'&&interrupted)return {cleanupPending:true,system:'Apple Silicon Mac',cores:8,memory:16,free:2,virtualization:true,template:false,lima:true,issue:'Free more space'}
-      if(action==='inspect')return {system:'Apple Silicon Mac',cores:8,memory:16,free:calls.length===1?9:80,virtualization:true,template:false,lima:false,brew:true,issue:calls.length===1?'Free more space':null}
+      if(action==='inspect')return {system:'Apple Silicon Mac',cores:8,memory:16,free:calls.length===1?9:80,virtualization:true,template:false,lima:false,issue:calls.length===1?'Free more space':null}
       if(action==='prepare'||action==='manage_only')return {connected:false,registered:false}
       if(action==='connect_link'){
         assert.equal(org,'example')
@@ -55,6 +55,7 @@ try{
     await button('Get started').click()
     await button('Check again').click()
     await verify('Prepare this Mac')
+    await page.getByText(/private copy of Lima/).waitFor()
     assert.deepEqual(calls,['inspect','inspect'])
     await button('Prepare this Mac').click()
     await button('Organization').click()

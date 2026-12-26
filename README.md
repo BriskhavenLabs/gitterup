@@ -34,7 +34,7 @@ On a new installation, choose **Advanced setup** → **Manage other computers on
 
 ## First Mac
 
-Open **GitterUp** and choose **Get started**. The app checks your Mac before downloading anything. This preview requires an Apple Silicon Mac with virtualization, at least four cores, 8 GiB of memory and 24 GiB of free space. It uses Lima to start isolated Linux computers. If Lima is missing and Homebrew is available, **Prepare this Mac** installs Lima through Homebrew. Without either tool, install Lima before continuing.
+Open **GitterUp** and choose **Get started**. The app checks your Mac before downloading anything. This preview requires an Apple Silicon Mac with virtualization, at least four cores, 8 GiB of memory and 24 GiB of free space. It uses Lima to start isolated Linux computers. If Lima is missing, **Prepare this Mac** downloads a private copy of [Lima 2.3.0](https://github.com/lima-vm/lima/releases/tag/v2.3.0) for GitterUp. It verifies the download before unpacking and checks the executable before using it. This leaves system tools alone and needs no Homebrew installation. If download or verification fails, check the connection and try again.
 
 1. Choose **Prepare this Mac** to download Ubuntu and the build tools. If you already have the default image, **Verify this Mac** tests a copy. Setup removes the temporary computer when the test ends.
 2. Choose your personal GitHub account or enter an organization name. **Open default browser** starts the private GitHub App setup. If the right GitHub account is in another browser or profile, choose **Use another browser** and **Copy setup link**. Paste it into that profile on this Mac within ten minutes. Keep the link private. During first setup, **Try again** closes the current link. Review the permissions and choose only trusted private projects for the [machine check](.github/workflows/gitterup-check.yml). If the file is missing, preview it and follow the GitHub review link beside the project name. Check the path and contents, then use the normal review process for your project. Choose **Check again and connect all selected projects** when the file is on the default branch. The app cannot save or merge that change for you.
@@ -45,7 +45,7 @@ The browser handoff and first GitHub authorization still need a complete live tr
 
 ## Build from source
 
-Use a current Rust toolchain, Node.js with npm, Lima 2.3 and an Apple Silicon Mac with virtualization enabled. Allow at least 24 GiB of free storage for setup. The default machine uses three CPU cores, 5 GiB of memory and a sparse 36 GiB disk.
+Use a current Rust toolchain, Node.js with npm and an Apple Silicon Mac with virtualization enabled. Allow at least 24 GiB of free storage for setup. The default machine uses three CPU cores, 5 GiB of memory and a sparse 36 GiB disk.
 
 ```sh
 cd ui
@@ -54,10 +54,10 @@ npm run check
 npm run build
 cd ..
 cargo build --locked --release
-./target/release/gitterup init
+./target/release/gitterup preflight --prepare
 ```
 
-Run `init` before starting the manager or worker. It prepares Ubuntu on a temporary machine, saves the finished image as `gitterup-base` and checks a disposable copy. It leaves an existing template alone. If the download fails, restore connectivity and run the same command again. Use the same data folder so a retry can finish any interrupted cleanup.
+Run `preflight --prepare` before starting the manager or worker. It uses an existing Lima installation when available. It prepares Ubuntu on a temporary machine, saves the finished image as `gitterup-base` and checks a disposable copy. It leaves an existing template alone. If the download fails, restore connectivity and run the same command again. Use the same data folder so a retry can finish any interrupted cleanup.
 
 If a previous version left an incomplete base, inspect it with `gitterup preflight --prepare` after stopping the service. This checks the existing image without replacing it. If verification fails, keep that image for inspection. Use `gitterup image update` to create and verify a separate replacement before selecting it.
 
@@ -269,6 +269,8 @@ From a terminal, follow these steps.
 The default wait is five minutes. Use `--timeout 0` after the ID to pause and check once. A timeout leaves the computer paused. Resolve outstanding work or connectivity issues and repeat the drain command. If interrupted, check `machines list` to verify the pause. The optional `--selected example/site` before `machines` changes the displayed project permissions. A pause always applies to all projects.
 
 ## Test
+
+On Apple Silicon, run `bash tests/mac-first-run.sh --live` after building the release binary to exercise the setup commands without Homebrew or Lima on the search path. Allow 24 GiB free and time for downloads. This test uses a temporary home and build drive folder. It runs preparation twice, checks that only the stopped base image remains and removes the test profile on success. It prints the location on failure. The desktop screens are tested separately.
 
 ```sh
 node tests/project-workflow.mjs
