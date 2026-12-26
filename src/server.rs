@@ -571,8 +571,9 @@ fn snapshot(app: &App) -> anyhow::Result<serde_json::Value> {
     let overview = overview::read(&catalog, &m.active)?;
     let waiting = m.waiting()?;
     let allowed = m.allowed()?;
-    let local_capacity = (allowed.local || overview.iter().any(|p| p.waiting_here()))
-        .then(|| crate::link::Capacity::current(false));
+    let local_capacity =
+        (local_image(app) || allowed.local || overview.iter().any(|p| p.waiting_here()))
+            .then(|| crate::link::Capacity::current(false));
     let workers = m
         .computers
         .workers()

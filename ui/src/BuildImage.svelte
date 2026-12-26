@@ -1,8 +1,10 @@
 <script lang="ts">
+  import {diskAdvice} from './activity'
   import {Layers,LoaderCircle} from '@lucide/svelte'
   type Info={pending:boolean;changing:boolean;current:string;previous:string|null;verified:number|null;previousVerified:number|null}
   type Review={action:'update'|'rollback'|'cleanup';info:Info}
-  let {image,online,change}:{
+  let {image,online,change,free}:{
+    free?:number
     image:{info?:Info;task?:{busy:boolean;error:string|null};error?:string}
     online:boolean
     change:(review:Review)=>Promise<void>
@@ -15,8 +17,11 @@
     return time?'Verified '+new Date(time*1000).toLocaleString():'Original installation'
   }
   let changing=$derived(image.task?.busy || image.info?.changing)
+  function short(action:Review['action']){
+    return action!=='cleanup' && free!==undefined && free<(action==='update'?24:15)
+  }
   async function apply(){
-    if(!review||pending||!online||changing)return
+    if(!review||pending||!online||changing||short(review.action))return
     message='';pending=true
     try{await change(review);review=null}
     catch(e){message=(e as Error).message}
@@ -34,6 +39,9 @@
     {#if image.info}
       <p>The build image is the starting point for each check. Running checks keep their own copy.</p>
       <p role="status">{label(image.info.verified)}</p>
+      {#if free!==undefined&&!changing&&!image.info.pending}
+        <p role="status">{free} GiB free. {diskAdvice(free)}</p>
+      {/if}
       {#if changing}
         <p role="status">Checking temporary files and machines. This can take several minutes. You can close this window.</p>
       {:else if image.info.pending}
@@ -48,14 +56,14 @@
         {/if}
         <p>Waiting and future checks will use the selected image once it passes.</p>
         <div>
-          <button disabled={!online||pending} onclick={apply}>{review.action==='update'?'Download and test':'Test and switch back'}</button>
+          <button disabled={!online||pending||short(review.action)} onclick={apply}>{review.action==='update'?'Download and test':'Test and switch back'}</button>
           <button class="quiet" disabled={pending} onclick={()=>review=null}>Cancel</button>
         </div>
       {:else}
         <div>
-          <button disabled={!online} onclick={()=>review={action:'update',info:image.info!}}>Refresh image</button>
+          <button disabled={!online||short('update')} onclick={()=>review={action:'update',info:image.info!}}>Refresh image</button>
           {#if image.info.previous}
-            <button class="quiet" disabled={!online} onclick={()=>review={action:'rollback',info:image.info!}}>Use previous image</button>
+            <button class="quiet" disabled={!online||short('rollback')} onclick={()=>review={action:'rollback',info:image.info!}}>Use previous image</button>
           {/if}
         </div>
       {/if}

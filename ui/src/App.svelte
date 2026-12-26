@@ -405,7 +405,7 @@
 {/if}
 {#if data.pairing}<Computers ubuntuWorker={data.ubuntuWorker} project={data.project} {allowWorker} ready={online&&!pending} {canWorker} container={!!data.container} pairing={data.pairing} worker={data.worker} workers={data.workers} occupied={data.occupancy} busy={!!(data.worker && data.occupancy?.[data.worker.id])} {token}/>{/if}
 {#if data.image}
-  <BuildImage image={data.image} {online} change={async ({action,info})=>{
+  <BuildImage free={data.localCapacity?.free_gib} image={data.image} {online} change={async ({action,info})=>{
     await api('image/'+action,'POST',{current:info.current,previous:info.previous})
     update(await (await api('status')).json())
   }}/>

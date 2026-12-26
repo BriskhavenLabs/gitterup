@@ -41,7 +41,13 @@ impl Report {
             Some("Virtualization is unavailable. Try a Mac that can run virtual machines.")
         } else if self.cores < 4 || self.memory < 8 {
             Some("Choose a computer with at least four processor cores and 8 GiB of memory.")
-        } else if self.free < if self.template { 15 } else { 24 } {
+        } else if self.free
+            < if self.template {
+                machine::RUN_GIB
+            } else {
+                machine::IMAGE_GIB
+            }
+        {
             Some(
                 "Free space on the build drive and check again. Allow 24 GiB for setup and 15 GiB for later checks.",
             )

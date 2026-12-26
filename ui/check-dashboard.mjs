@@ -92,7 +92,19 @@ try {
     await report.getByText('60 passed').waitFor()
     await button('Close report').click()
     await button('Build image on this Mac').click()
+    async function space(free_gib){
+      state.localCapacity={free_gib,cores:8,busy:false}
+      socket.send(JSON.stringify(state))
+      await page.getByRole('region',{name:'Build image'}).getByText(new RegExp('^'+free_gib+' GiB free')).waitFor()
+    }
+    await space(23)
+    await page.getByText(/Free 1 more GiB to refresh/).waitFor()
+    assert.ok(await button('Refresh image').isDisabled())
+    await space(24)
     await button('Refresh image').click()
+    await space(23)
+    assert.ok(await button('Download and test').isDisabled())
+    await space(24)
     await page.getByText(/24 GiB of free space/).waitFor()
     await button('Cancel').click()
     assert.equal(image.task.busy,false)
@@ -102,7 +114,13 @@ try {
     image.task.busy=false
     image.info={current:'gitterup-0123456789abcd',previous:'gitterup-base',verified:1700000000,previousVerified:null}
     socket.send(JSON.stringify(state))
+    await space(14)
+    assert.ok(await button('Use previous image').isDisabled())
+    await space(15)
+    assert.ok(await button('Refresh image').isDisabled())
     await button('Use previous image').click()
+    await space(0)
+    assert.ok(await button('Test and switch back').isDisabled())
     await button('Test and switch back').waitFor()
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
     await button('Cancel').click()
@@ -117,6 +135,8 @@ try {
     await button('Finish cleanup').click()
     await button('Refresh image').waitFor()
     assert.equal(image.info.pending,false)
+    delete state.localCapacity
+    socket.send(JSON.stringify(state))
     await button('Build image on this Mac').click()
     await page.getByLabel('Run on').selectOption('paired')
     await button('Project code').click()

@@ -115,7 +115,7 @@ impl Summary {
             if info.busy && !self.occupancy.contains_key(id) {
                 states.push("busy".into());
             }
-            if info.free_gib < 15 {
+            if info.free_gib < crate::machine::RUN_GIB {
                 states.push(format!("low disk space ({} GiB free)", info.free_gib));
             }
             if info.cores < 4 {

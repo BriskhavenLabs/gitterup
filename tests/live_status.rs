@@ -145,6 +145,7 @@ fn read_running_manager_without_credentials_or_writes() {
             .find_map(|line| line.strip_prefix("local · This computer · "))
             .unwrap();
         assert!(!status.contains("paused"), "{status}");
+        let status = status.split(" · ").next().unwrap();
         assert!(
             status == "idle"
                 || status.starts_with("low disk space")

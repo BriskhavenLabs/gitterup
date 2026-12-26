@@ -62,3 +62,11 @@ export function attention(item:Summary):boolean{
   return item.warning || item.work.some(w=>['blocked','saving','reconnect'].includes(w.stage))
     || item.last?.result==='failed' || item.last?.result==='interrupted'
 }
+
+/** Explain the next disk limit for a whole GiB reading. Missing reports or ample space return empty text. Never throws. */
+export function diskAdvice(free?:number):string{
+  if(free===undefined||free>=24)return ''
+  if(!free)return 'Check the build drive. It may be full or unavailable.'
+  if(free<15)return 'Free '+(15-free)+' more GiB for checks. Refreshing the image needs 24 GiB free.'
+  return 'Free '+(24-free)+' more GiB to refresh the image. Checks need only 15 GiB free.'
+}

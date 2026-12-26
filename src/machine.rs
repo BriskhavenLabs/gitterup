@@ -94,6 +94,11 @@ pub(crate) fn free_gib() -> Result<u64> {
     Ok(fs2::available_space(path)? / (1024 * 1024 * 1024))
 }
 
+/// Minimum whole GiB available to clone and run a guest.
+pub(crate) const RUN_GIB: u64 = 15;
+/// Minimum whole GiB available to install a new template.
+pub(crate) const IMAGE_GIB: u64 = 24;
+
 /// Check image presence and basic host requirements before attempting to clone.
 pub(crate) async fn ready(image: &str) -> Result<()> {
     ensure!(
@@ -110,9 +115,10 @@ pub(crate) async fn ready(image: &str) -> Result<()> {
             .context("Install Lima to manage build computers")?,
         "The prepared Linux image is missing"
     );
+    let free = free_gib()?;
     ensure!(
-        free_gib()? >= 15,
-        "Free at least 15 GiB on the build drive before starting"
+        free >= RUN_GIB,
+        "Free at least 15 GiB on the build drive before starting. Currently {free} GiB free."
     );
     Ok(())
 }
@@ -271,9 +277,10 @@ pub(crate) async fn create_image(image: &str) -> Result<()> {
         !exists(image).await?,
         "An image already exists. It was left unchanged."
     );
+    let free = free_gib()?;
     ensure!(
-        free_gib()? >= 24,
-        "Free 24 GiB on the build drive before installing the image"
+        free >= IMAGE_GIB,
+        "Free 24 GiB on the build drive before installing the image. Currently {free} GiB free."
     );
     eprintln!("Preparing Ubuntu for private checks…");
     let status = timeout(

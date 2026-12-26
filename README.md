@@ -57,6 +57,8 @@ Image preparation needs network access to download Ubuntu, packages and the pinn
 
 The build drive needs 24 GiB free for setup and 15 GiB for each new check. GitterUp measures the folder Lima uses for build machines. This is normally `~/.lima`. If you set `LIMA_HOME`, check the drive containing that folder instead. Automatic checks wait for space before claiming work.
 
+Use `gitterup machines list` to see free space on computers reporting in. With 15 to 23 GiB free, you can still run checks or switch back to a saved image. A refresh needs 24 GiB free. On the Mac dashboard, **Build image on this Mac** updates as space changes. You can still finish interrupted cleanup when space is low.
+
 If the dashboard says **Saving your result**, leave the manager running. Free space on the drive containing the manager’s data and check that the manager can write there. GitterUp attempts cleanup even when it cannot record progress. It retries saving every three seconds and keeps that computer reserved until the result is saved. This does not repeat the build. Check the final cleanup status before starting another check.
 
 ## Refresh the build image

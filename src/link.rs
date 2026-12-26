@@ -229,7 +229,7 @@ impl Capacity {
             "This computer is busy. Queue the check or choose another computer."
         );
         ensure!(
-            self.free_gib >= 15,
+            self.free_gib >= crate::machine::RUN_GIB,
             "This computer reports {} GiB free. Free at least 15 GiB on the build drive.",
             self.free_gib
         );

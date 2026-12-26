@@ -1,4 +1,5 @@
 <script lang="ts">
+  import {diskAdvice} from './activity'
   import { Monitor, Plus, X } from '@lucide/svelte'
   type Invitation={id?:string;code?:string;address?:string;name?:string;remaining?:number;candidate?:string;failed?:number;message?:string;committing?:boolean}
   type Worker={id:string;name:string;online:boolean;capacity?:{cores:number;free_gib:number;busy:boolean}|null}
@@ -106,6 +107,7 @@
       {/if}
       {#if worker.online && worker.capacity}
         <p>{worker.capacity.cores} cores · {worker.capacity.free_gib} GiB free · {worker.capacity.busy?'In use':worker.capacity.free_gib<15?'Needs more disk space':worker.capacity.cores<4?'Needs four cores':'One check at a time'}</p>
+        {#if diskAdvice(worker.capacity.free_gib)}<p>{diskAdvice(worker.capacity.free_gib)}</p>{/if}
       {/if}
       {#if removing}
         <p>This removes access for {worker.name} across all projects. To connect it again you’ll need to pair it again. Its local files stay on that computer.</p>

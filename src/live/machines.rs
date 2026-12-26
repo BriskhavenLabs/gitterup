@@ -19,6 +19,21 @@ pub(crate) enum Action {
     Resume { id: String },
 }
 
+// The status already includes free space when a check cannot fit.
+fn storage(free: Option<u64>) -> String {
+    use crate::machine::{IMAGE_GIB, RUN_GIB};
+    match free {
+        None => String::new(),
+        Some(0) => " · check the build drive (full or unreadable)".into(),
+        Some(n) if n < RUN_GIB => format!(" · free {} more GiB for checks", RUN_GIB - n),
+        Some(n) if n < IMAGE_GIB => format!(
+            " · {n} GiB free · free {} more GiB to refresh the image",
+            IMAGE_GIB - n
+        ),
+        Some(n) => format!(" · {n} GiB free"),
+    }
+}
+
 impl Summary {
     // Return the manager inventory or the single worker from a previous version.
     pub(super) fn computers(&self) -> &[super::Worker] {
@@ -71,14 +86,19 @@ pub(crate) async fn run(root: &Path, selected: Option<&str>, action: Action) -> 
         Action::List => {
             println!("{} · pausing affects all projects", text(&state.project));
             if !state.manager_only {
-                println!("local · This computer · {}", state.computer("local", None));
+                println!(
+                    "local · This computer · {}{}",
+                    state.computer("local", None),
+                    storage(state.local_capacity.as_ref().map(|c| c.free_gib))
+                );
             }
             for w in state.computers() {
                 println!(
-                    "{} · {} · {}",
+                    "{} · {} · {}{}",
                     text(&w.id),
                     text(&w.name),
-                    state.computer(&w.id, Some(w))
+                    state.computer(&w.id, Some(w)),
+                    storage(w.capacity.as_ref().filter(|_| w.online).map(|c| c.free_gib))
                 );
             }
             if state.computers().is_empty() && state.manager_only {
@@ -168,4 +188,14 @@ mod tests {
         s.manager_only = true;
         assert!(s.label("local").is_err());
     }
+}
+
+#[test]
+fn disk_advice_prioritizes_checks_before_maintenance() {
+    assert!(storage(None).is_empty());
+    assert!(storage(Some(0)).contains("unreadable"));
+    assert!(storage(Some(14)).contains("1 more GiB for checks"));
+    assert!(storage(Some(15)).contains("9 more GiB to refresh"));
+    assert!(storage(Some(23)).contains("1 more GiB to refresh"));
+    assert_eq!(storage(Some(24)), " · 24 GiB free");
 }
