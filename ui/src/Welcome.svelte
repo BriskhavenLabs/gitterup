@@ -28,7 +28,7 @@
   let setupLink=$state('')
   const stages=$derived(['This Mac',joining?'Pair':'GitHub','Finish'])
   const index=$derived(['start','worker','joined'].includes(step)?2:['connect','waiting','enroll','approval'].includes(step)?1:0)
-  const title=$derived(step==='update'?'Update this Mac?':step==='enroll'?'Join your manager':step==='approval'?'Check the other Mac':step==='worker'?'Start this worker':step==='joined'?'Worker started':step==='welcome'?'Welcome to GitterUp':step==='inspect'?report?.cleanupPending?'Finish interrupted setup':report?.issue?'One thing to fix':'Prepare this Mac':step==='connect'?'Connect GitHub':step==='waiting'?'Choose your project':'Ready to open')
+  const title=$derived(step==='update'?'Update this Mac?':step==='enroll'?'Connect to your dashboard':step==='approval'?'Check your dashboard':step==='worker'?'Start this worker':step==='joined'?'Worker started':step==='welcome'?'Welcome to GitterUp':step==='inspect'?report?.cleanupPending?'Finish interrupted setup':report?.issue?'One thing to fix':'Prepare this Mac':step==='connect'?'Connect GitHub':step==='waiting'?'Choose your project':'Ready to open')
   const send=<T,>(action:string,org:string|null=null)=>invoke<T>('first_run',{action,org})
   function failure(e:unknown){error=String(e);busy=''}
   async function inspect(){
@@ -161,9 +161,9 @@
         <button disabled={!!busy} onclick={update}>Update this Mac</button>
         <button class="quiet" disabled={!!busy} onclick={keep}>Keep current version</button>
       {:else if step==='welcome'}
-        <p>Run checks on your own Mac. Each check gets a clean Linux computer that disappears when the work is done.</p>
-        <button disabled={!!busy} onclick={inspect}>Get started <ArrowUp size={19}/></button>
-        <p class="hint">First we’ll check your Mac. Nothing downloads yet.</p>
+        <p>Start here to run checks and see results on this Mac. The app includes the dashboard. You don’t need Docker.</p>
+        <button disabled={!!busy} onclick={()=>{joining=false;inspect()}}>Get started <ArrowUp size={19}/></button>
+        <p class="hint">Already have a dashboard on another Mac or in Docker? Join it to run checks here.</p>
         <button class="quiet" disabled={!!busy} onclick={()=>{joining=true;inspect()}}>Join an existing installation</button>
         <button class="quiet" disabled={!!busy} onclick={()=>open('reopen')}>Already set up? Reconnect</button>
         <details>
@@ -172,6 +172,7 @@
           <button class="quiet" disabled={!!busy} onclick={manageOnly}>Manage other computers only</button>
         </details>
       {:else if step==='inspect' && report}
+        <p class="hint">{joining?'Join your existing dashboard. This Mac will run checks without a GitHub sign-in.':'Set up the dashboard and run checks on this Mac.'}</p>
         <div class="specs">
           <div><b>{report.system}</b> · {report.cores} cores</div>
           <div>{report.memory} GiB memory · {report.free} GiB free</div>
@@ -197,8 +198,11 @@
           <p class="hint">Each check can use 3 cores and 5 GiB of memory. Your personal folders stay outside the temporary computer.</p>
           <button disabled={!!busy} onclick={prepare}>{report.template?'Verify this Mac':'Prepare this Mac'}</button>
         {/if}
+        {#if !report.cleanupPending}
+          <button class="quiet" disabled={!!busy} onclick={()=>{joining=false;error='';step='welcome'}}>Back to setup options</button>
+        {/if}
       {:else if step==='enroll'}
-        <p>On your main Mac, choose <b>Add computer</b> and create a code.</p>
+        <p>In your GitterUp dashboard, choose <b>Add computer</b>, then <b>Create code</b>.</p>
         <label>This Mac’s name<input bind:value={name} maxlength="48"/></label>
         <label>Pairing code<input inputmode="numeric" autocomplete="off" placeholder="0000 0000" maxlength="9" bind:value={code}/></label>
         <details bind:open={advanced}>
@@ -207,13 +211,13 @@
         </details>
         <button disabled={!!busy||!name.trim()||!/^\d{8}$/.test(code.replace(/\s/g,''))} onclick={enroll}>Connect</button>
       {:else if step==='approval'}
-        <p>Confirm <b>{name}</b> on your main Mac. If it doesn’t appear, check that both computers are on the same network.</p>
+        <p>In your dashboard, check the name is <b>{name}</b>, then choose <b>Confirm computer</b>.</p>
         <button class="quiet" onclick={cancelPair}>Cancel pairing</button>
       {:else if step==='worker'}
         <p>{manager?'Connected to '+manager+'. ':''}This Mac can run checks for the paired manager in isolated Linux computers. The worker starts at login. It doesn’t need a GitHub sign-in.</p>
         <button disabled={!!busy} onclick={startWorker}>Start worker at login</button>
       {:else if step==='joined'}
-        <p>Check the computer list on your main Mac. When this Mac is online, choose it and run a machine check. You can close this window.</p>
+        <p>In your dashboard, allow this Mac to run checks for a trusted project. Once it’s online, select it and run a machine check. You can close this window.</p>
       {:else if step==='connect'}
         <p>{registered?'Continue with the private GitHub App you created.':'Connect a personal account or an organization. You’ll choose which private projects to share in your browser.'}</p>
         {#if !registered}

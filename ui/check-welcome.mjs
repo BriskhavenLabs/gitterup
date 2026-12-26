@@ -16,6 +16,7 @@ try{
     const calls=[]
     const exampleLink='http://127.0.0.1:12345/'+'a'.repeat(32)
     let pendingLink=false
+    let failInspection=false
     let interrupted=false
     let attempts=0
     await page.exposeFunction('desktop',async (name,{action,org})=>{
@@ -26,6 +27,7 @@ try{
         interrupted=false
         return null
       }
+      if(action==='inspect'&&failInspection)throw Error('Inspection interrupted')
       if(action==='inspect'&&interrupted)return {cleanupPending:true,system:'Apple Silicon Mac',cores:8,memory:16,free:2,virtualization:true,template:false,lima:true,issue:'Free more space'}
       if(action==='inspect')return {system:'Apple Silicon Mac',cores:8,memory:16,free:calls.length===1?9:80,virtualization:true,template:false,lima:false,brew:true,issue:calls.length===1?'Free more space':null}
       if(action==='prepare'||action==='manage_only')return {connected:false,registered:false}
@@ -92,6 +94,7 @@ try{
     await page.goto(server.resolvedUrls.local[0]+'?welcome&cleanup')
     await button('Get started').click()
     await verify('Finish cleanup')
+    assert.equal(await button('Back to setup options').count(),0)
     assert.equal(await button('Manage other computers only').count(),0)
     assert.deepEqual(calls,['inspect'])
     await button('Finish cleanup').click()
@@ -99,6 +102,24 @@ try{
     await button('Finish cleanup').click()
     await verify('Prepare this Mac')
     assert.deepEqual(calls,['inspect','cleanup_setup','cleanup_setup','inspect'])
+    calls.length=0
+    await page.goto(server.resolvedUrls.local[0]+'?welcome&switch')
+    await page.getByText(/You don’t need Docker/).waitFor()
+    failInspection=true
+    await button('Join an existing installation').click()
+    await page.getByRole('alert').waitFor()
+    failInspection=false
+    await button('Get started').click()
+    await page.getByText('Set up the dashboard and run checks on this Mac.').waitFor()
+    await verify('Back to setup options')
+    await button('Back to setup options').click()
+    await button('Join an existing installation').click()
+    await page.getByText(/Join your existing dashboard/).waitFor()
+    await button('Back to setup options').click()
+    await button('Get started').click()
+    assert.deepEqual(calls,['inspect','inspect','inspect','inspect'])
+    await button('Prepare this Mac').click()
+    await verify('Organization')
     for(const fallback of [false,true]){
       calls.length=0
       await page.goto(server.resolvedUrls.local[0]+'?welcome&trial='+Number(fallback))

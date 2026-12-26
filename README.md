@@ -2,11 +2,17 @@
 
 Run a GitHub Actions check on your own computer. Follow the result and watch the temporary machine disappear after the job.
 
+## Where to start
+
+**One Apple Silicon Mac is enough.** The [Mac app](#install-a-local-preview-on-an-apple-silicon-mac) includes the dashboard and everything that coordinates checks. Choose **Get started** to use this Mac for both. No Docker required. If you pick the wrong option, choose **Back to setup options** before preparing the Mac.
+
+Already have a dashboard? Choose **Join an existing installation** on [another Mac](#try-a-second-mac) or add an [Ubuntu worker](LINUX.md). A worker runs checks for projects you allow. It needs no GitHub sign-in.
+
+Use one manager per installation. The manager talks to GitHub, sends work to your computers and keeps the dashboard and history available when you close the window. If you prefer a dedicated manager, you can [run the same manager in Docker Compose](COMPOSE.md) or [use a Mac just for the dashboard](#use-a-mac-just-for-the-dashboard). Both options need a worker.
+
 ## Development preview
 
-The first working path is a **private machine check** on an Apple Silicon Mac. It compiles a tiny C program on a disposable Ubuntu ARM64 virtual machine. It does not check out your code, publish an artifact, approve changes or deploy anything. The local Rust manager can serve a Svelte dashboard and keeps recent results in SQLite. Closing the dashboard leaves the service running.
-
-This is an early developer build. The Mac app includes the manager. Pair additional Apple Silicon Macs or [Ubuntu workers](LINUX.md). For a dedicated manager, [Docker Compose](COMPOSE.md) offers guided GitHub App setup with `sh compose-app.sh`.
+Your first **private machine check** compiles a tiny C program on a disposable Ubuntu ARM64 virtual machine. It does not check out your code, publish an artifact, approve changes or deploy anything. You can opt into [project tests](#check-the-project-itself) separately.
 
 The [macOS guest lab](macos/README.md) tests disposable virtual machines on Apple Silicon. Native Mac builds remain experimental and unavailable in the dashboard.
 
@@ -388,9 +394,9 @@ Run `gitterup run --live --scenario project` through the running manager. The ma
 The native manager supports multiple paired computers and one active job per computer. Each project can use one selected remote computer and optionally the manager itself. The dashboard stays on the manager. Each worker connects to a separate port over mutually authenticated Transport Layer Security (TLS). Both computers check the other computer’s certificate. Only the manager needs GitHub access.
 
 1. Open GitterUp on the second Mac. Choose **Join an existing installation** and finish preparing the computer. No GitHub login is needed there.
-2. On your main Mac choose **Add computer**. Enter a name you recognize and choose **Create code**. Keep the eight digits private. The code works once, expires after five minutes and closes after five failed attempts.
-3. On the second Mac enter a name and the code, then choose **Connect**. Check the name on your main Mac before choosing **Confirm computer**. Confirm the manager name on the second Mac and choose **Start worker at login**. Pair only computers you trust to read the projects you assign to them.
-4. On the main Mac, check **Manage computer** for connection, core count and free space. Check the project name and choose **Allow for this project**. This selects the new Mac when idle. It does not start a build. Change access later under **Manage projects**.
+2. In the dashboard choose **Add computer**. Enter a name you recognize and choose **Create code**. Keep the eight digits private. The code works once, expires after five minutes and closes after five failed attempts.
+3. On the second Mac enter a name and the code, then choose **Connect**. Check the name in your dashboard before choosing **Confirm computer**. Confirm the manager name on the second Mac and choose **Start worker at login**. Pair only computers you trust to read the projects you assign to them.
+4. In the dashboard, check **Manage computer** for connection, core count and free space. Check the project name and choose **Allow for this project**. This selects the new Mac when idle. It does not start a build. Change access later under **Manage projects**.
 5. Verify the new Mac under **Run on**, choose **Machine check** and press **Git it up!**. Open the result to verify cleanup.
 
 **Add another worker** from **Manage computer** → **Add another computer**. Pairing grants no project access. Choose a project, open **Manage computer**, then select the **Paired computer** by name and ID. Choose **Allow for this project** or **Switch this project**. Switching replaces that project’s remote target and drops incompatible waiting requests and automatic checks. Finish current remote work and cleanup before switching. Other projects keep their choices. Removing a worker disconnects it from all projects. There is no automatic replacement.
@@ -401,7 +407,7 @@ Use `gitterup machines list` to see every pairing and which computers are allowe
 
 Discovery uses a local UDP broadcast on port 45974 during pairing. Discovery alone grants no access. A password-authenticated key exchange (SPAKE2) protects the exchange of public certificates. Each computer creates its own private key and keeps it locally. After enrollment the worker connects to the manager over mutually authenticated TLS. Each job receives a single-use GitHub registration. The worker removes an interrupted guest before reconnecting. If cleanup is incomplete, reconnect the worker and restart the idle manager to reconcile the job.
 
-**Remove a computer** after active work and cleanup finish. On the main Mac choose **Manage computer**, **Remove computer**, then **Confirm removal**. On a worker installed with the desktop app choose **Disconnect this Mac** and confirm. This stops the worker and removes its login service and pairing. The Linux image remains available. To reconnect, create a new code. Any automatic checks tied to the old identity need to be turned off and enabled again for the new computer.
+**Remove a computer** after active work and cleanup finish. In the dashboard choose **Manage computer**, **Remove computer**, then **Confirm removal**. On a worker installed with the desktop app choose **Disconnect this Mac** and confirm. This stops the worker and removes its login service and pairing. The Linux image remains available. To reconnect, create a new code. Any automatic checks tied to the old identity need to be turned off and enabled again for the new computer.
 
 For development, the older `invite` and `join` commands require a trusted encrypted pipe between the computers. This path transfers a permanent private key. Use guided pairing for normal installation. Keep `manager-link.json` and `worker-link.json` private. They are created with owner-only permissions on macOS. The default data directory on each Mac is `~/Library/Application Support/gitterup`.
 
