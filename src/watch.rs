@@ -14,10 +14,20 @@ use uuid::Uuid;
 // off disk and start with a blank status each time the manager restarts.
 pub(crate) type Scans = Arc<std::sync::Mutex<HashMap<String, (Uuid, u64)>>>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Trigger {
+    Changes,
+    FirstAndChanges,
+    Queue,
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 pub(crate) struct Watch {
     #[serde(default)]
     queue: bool,
+    // Older schedules already have a baseline. Never start a job on upgrade.
+    #[serde(default)]
+    first_pending: bool,
     #[serde(default)]
     either: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -113,29 +123,34 @@ impl Manager {
         )?;
         Ok(())
     }
-    /// Save the current revision as the baseline for changes or GitHub queue requests.
+    /// Save the target and trigger. Only FirstAndChanges tests the initial code without a GitHub request.
     /// Return an error for an invalid workflow, existing watch or unauthorized target.
     /// A fixed worker must be online. A flexible watch keeps both approved identities
     /// and defers availability checks to each scheduling attempt.
-    pub(crate) async fn enable(&self, target: Target, queue: bool) -> Result<()> {
-        self.enable_selection(target, queue, Vec::new()).await
+    pub(crate) async fn enable(&self, target: Target, trigger: Trigger) -> Result<()> {
+        self.enable_selection(target, trigger, Vec::new()).await
     }
 
     /// Authorize automatic checks on the displayed primary and extra workers.
-    /// Queue mode handles GitHub requests. Return an error if permissions,
+    /// The trigger controls when work starts. Return an error if permissions,
     /// the selected workers or project checks cannot be verified.
     pub(crate) async fn enable_workers(
         &self,
         primary: Uuid,
         extras: Vec<Uuid>,
-        queue: bool,
+        trigger: Trigger,
     ) -> Result<()> {
         ensure!(!extras.is_empty(), "Choose at least one extra worker.");
-        self.enable_selection(Target::Worker(primary), queue, extras)
+        self.enable_selection(Target::Worker(primary), trigger, extras)
             .await
     }
 
-    async fn enable_selection(&self, target: Target, queue: bool, extras: Vec<Uuid>) -> Result<()> {
+    async fn enable_selection(
+        &self,
+        target: Target,
+        trigger: Trigger,
+        extras: Vec<Uuid>,
+    ) -> Result<()> {
         let pool = !extras.is_empty();
         let verify = || -> Result<()> {
             self.require_checks()?;
@@ -192,7 +207,8 @@ impl Manager {
             "Wait for the computer to finish or resume it before enabling checks"
         );
         self.write_watch(&Watch {
-            queue,
+            queue: trigger == Trigger::Queue,
+            first_pending: trigger == Trigger::FirstAndChanges,
             extras,
             either,
             version: Uuid::new_v4(),
@@ -371,7 +387,7 @@ impl Manager {
         } else {
             None
         };
-        if !w.queue && sha == w.sha {
+        if !w.queue && !w.first_pending && sha == w.sha {
             return self.report_scan(w.version, None);
         }
         // Check only actionable work. A failed read must leave both the baseline
@@ -407,7 +423,7 @@ impl Manager {
             .context("Automatic checks have been turned off")?;
         let pending = match (w.queue, job.run_id, job.queued_job) {
             (true, Some(id), Some(_)) => !self.claimed(id)?,
-            (false, None, None) => w.sha != sha,
+            (false, None, None) => w.first_pending || w.sha != sha,
             _ => false,
         };
         if !w.extras.is_empty() {
@@ -432,6 +448,9 @@ impl Manager {
         job.repo_id = Some(w.repo);
         job.branch = Some(w.branch.clone());
         job.sha = sha.clone();
+        // Commit the first claim and the new baseline together, even if the
+        // build later fails. A restart must never repeat an assigned job.
+        w.first_pending = false;
         w.sha = sha;
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
@@ -455,6 +474,7 @@ mod tests {
             extras: vec![],
             worker: Some(id),
             either: true,
+            first_pending: false,
             queue: false,
             version: Uuid::new_v4(),
             repo: 1,
@@ -578,7 +598,7 @@ mod tests {
         pair(&mut m, id, true, 20, false);
         let message = "No test instructions";
         assert!(
-            m.enable(Target::Paired, false)
+            m.enable(Target::Paired, crate::watch::Trigger::Changes)
                 .await
                 .unwrap_err()
                 .to_string()
@@ -791,18 +811,20 @@ mod tests {
             .route("/contents/package.json",get(||async {r#"{"scripts":{"test":"run tests"}}"#}));
         let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
         let id = Uuid::new_v4();
-        for queue in [false, true] {
+        for trigger in [Trigger::Changes, Trigger::Queue, Trigger::FirstAndChanges] {
+            let queue = trigger == Trigger::Queue;
             pair(&mut m, id, false, 20, false);
-            assert!(m.enable(Target::Worker(id), queue).await.is_err());
+            assert!(m.enable(Target::Worker(id), trigger).await.is_err());
             assert!(
-                m.enable(Target::Either(Uuid::new_v4()), queue)
+                m.enable(Target::Either(Uuid::new_v4()), trigger)
                     .await
                     .is_err()
             );
-            m.enable(Target::Either(id), queue).await.unwrap();
+            m.enable(Target::Either(id), trigger).await.unwrap();
             let w = m.watch().unwrap().unwrap();
             assert_eq!((w.worker, w.queue, w.either), (Some(id), queue, true));
             assert_eq!(w.sha, "tip");
+            assert_eq!(w.first_pending, trigger == Trigger::FirstAndChanges);
             assert!(!m.choose_available(&w, true).unwrap());
             assert!(m.choose_available(&w, false).is_err());
             pair(&mut m, id, true, 20, false);
@@ -813,19 +835,59 @@ mod tests {
             })
             .unwrap();
             assert!(m.watch().unwrap().is_none());
-            assert!(m.enable(Target::Either(id), queue).await.is_err());
+            assert!(m.enable(Target::Either(id), trigger).await.is_err());
             assert!(m.jobs().unwrap().is_empty());
             let second = m.computers.add_ready_worker();
-            assert!(m.enable_workers(id, vec![second], queue).await.is_err());
+            assert!(m.enable_workers(id, vec![second], trigger).await.is_err());
             m.change_manual(id, second, true).unwrap();
-            assert!(m.enable_workers(id, vec![], queue).await.is_err());
-            m.enable_workers(id, vec![second], queue).await.unwrap();
+            assert!(m.enable_workers(id, vec![], trigger).await.is_err());
+            m.enable_workers(id, vec![second], trigger).await.unwrap();
             let saved = m.watch().unwrap().unwrap();
             assert_eq!(saved.extras, vec![second]);
+            assert_eq!(saved.first_pending, trigger == Trigger::FirstAndChanges);
             assert!(!saved.either && saved.queue == queue && !saved.allows(None));
             m.change_manual(id, second, false).unwrap();
             assert!(m.watch().unwrap().is_none());
         }
+        // Pending survives a disconnect, but turning off cancels the old
+        // poll even when the project and revision remain exactly the same.
+        pair(&mut m, id, true, 20, false);
+        m.enable(Target::Worker(id), Trigger::FirstAndChanges)
+            .await
+            .unwrap();
+        let old = m.watch().unwrap().unwrap();
+        m.disable().unwrap();
+        m.enable(Target::Worker(id), Trigger::FirstAndChanges)
+            .await
+            .unwrap();
+        pair(&mut m, id, false, 20, false);
+        let mut scan = Scan::default();
+        m.poll(m.watch().unwrap().unwrap(), &mut scan)
+            .await
+            .unwrap();
+        assert!(scan.ready.is_none() && m.watch().unwrap().unwrap().first_pending);
+        pair(&mut m, id, true, 20, false);
+        let current = m.watch().unwrap().unwrap();
+        m.poll(current.clone(), &mut scan).await.unwrap();
+        let candidate = scan.ready.unwrap();
+        assert_eq!(candidate.sha, "tip");
+        let assign = |version| {
+            m.reserve(
+                Scenario::Project,
+                Target::Worker(id),
+                Some((version, candidate.sha.clone(), None)),
+            )
+        };
+        assert!(assign(old.version).is_err());
+        assert!(m.watch().unwrap().unwrap().first_pending);
+        let (job, _) = assign(current.version).unwrap();
+        assert!(job.automatic && job.run_id.is_none());
+        let saved = m.watch().unwrap().unwrap();
+        assert!(!saved.first_pending);
+        let mut next = Scan::default();
+        m.poll(saved, &mut next).await.unwrap();
+        assert!(next.requested.is_some() && next.ready.is_none());
+        assert_eq!(m.jobs().unwrap().len(), 1);
         server.abort();
     }
 
@@ -1048,6 +1110,7 @@ mod tests {
             extras: vec![],
             either: false,
             version,
+            first_pending: false,
             queue: true,
             repo: 1,
             branch: "main".into(),
@@ -1078,7 +1141,7 @@ mod tests {
             .is_err()
         );
         assert_eq!(
-            m.enable(Target::Local, false)
+            m.enable(Target::Local, crate::watch::Trigger::Changes)
                 .await
                 .unwrap_err()
                 .to_string(),
@@ -1101,6 +1164,44 @@ mod tests {
     }
 
     #[test]
+    fn first_check_survives_restart_and_is_claimed_only_once() {
+        let path = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let reopen = || {
+            let mut m = crate::tests::fixture();
+            m.db = crate::database(&path).unwrap();
+            m
+        };
+        let mut w = either_watch(Uuid::new_v4());
+        w.either = false;
+        w.worker = None;
+        let mut legacy = serde_json::to_value(&w).unwrap();
+        legacy.as_object_mut().unwrap().remove("first_pending");
+        let old: Watch = serde_json::from_value(legacy).unwrap();
+        assert!(!old.first_pending);
+        w.first_pending = true;
+        reopen().write_watch(&w).unwrap();
+        let claim = |m: &Manager, sha: &str| {
+            m.reserve(
+                Scenario::Project,
+                Target::Local,
+                Some((w.version, sha.into(), None)),
+            )
+        };
+        let m = reopen();
+        assert!(m.watch().unwrap().unwrap().first_pending);
+        let (mut job, _) = claim(&m, &w.sha).unwrap();
+        job.cleanup = "clean".into();
+        m.save(&job).unwrap();
+        drop(m);
+        let m = reopen();
+        assert!(!m.watch().unwrap().unwrap().first_pending);
+        assert!(claim(&m, &w.sha).is_err());
+        assert!(claim(&m, "new").is_ok());
+        drop(m);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn queue_claim_survives_restart_and_rejects_an_old_setting() {
         use crate::github::queue::Ticket;
         let path = std::env::temp_dir().join(Uuid::new_v4().to_string());
@@ -1111,6 +1212,7 @@ mod tests {
             extras: vec![],
             either: false,
             version,
+            first_pending: false,
             queue: true,
             repo: 5,
             branch: "main".into(),
@@ -1163,6 +1265,7 @@ mod tests {
         let w = Watch {
             extras: vec![],
             either: false,
+            first_pending: false,
             queue: false,
             version,
             repo: 1,

@@ -54,6 +54,8 @@ struct Watch {
     extras: Vec<uuid::Uuid>,
     computer: String,
     queue: bool,
+    #[serde(default)]
+    first_pending: bool,
     warning: Option<String>,
     review_run: Option<u64>,
 }
@@ -185,7 +187,13 @@ impl Summary {
         if self.checks_disabled {
             lines.push("Project checks are off".into());
         } else if let Some(w) = &self.watch {
-            let source = if w.queue { "GitHub queue" } else { "New code" };
+            let source = if w.queue {
+                "GitHub queue"
+            } else if w.first_pending {
+                "First check pending"
+            } else {
+                "New code"
+            };
             let when = match self.last_scan {
                 Some(t) if t <= now => format!("last checked GitHub {}s ago", now - t),
                 Some(_) => "check the manager clock".into(),

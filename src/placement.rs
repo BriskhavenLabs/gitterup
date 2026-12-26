@@ -263,7 +263,11 @@ mod tests {
             m.reserve(Scenario::Check, Target::Worker(old), None)
                 .is_err()
         );
-        assert!(m.enable(Target::Worker(old), false).await.is_err());
+        assert!(
+            m.enable(Target::Worker(old), crate::watch::Trigger::Changes)
+                .await
+                .is_err()
+        );
         assert!(m.jobs().unwrap().is_empty());
         assert!(m.watch().unwrap().is_none());
         let (job, _) = m
@@ -290,7 +294,7 @@ mod tests {
                 .contains("allowed computer")
         );
         assert!(
-            m.enable(Target::Paired, false)
+            m.enable(Target::Paired, crate::watch::Trigger::Changes)
                 .await
                 .unwrap_err()
                 .to_string()

@@ -15,7 +15,7 @@
   import Machine from './Machine.svelte'
 
   type Job = {manager_build?:Build;worker_build?:Build;local_wait?:number|null;github_wait?:number|null;prepare_seconds?:number|null;cleanup_seconds?:number|null;execution_seconds?:number|null;no_cleanup?:boolean;cleanup_help?:string|null;template?:string|null;failed_job?:number|null;waiting_id?:string|null;queued_job?:number|null;worker_id:string|null;automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
-  type Snapshot={additional?:string[];reserved?:string[];ubuntuWorker?:string|null;workers?:import('svelte').ComponentProps<typeof Computers>['workers'];allowed?:{local:boolean;worker:string|null};overview?:Summary[];localCapacity?:Hosts["localCapacity"];image?:import('svelte').ComponentProps<typeof BuildImage>['image']|null;waiting?:{extras?:string[];id:string;worker:string|null;local:boolean;sha:string;scenario:string}|null;revision?:number;checksDisabled?:boolean;managerOnly?:boolean;container?:boolean;recovering?:string[];addProject?:boolean;addOrganization?:boolean;desktop?:boolean;paused?:string[];projects?:string[];occupancy?:Record<string,string>;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];lastScan?:number|null;watch:{extras?:string[];review_run?:number;either?:boolean;worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
+  type Snapshot={additional?:string[];reserved?:string[];ubuntuWorker?:string|null;workers?:import('svelte').ComponentProps<typeof Computers>['workers'];allowed?:{local:boolean;worker:string|null};overview?:Summary[];localCapacity?:Hosts["localCapacity"];image?:import('svelte').ComponentProps<typeof BuildImage>['image']|null;waiting?:{extras?:string[];id:string;worker:string|null;local:boolean;sha:string;scenario:string}|null;revision?:number;checksDisabled?:boolean;managerOnly?:boolean;container?:boolean;recovering?:string[];addProject?:boolean;addOrganization?:boolean;desktop?:boolean;paused?:string[];projects?:string[];occupancy?:Record<string,string>;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];lastScan?:number|null;watch:{first_pending?:boolean;extras?:string[];review_run?:number;either?:boolean;worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
   const token=location.hash.slice(1)||sessionStorage.getItem('session')||''
   if(location.hash){sessionStorage.removeItem('project');sessionStorage.setItem('session',token);history.replaceState(null,'',location.pathname)}
   let scope=locationScope()
@@ -108,6 +108,7 @@
       const reason=waitReason({local:false,worker:watch.worker??null,extras:watch.extras},data!,true)
       if(reason)return reason
     }
+    if(watch.first_pending)return 'Waiting to test the latest code on '+watch.branch+'.'
     if(!data?.lastScan)return watch.queue?'Waiting for the first GitHub queue check.':'Waiting to check GitHub for new code.'
     return (watch.queue?'Looking for requests on ':'Checking for new code on ')+watch.branch+' every minute when available.'
   })
@@ -230,8 +231,9 @@
       const computer=either?'either-'+eitherId:remote?'paired-'+data!.worker!.id:'local'
       if(!data?.watch && poolChanged)throw Error('Review the worker list before turning on automatic checks.')
       if(!data?.watch && pool){
-        await api('watch/workers','POST',{primary:data!.worker!.id,extras:data!.additional,queue:trigger==='queue'})
-      }else await api('watch/'+(data?.watch?'off':(trigger==='queue'?'queue-':'')+computer),'POST')
+        await api('watch/workers','POST',{primary:data!.worker!.id,extras:data!.additional,queue:trigger==='queue',...(trigger==='first'?{first:true}:{})})
+      }else await api('watch/'+(data?.watch?'off':(trigger==='queue'?'queue-':trigger==='first'?'first-':'')+computer),'POST')
+      if(trigger==='first')trigger='changes'
       selectedPool=''
       eitherId=''
       update(await (await api('status')).json())
@@ -531,6 +533,7 @@
         <label>Run automatically
           <select bind:value={trigger} disabled={pending} aria-label="Run automatically">
             <option value="changes">When code changes</option>
+            <option value="first">Test now and when code changes</option>
             <option value="queue">When requested on GitHub</option>
           </select>
         </label>
@@ -551,10 +554,10 @@
             Use either computer
           </label>
         {/if}
-        <p>{trigger==='queue'?'Pick up waiting and future Test project requests for the latest default branch revision. Leave the ticket blank on GitHub.':'Every minute, look for new code on the default branch.'} {#if pool}Turning this on allows these workers to read and run project code automatically until you turn it off. <strong>{[data.worker?.name,...extras.map(w=>w.name)].join(' · ')}</strong>{:else if either}{flexibleStatus(data,eitherId)}{:else}Run on {machine || 'this computer'}.{/if} Only enable this for a project you trust.</p>
+        <p>{trigger==='queue'?'Pick up waiting and future Test project requests for the latest default branch revision. Leave the ticket blank on GitHub.':trigger==='first'?'Test the latest code as soon as a computer is ready. Then check for changes every minute.':'Skip the current version. Check for new code every minute.'} {#if pool}Turning this on allows these workers to read and run project code automatically until you turn it off. <strong>{[data.worker?.name,...extras.map(w=>w.name)].join(' · ')}</strong>{:else if either}{flexibleStatus(data,eitherId)}{:else}Run on {machine || 'this computer'}.{/if} Only enable this for a project you trust.</p>
       {/if}
     </div>
-    <button disabled={pending||!online||(!data.watch&&(poolChanged||(!pool&&!either&&(offline||paused))))} onclick={toggleWatch}>{data.watch?'Turn off':'Turn on'}</button>
+    <button disabled={pending||!online||(!data.watch&&(poolChanged||(!pool&&!either&&(offline||paused))))} onclick={toggleWatch}>{data.watch?'Turn off':trigger==='first'?'Test and turn on':'Turn on'}</button>
   </section>
 {/if}
 <section class="history">

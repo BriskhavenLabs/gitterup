@@ -523,7 +523,13 @@ Select the computer under **Run on** and choose **Pause**. This affects every pr
 
 ## Automatically test new changes
 
-For a trusted private project with the test workflow, choose **Project code**, choose the computer and press **Turn on** under automatic checks. This setting starts off. The current revision becomes the starting point. Press **Test project** or **Run again** to test it immediately.
+For a trusted private project with the test workflow, choose **Project code** and the computer. Automatic checks start off. Under **Run automatically**, choose when to begin.
+
+- **Test now and when code changes** → **Test and turn on**. GitterUp tests the latest code on the default branch as soon as an approved computer is ready. If several changes arrive while you wait, it tests the newest version. The first check survives a manager restart. Once assigned, it won’t run again automatically until the code changes.
+- **When code changes** → **Turn on**. Skip the current version and test future changes only. This is the default.
+- **When requested on GitHub** → **Turn on**. Follow the [GitHub queue instructions](#pick-up-requests-from-github).
+
+Turning off automatic checks before the first assignment cancels the pending first check. To run just once, leave automatic checks off and press **Test project** or **Run again**.
 
 If you have extra workers, select **Use the first free worker for automatic checks**. Read the list before pressing **Turn on**. This lets those computers read and run the project automatically. GitterUp tries the primary worker first and never uses the manager for this choice. Both triggers support this option.
 

@@ -331,14 +331,28 @@ struct WorkerSchedule {
     primary: uuid::Uuid,
     extras: Vec<uuid::Uuid>,
     queue: bool,
+    #[serde(default)]
+    first: bool,
 }
 
 async fn watch_workers(
     axum::Extension(app): axum::Extension<App>,
     Json(choice): Json<WorkerSchedule>,
 ) -> Result<StatusCode, Error> {
+    use crate::watch::Trigger;
+    let trigger = match (choice.queue, choice.first) {
+        (true, true) => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Choose one automatic trigger.".into(),
+            ));
+        }
+        (true, false) => Trigger::Queue,
+        (false, true) => Trigger::FirstAndChanges,
+        (false, false) => Trigger::Changes,
+    };
     app.manager
-        .enable_workers(choice.primary, choice.extras, choice.queue)
+        .enable_workers(choice.primary, choice.extras, trigger)
         .await
         .map_err(conflict)?;
     Ok(StatusCode::NO_CONTENT)
@@ -351,7 +365,14 @@ async fn watch(
         app.manager.disable().map_err(conflict)?;
         return Ok(StatusCode::NO_CONTENT);
     }
-    let name = target.strip_prefix("queue-").unwrap_or(&target);
+    use crate::watch::Trigger;
+    let (name, trigger) = if let Some(name) = target.strip_prefix("queue-") {
+        (name, Trigger::Queue)
+    } else if let Some(name) = target.strip_prefix("first-") {
+        (name, Trigger::FirstAndChanges)
+    } else {
+        (target.as_str(), Trigger::Changes)
+    };
     let choice = match name {
         "local" => Target::Local,
         name if name.starts_with("paired-") => Target::Worker(
@@ -368,7 +389,7 @@ async fn watch(
         }
     };
     app.manager
-        .enable(choice, name != target)
+        .enable(choice, trigger)
         .await
         .map_err(conflict)?;
     Ok(StatusCode::NO_CONTENT)

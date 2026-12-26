@@ -1611,7 +1611,7 @@ mod tests {
         assert!(m.reserve(Scenario::Check, Target::Local, None).is_err());
         assert!(m.set_paused("local", true).is_err());
         assert!(
-            m.enable(Target::Local, false)
+            m.enable(Target::Local, crate::watch::Trigger::Changes)
                 .await
                 .unwrap_err()
                 .to_string()

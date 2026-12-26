@@ -292,6 +292,7 @@ mod tests {
         let original = Watch {
             extras: vec![],
             worker: Some(id),
+            first_pending: false,
             queue: false,
             either: false,
             version: Uuid::new_v4(),
@@ -382,6 +383,7 @@ mod tests {
             let w = Watch {
                 extras: vec![],
                 worker: Some(id),
+                first_pending: false,
                 queue: false,
                 either: false,
                 version: Uuid::new_v4(),
