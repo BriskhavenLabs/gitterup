@@ -207,6 +207,8 @@ impl Architecture {
 
 #[derive(Serialize, Deserialize, PartialEq, Clone)]
 pub(crate) struct Capacity {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    build: Option<crate::software::Build>,
     #[serde(default)]
     pub(crate) arch: Architecture,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -270,6 +272,7 @@ impl Capacity {
     /// An unavailable measurement reports zero, preventing automatic placement.
     pub(crate) fn current(busy: bool) -> Self {
         Self {
+            build: crate::software::current(),
             arch: Architecture::native(),
             stopped_guest: None,
             cores: std::thread::available_parallelism()
@@ -301,6 +304,7 @@ impl Link {
             channel: Arc::new(Mutex::new(online.then(|| mpsc::channel(1).0))),
             capacity: Arc::new(Mutex::new(Some(Capacity {
                 arch: Architecture::Arm64,
+                build: None,
                 stopped_guest: None,
                 cores: 4,
                 free_gib,
@@ -362,6 +366,20 @@ pub(crate) struct Assignment {
     capacity: Arc<Mutex<Option<Capacity>>>,
 }
 impl Assignment {
+    /// Return the build from the acknowledged heartbeat on this connection.
+    /// Missing, malformed and older worker reports return None without I/O.
+    pub(crate) fn build(&self) -> Option<crate::software::Build> {
+        let report = self.capacity.lock().unwrap();
+        if !self.connected() {
+            return None;
+        }
+        report
+            .as_ref()?
+            .build
+            .clone()
+            .filter(crate::software::Build::valid)
+    }
+
     /// Return whether the original connection is still active, even if the worker reconnected.
     pub(crate) fn connected(&self) -> bool {
         !self.channel.is_closed()
@@ -414,6 +432,10 @@ impl Link {
                     Reply::Capacity(info) => Some(info),
                     Reply::Failed => anyhow::bail!("Worker unavailable"),
                 };
+                let capacity = capacity.map(|mut info| {
+                    info.build = info.build.filter(crate::software::Build::valid);
+                    info
+                });
                 *self.capacity.lock().unwrap() = capacity;
                 *self.channel.lock().unwrap() = Some(tx.clone());
                 if let Some(answer) = answer {

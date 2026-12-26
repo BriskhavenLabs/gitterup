@@ -1,7 +1,9 @@
 <script lang="ts">
   import {ChartColumn} from '@lucide/svelte'
+  import ServiceBuilds, {type BuildRow} from './ServiceBuilds.svelte'
   type Timing={seconds:number;samples:number}
   type Group={
+    builds?:BuildRow[]
     kind:string;computer:string;id:string|null;arch:string;attempts:number;passed:number
     failed:number;stopped:number;interrupted:number;active:number;blocked:number;automatic:number
     execution:Timing;local_wait:Timing;github_wait:Timing;preparation:Timing;cleanup:Timing
@@ -80,6 +82,7 @@
                 {/each}
               </dl>
             {/if}
+            {#if g.builds?.length}<ServiceBuilds rows={g.builds}/>{/if}
           </article>
         {:else}
           <p>No checks started in this period.</p>

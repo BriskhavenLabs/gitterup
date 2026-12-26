@@ -1,6 +1,7 @@
 <script lang="ts">
   import {onMount} from 'svelte'
   import {ArrowUpRight, ArrowUp, Check, ChevronDown, Clock3, CircleAlert, CircleStop, LoaderCircle, Monitor, ShieldCheck} from '@lucide/svelte'
+  import ServiceBuilds, {type Build} from './ServiceBuilds.svelte'
   import CheckReport from './CheckReport.svelte'
   import Activity from './Activity.svelte'
   import QueueCheck from './QueueCheck.svelte'
@@ -13,7 +14,7 @@
   import ProjectSetup from './ProjectSetup.svelte'
   import Machine from './Machine.svelte'
 
-  type Job = {local_wait?:number|null;github_wait?:number|null;prepare_seconds?:number|null;cleanup_seconds?:number|null;execution_seconds?:number|null;no_cleanup?:boolean;cleanup_help?:string|null;template?:string|null;failed_job?:number|null;waiting_id?:string|null;queued_job?:number|null;worker_id:string|null;automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
+  type Job = {manager_build?:Build;worker_build?:Build;local_wait?:number|null;github_wait?:number|null;prepare_seconds?:number|null;cleanup_seconds?:number|null;execution_seconds?:number|null;no_cleanup?:boolean;cleanup_help?:string|null;template?:string|null;failed_job?:number|null;waiting_id?:string|null;queued_job?:number|null;worker_id:string|null;automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
   type Snapshot={reserved?:string[];ubuntuWorker?:string|null;workers?:import('svelte').ComponentProps<typeof Computers>['workers'];allowed?:{local:boolean;worker:string|null};overview?:Summary[];localCapacity?:Hosts["localCapacity"];image?:import('svelte').ComponentProps<typeof BuildImage>['image']|null;waiting?:{id:string;worker:string|null;local:boolean;sha:string;scenario:string}|null;revision?:number;checksDisabled?:boolean;managerOnly?:boolean;container?:boolean;recovering?:string[];addProject?:boolean;addOrganization?:boolean;desktop?:boolean;paused?:string[];projects?:string[];occupancy?:Record<string,string>;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];lastScan?:number|null;watch:{review_run?:number;either?:boolean;worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
   const token=location.hash.slice(1)||sessionStorage.getItem('session')||''
   if(location.hash){sessionStorage.removeItem('project');sessionStorage.setItem('session',token);history.replaceState(null,'',location.pathname)}
@@ -536,6 +537,9 @@
         {#if j.run_id}<a href={runUrl(j)} target="_blank" rel="noreferrer">{j.failed_job?'View failed job':'View GitHub run'} <ArrowUpRight size={14}/></a>{/if}
         {#if j.result==='failure'}<span>{failureHelp(j)}</span>{/if}
         {#if j.detail}<span>{j.detail}</span>{/if}
+        {#if j.manager_build||j.worker_build}
+          <ServiceBuilds rows={[{manager:j.manager_build,worker:j.worker_build}]}/>
+        {/if}
       </div>
     </details>
   {/each}

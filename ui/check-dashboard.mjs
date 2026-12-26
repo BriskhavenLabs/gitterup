@@ -15,6 +15,8 @@ try {
     const page = await browser.newPage({viewport:{width,height:844}})
     page.setDefaultTimeout(5000)
     const project='example/sample'
+    const managerBuild={version:'0.1.0-dev',os:'macos',arch:'aarch64',sha256:'a'.repeat(64)}
+    const workerBuild={...managerBuild,os:'linux',arch:'x86_64',sha256:'b'.repeat(64)}
     const image={info:{current:'gitterup-base',previous:null,verified:null,previousVerified:null},task:{busy:false,error:null}}
     const worker={id:'worker-1',name:'Build Mac',online:true}
     const state={image,worker,project,platform:'Linux',jobs:[],watch:null}
@@ -30,6 +32,7 @@ try {
         const days=Number(path.split('/').pop())
         const missing={samples:0,seconds:0}
         const sample={kind:'Project tests',computer:'Example computer',arch:'ARM64',id:'12345678-example',
+          builds:[{manager:managerBuild,worker:workerBuild,attempts:62,passed:60,failed:2},{manager:null,worker:null,attempts:3,passed:0,failed:1,stopped:1,interrupted:1}],
           attempts:65,passed:60,failed:3,stopped:1,interrupted:1,blocked:1,active:0,automatic:42,
           execution:{samples:62,seconds:420},local_wait:missing,preparation:{samples:60,seconds:180},github_wait:missing,cleanup:missing}
         return route.fulfill({json:{project,days,through:1717376400,groups:days===7?[]:[sample]}})
@@ -83,6 +86,12 @@ try {
     const report=page.getByRole('region',{name:'Check report'})
     await report.getByText('60 passed').waitFor()
     await report.getByText('Cleanup needed · 1').waitFor()
+    await report.getByRole('button',{name:'GitterUp versions'}).click()
+    await report.getByText('Manager · 0.1.0-dev · macOS ARM64 · aaaaaaaaaaaa').waitFor()
+    await report.getByText('Worker · 0.1.0-dev · Linux x64 · bbbbbbbbbbbb').waitFor()
+    await report.getByText('62 started · 60 passed · 2 failed').waitFor()
+    await report.getByText('Manager · Not recorded').waitFor()
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
     await report.getByText('3s avg · 60 measured').waitFor()
     await report.getByText(/across 62 of 65 finished checks/).waitFor()
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
@@ -313,6 +322,13 @@ try {
     await row.click()
     await page.getByText('Local job time · Unavailable').waitFor()
     await page.getByText('Computer reserved · 27s including setup and cleanup').waitFor()
+    const versions=page.locator('.detail').getByRole('button',{name:'GitterUp versions'})
+    assert.equal(await versions.count(),0)
+    Object.assign(job,{manager_build:managerBuild,worker_build:managerBuild})
+    update()
+    await versions.click()
+    await page.getByText('Manager and worker · 0.1.0-dev · macOS ARM64 · aaaaaaaaaaaa').waitFor()
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
     Object.assign(job,{execution_seconds:12,github_wait:17,prepare_seconds:9,cleanup_seconds:0,queued_job:83})
     state.jobs.push({...job,name:'older',execution_seconds:null})
     update()

@@ -224,6 +224,10 @@ This command reads the local dashboard through its private session. It needs no 
 
 Under **Recent checks**, choose **View check report** for the current project. Select the last seven days, the last 30 days or all saved history. **Refresh report** reads a new snapshot from the running manager. Opening it never starts work or contacts GitHub.
 
+Expand **GitterUp versions** in a report to compare outcomes before and after an update. Open an individual recent check to see which manager and worker started it. The version includes the computer’s operating system, processor type and the first 12 characters of the program’s SHA-256 fingerprint. This distinguishes builds that share the same version number. **Commit** identifies the project code being tested.
+
+The manager measures its program at startup. A paired worker reports its own measurement over the existing connection before preparation. A local check uses the manager program for both roles. These details help diagnose problems and do not verify who built the software. Older checks keep their original records. **Not recorded** can also mean an older worker, an unreadable program or a check that ended before preparation. The report’s JSON includes full fingerprints and outcome counts in each group’s `builds` list.
+
 Run `gitterup report` for the last 30 days across connected projects. Use `gitterup --selected example/site report --days 7` for one project. Choose `--days 0` for all history or 1 to 3650 for a rolling number of 24-hour periods. Add `--json` for the complete counts, computer identities and timing totals. Keep exports private.
 
 - Each saved attempt counts once by its start time, including attempts that stopped before reaching GitHub. Unassigned requests are excluded. Project tests, machine checks and deliberate failure or cancellation diagnostics appear separately.

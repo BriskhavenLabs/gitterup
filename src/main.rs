@@ -11,6 +11,7 @@ mod preflight;
 mod report;
 mod server;
 mod setup;
+mod software;
 #[cfg(any(target_os = "linux", test))]
 mod volume_keys;
 mod waiting;
@@ -171,6 +172,10 @@ fn now() -> u64 {
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 struct Job {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    manager_build: Option<software::Build>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    worker_build: Option<software::Build>,
     #[serde(default)]
     arch: link::Architecture,
     #[serde(default)]
@@ -220,6 +225,8 @@ struct Job {
 impl Job {
     fn new(project: &str, scenario: Scenario) -> Self {
         Self {
+            manager_build: software::current(),
+            worker_build: None,
             arch: link::Architecture::native(),
             template: None,
             name: machine::guest_name(),
@@ -607,6 +614,10 @@ impl Manager {
             j.result = Some("cancelled".into());
             return Ok(());
         }
+        j.worker_build = match &remote {
+            Some(worker) => worker.build(),
+            None => j.manager_build.clone(),
+        };
         self.step(j, "preparing")?;
         let preparing = Instant::now();
         if let Some(worker) = &remote {
@@ -1108,6 +1119,12 @@ fn database(path: &std::path::Path) -> Result<Arc<Mutex<Connection>>> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let opts = Options::parse();
+    if matches!(
+        opts.command,
+        Action::Agent | Action::Serve { .. } | Action::Run { live: false, .. }
+    ) {
+        software::capture();
+    }
     let root = opts
         .data
         .or_else(|| dirs::data_local_dir().map(|p| p.join("gitterup")))
