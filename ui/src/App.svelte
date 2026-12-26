@@ -15,7 +15,7 @@
   import Machine from './Machine.svelte'
 
   type Job = {manager_build?:Build;worker_build?:Build;local_wait?:number|null;github_wait?:number|null;prepare_seconds?:number|null;cleanup_seconds?:number|null;execution_seconds?:number|null;no_cleanup?:boolean;cleanup_help?:string|null;template?:string|null;failed_job?:number|null;waiting_id?:string|null;queued_job?:number|null;worker_id:string|null;automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
-  type Snapshot={additional?:string[];reserved?:string[];ubuntuWorker?:string|null;workers?:import('svelte').ComponentProps<typeof Computers>['workers'];allowed?:{local:boolean;worker:string|null};overview?:Summary[];localCapacity?:Hosts["localCapacity"];image?:import('svelte').ComponentProps<typeof BuildImage>['image']|null;waiting?:{extras?:string[];id:string;worker:string|null;local:boolean;sha:string;scenario:string}|null;revision?:number;checksDisabled?:boolean;managerOnly?:boolean;container?:boolean;recovering?:string[];addProject?:boolean;addOrganization?:boolean;desktop?:boolean;paused?:string[];projects?:string[];occupancy?:Record<string,string>;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];lastScan?:number|null;watch:{review_run?:number;either?:boolean;worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
+  type Snapshot={additional?:string[];reserved?:string[];ubuntuWorker?:string|null;workers?:import('svelte').ComponentProps<typeof Computers>['workers'];allowed?:{local:boolean;worker:string|null};overview?:Summary[];localCapacity?:Hosts["localCapacity"];image?:import('svelte').ComponentProps<typeof BuildImage>['image']|null;waiting?:{extras?:string[];id:string;worker:string|null;local:boolean;sha:string;scenario:string}|null;revision?:number;checksDisabled?:boolean;managerOnly?:boolean;container?:boolean;recovering?:string[];addProject?:boolean;addOrganization?:boolean;desktop?:boolean;paused?:string[];projects?:string[];occupancy?:Record<string,string>;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];lastScan?:number|null;watch:{extras?:string[];review_run?:number;either?:boolean;worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
   const token=location.hash.slice(1)||sessionStorage.getItem('session')||''
   if(location.hash){sessionStorage.removeItem('project');sessionStorage.setItem('session',token);history.replaceState(null,'',location.pathname)}
   let scope=locationScope()
@@ -65,6 +65,7 @@
   }
   let target=$state<string|null>(null)
   function chooseComputer(id:string){
+    selectedPool=''
     target=id
     if(data)sessionStorage.setItem('computer/'+data.project,id)
   }
@@ -72,6 +73,10 @@
   let extra=$derived(extras.find(w=>w.id===target))
   let chosen=$derived(extra??data?.worker)
   let both=$derived(canLocal && canWorker && !extra)
+  let selectedPool=$state('')
+  let poolKey=$derived(JSON.stringify([data?.project,data?.worker?.id,data?.additional]))
+  let poolChanged=$derived(!!selectedPool && selectedPool!==poolKey)
+  let pool=$derived(!!selectedPool && !poolChanged)
   let either=$derived(both && eitherId===data?.worker?.id)
   let remote=$derived(!!chosen && (!!data?.managerOnly || target===chosen.id))
   let permitted=$derived(remote?!!extra||canWorker:canLocal)
@@ -89,16 +94,20 @@
   let otherBusy=$derived(otherId&&data?.occupancy?.[otherId])
   let otherName=$derived(remote?'This computer':data?.worker?.name)
   let paused=$derived(data?.paused?.includes(computerId))
-  let watchPaused=$derived(data?.watch && !data.watch.either && data.paused?.includes(data.watch.worker||'local'))
-  let watchBusy=$derived(!!data?.watch && !!data?.occupancy?.[data.watch.worker||'local'])
+  let watchPaused=$derived(data?.watch && !data.watch.extras?.length && !data.watch.either && data.paused?.includes(data.watch.worker||'local'))
+  let watchBusy=$derived(!!data?.watch && [data.watch.worker||'local',...(data.watch.extras??[])].some(id=>data?.occupancy?.[id]))
   let watchStatus=$derived.by(()=>{
     const watch=data?.watch
     if(!watch)return ''
     if(watch.queue && watch.review_run && watch.warning)return watch.warning
     if(watchPaused)return 'Waiting for '+watch.computer+' to resume.'
-    if(!watch.either && watchBusy)return 'Waiting for '+watch.computer+' to be free before checking again.'
-    if(!watch.either && watch.worker && (watch.worker!==data?.worker?.id||!data.worker.online))return 'Waiting for '+watch.computer+' to reconnect.'
+    if(!watch.extras?.length && !watch.either && watchBusy)return 'Waiting for '+watch.computer+' to be free before checking again.'
+    if(!watch.extras?.length && !watch.either && watch.worker && (watch.worker!==data?.worker?.id||!data.worker.online))return 'Waiting for '+watch.computer+' to reconnect.'
     if(watch.warning)return watch.warning
+    if(watch.extras?.length){
+      const reason=waitReason({local:false,worker:watch.worker??null,extras:watch.extras},data!,true)
+      if(reason)return reason
+    }
     if(!data?.lastScan)return watch.queue?'Waiting for the first GitHub queue check.':'Waiting to check GitHub for new code.'
     return (watch.queue?'Looking for requests on ':'Checking for new code on ')+watch.branch+' every minute when available.'
   })
@@ -219,7 +228,11 @@
     pending=true;error=''
     try {
       const computer=either?'either-'+eitherId:remote?'paired-'+data!.worker!.id:'local'
-      await api('watch/'+(data?.watch?'off':(trigger==='queue'?'queue-':'')+computer),'POST')
+      if(!data?.watch && poolChanged)throw Error('Review the worker list before turning on automatic checks.')
+      if(!data?.watch && pool){
+        await api('watch/workers','POST',{primary:data!.worker!.id,extras:data!.additional,queue:trigger==='queue'})
+      }else await api('watch/'+(data?.watch?'off':(trigger==='queue'?'queue-':'')+computer),'POST')
+      selectedPool=''
       eitherId=''
       update(await (await api('status')).json())
     }catch(e){error=(e as Error).message}finally{pending=false}
@@ -413,7 +426,7 @@
     {:else if data.worker}
       <select aria-label="Run on" value={extra?.id??(remote?'paired':'local')} disabled={pending} onchange={e=>chooseComputer(e.currentTarget.value==='paired'?data!.worker!.id:e.currentTarget.value)}>
         {#if !data.managerOnly}<option value="local">This computer{canLocal?'':' · Not allowed'}</option>{/if}
-        {#each extras as w}<option value={w.id}>{w.name} · One-time checks{w.online?'':' · Offline'}</option>{/each}
+        {#each extras as w}<option value={w.id}>{w.name} · {data.watch?.extras?.includes(w.id)?'Automatic and one-time checks':'One-time checks'}{w.online?'':' · Offline'}</option>{/each}
         <option value="paired">{data.worker.name}{!canWorker?' · Not allowed':data.worker.online?'':' · Offline'}</option>
       </select>
     {:else}{current?.worker_name || 'This computer'}{/if}
@@ -469,7 +482,7 @@
     <QueueCheck worker={data.worker} {extras} poolOnly={!!extra} {remote} {both} {project} disabled={pending||!online} submit={queueCheck}/>
   {/key}
 {/if}
-{#if data.pairing}<Computers waitingExtras={data.waiting?.extras} {manualAccess} additional={data.additional} ubuntuWorker={data.ubuntuWorker} project={data.project} {allowWorker} ready={online&&!pending} {canWorker} container={!!data.container} pairing={data.pairing} worker={data.worker} workers={data.workers} occupied={data.occupancy} busy={!!(data.worker && data.occupancy?.[data.worker.id])} {token}/>{/if}
+{#if data.pairing}<Computers automaticExtras={data.watch?.extras} waitingExtras={data.waiting?.extras} {manualAccess} additional={data.additional} ubuntuWorker={data.ubuntuWorker} project={data.project} {allowWorker} ready={online&&!pending} {canWorker} container={!!data.container} pairing={data.pairing} worker={data.worker} workers={data.workers} occupied={data.occupancy} busy={!!(data.worker && data.occupancy?.[data.worker.id])} {token}/>{/if}
 {#if data.image}
   <BuildImage free={data.localCapacity?.free_gib} image={data.image} {online} change={async ({action,info})=>{
     await api('image/'+action,'POST',{current:info.current,previous:info.previous})
@@ -504,6 +517,9 @@
         {#if data.watch.queue && data.watch.review_run && data.watch.warning}
           <a href={'https://github.com/'+data.project+'/actions/runs/'+data.watch.review_run} target="_blank" rel="noreferrer">Review waiting run on GitHub <ArrowUpRight size={14}/></a>
         {/if}
+        {#if data.watch.extras?.length}
+          <p>Only the workers listed above can take these automatic checks. Turn off and choose again to change the list.</p>
+        {/if}
         {#if data.watch.either && data.watch.worker}
           <p>{flexibleStatus(data,data.watch.worker)}</p>
         {/if}
@@ -518,17 +534,27 @@
             <option value="queue">When requested on GitHub</option>
           </select>
         </label>
-        {#if data.worker && both}
+        {#if poolChanged}
+          <p role="alert">The list of workers changed. Review it before turning on automatic checks.</p>
+          <button class="quiet" onclick={()=>selectedPool=''}>Review computers</button>
+        {:else if canWorker && extras.length}
+          <label class="either">
+            <input type="checkbox" checked={pool} disabled={pending}
+              onchange={event=>{selectedPool=event.currentTarget.checked?poolKey:'';eitherId=''}}/>
+            Use the first free worker for automatic checks
+          </label>
+        {/if}
+        {#if data.worker && both && !selectedPool}
           <label class="either">
             <input type="checkbox" checked={either} disabled={pending}
               onchange={event=>eitherId=event.currentTarget.checked?data!.worker!.id:''}/>
             Use either computer
           </label>
         {/if}
-        <p>{trigger==='queue'?'Pick up waiting and future Test project requests for the latest default branch revision. Leave the ticket blank on GitHub.':'Every minute, look for new code on the default branch.'} {#if either}{flexibleStatus(data,eitherId)}{:else}Run on {machine || 'this computer'}.{/if} Only enable this for a project you trust.</p>
+        <p>{trigger==='queue'?'Pick up waiting and future Test project requests for the latest default branch revision. Leave the ticket blank on GitHub.':'Every minute, look for new code on the default branch.'} {#if pool}Turning this on allows these workers to read and run project code automatically until you turn it off. <strong>{[data.worker?.name,...extras.map(w=>w.name)].join(' · ')}</strong>{:else if either}{flexibleStatus(data,eitherId)}{:else}Run on {machine || 'this computer'}.{/if} Only enable this for a project you trust.</p>
       {/if}
     </div>
-    <button disabled={pending||!online||(!data.watch&&!either&&(offline||paused))} onclick={toggleWatch}>{data.watch?'Turn off':'Turn on'}</button>
+    <button disabled={pending||!online||(!data.watch&&(poolChanged||(!pool&&!either&&(offline||paused))))} onclick={toggleWatch}>{data.watch?'Turn off':'Turn on'}</button>
   </section>
 {/if}
 <section class="history">

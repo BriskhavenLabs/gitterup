@@ -160,22 +160,34 @@ impl Manager {
                 SELECT 1 FROM json_each(waiting.body,'$.extras') WHERE value=?2)",
                 params![key, id],
             )?;
+            tx.execute(
+                "DELETE FROM watches WHERE project=?1 AND EXISTS (
+                SELECT 1 FROM json_each(watches.body,'$.extras') WHERE value=?2)",
+                params![key, id],
+            )?;
             tx.commit()?;
         }
         Ok(())
     }
 
     /// Pick an approved paired worker under the reservation lock, preferring
-    /// the displayed primary. Return an error on stale access or no free slot.
+    /// the displayed primary. Return None if all workers are busy or unavailable,
+    /// and an error on stale access or failed storage.
     pub(super) fn free_worker(
         &self,
         primary: Uuid,
+        extras: &[Uuid],
         active: &std::collections::HashMap<Option<Uuid>, crate::Reservation>,
-    ) -> Result<Uuid> {
+    ) -> Result<Option<Uuid>> {
         self.require_allowed(false, Some(primary))?;
+        let approved = self.additional()?;
+        ensure!(
+            extras.iter().all(|id| approved.contains(id)),
+            "The paired workers changed. Review the schedule."
+        );
         let occupied = self.occupancy()?;
         let paused = self.paused()?;
-        for id in std::iter::once(primary).chain(self.additional()?) {
+        for id in std::iter::once(primary).chain(extras.iter().copied()) {
             let key = crate::computer_key(Some(id));
             if !active.contains_key(&Some(id))
                 && !occupied.contains_key(&key)
@@ -186,12 +198,10 @@ impl Manager {
                     .and_then(|w| w.capacity())
                     .is_some_and(|c| c.available())
             {
-                return Ok(id);
+                return Ok(Some(id));
             }
         }
-        anyhow::bail!(
-            "No allowed paired computer is ready. Check connections, pauses and free space."
-        )
+        Ok(None)
     }
 
     /// Verify every computer requested by a queue or scheduling action.

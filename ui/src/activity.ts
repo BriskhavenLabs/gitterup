@@ -57,9 +57,10 @@ export function flexibleStatus(data:Computers,id:string):string{
 /**
  * Describe why a saved request is waiting on its approved computers.
  * Uses the dashboard snapshot only. Missing capacity means readiness is unknown.
+ * For an automatic schedule, return an empty string when a worker can run.
  * Returns a message without making requests or throwing errors.
  */
-export function waitReason(request:RequestTarget,data:Computers):string{
+export function waitReason(request:RequestTarget,data:Computers,automatic=false):string{
   const reasons:string[]=[]
   const check=(reason:string)=>{
     if(reason)reasons.push(reason)
@@ -69,11 +70,11 @@ export function waitReason(request:RequestTarget,data:Computers):string{
   for(const id of [request.worker,...(request.extras??[])]){
     if(!id)continue
     const worker=data.workers?.find(w=>w.id===id)??data.worker
-    if(worker?.id!==id)return 'The paired computer changed. Cancel this request and choose again.'
+    if(worker?.id!==id)return automatic?'A worker was removed. Turn off automatic checks and choose again.':'The paired computer changed. Cancel this request and choose again.'
     if(check(computerProblem(data,worker.id,worker.name,worker.capacity,worker.online)))paired=true
   }
   const local=request.local && !data.managerOnly && check(computerProblem(data,'local','This computer',data.localCapacity))
-  if(paired||local)return 'Waiting for the manager to assign a computer.'
+  if(paired||local)return automatic?'':'Waiting for the manager to assign a computer.'
   return reasons.length?reasons.join('. ')+'.':'Review the computers for this request.'
 }
 

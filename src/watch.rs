@@ -20,6 +20,8 @@ pub(crate) struct Watch {
     queue: bool,
     #[serde(default)]
     either: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    extras: Vec<Uuid>,
     version: Uuid,
     repo: u64,
     branch: String,
@@ -32,7 +34,9 @@ pub(crate) struct Watch {
 }
 impl Watch {
     fn allows(&self, worker: Option<Uuid>) -> bool {
-        self.worker == worker || (self.either && self.worker.is_some() && worker.is_none())
+        self.worker == worker
+            || worker.is_some_and(|id| self.extras.contains(&id))
+            || (self.either && self.worker.is_some() && worker.is_none())
     }
 }
 
@@ -114,17 +118,45 @@ impl Manager {
     /// A fixed worker must be online. A flexible watch keeps both approved identities
     /// and defers availability checks to each scheduling attempt.
     pub(crate) async fn enable(&self, target: Target, queue: bool) -> Result<()> {
+        self.enable_selection(target, queue, Vec::new()).await
+    }
+
+    /// Authorize automatic checks on the displayed primary and extra workers.
+    /// Queue mode handles GitHub requests. Return an error if permissions,
+    /// the selected workers or project checks cannot be verified.
+    pub(crate) async fn enable_workers(
+        &self,
+        primary: Uuid,
+        extras: Vec<Uuid>,
+        queue: bool,
+    ) -> Result<()> {
+        ensure!(!extras.is_empty(), "Choose at least one extra worker.");
+        self.enable_selection(Target::Worker(primary), queue, extras)
+            .await
+    }
+
+    async fn enable_selection(&self, target: Target, queue: bool, extras: Vec<Uuid>) -> Result<()> {
+        let pool = !extras.is_empty();
+        let verify = || -> Result<()> {
+            self.require_checks()?;
+            self.require_target(&target)?;
+            if pool {
+                ensure!(
+                    matches!(target, Target::Worker(_)) && self.additional()? == extras,
+                    "Allowed computers changed. Review automatic checks."
+                );
+            }
+            Ok(())
+        };
         ensure!(
             matches!(target, Target::Paired | Target::Worker(_)) || !self.manager_only,
             "Choose a paired computer"
         );
-        self.require_checks()?;
-        self.require_target(&target)?;
+        verify()?;
         let (branch, sha, repo) = self.gh.inspect(Scenario::Project).await?;
         self.gh.require_tests(&sha).await?;
         let lock = self.active.lock().unwrap();
-        self.require_checks()?;
-        self.require_target(&target)?;
+        verify()?;
         ensure!(
             self.watch()?.is_none(),
             "A check or automatic testing is already active"
@@ -135,7 +167,7 @@ impl Manager {
                 .allowed()?
                 .worker
                 .and_then(|id| self.computers.find(id))
-                .filter(|w| either || w.online())
+                .filter(|w| pool || either || w.online())
                 .context("Connect the selected computer first")?;
             if let Target::Either(id) = target {
                 ensure!(
@@ -143,6 +175,12 @@ impl Manager {
                     "The paired computer changed. Review your choice."
                 );
                 (Some(id), format!("{} or this computer", w.name))
+            } else if pool {
+                let mut names = vec![w.name.clone()];
+                for id in &extras {
+                    names.push(self.paired(*id)?.name.clone());
+                }
+                (Some(w.id), names.join(" or "))
             } else {
                 (Some(w.id), w.name.clone())
             }
@@ -150,11 +188,12 @@ impl Manager {
             (None, "This computer".into())
         };
         ensure!(
-            either || (!lock.contains_key(&worker) && !self.is_paused(worker)?),
+            pool || either || (!lock.contains_key(&worker) && !self.is_paused(worker)?),
             "Wait for the computer to finish or resume it before enabling checks"
         );
         self.write_watch(&Watch {
             queue,
+            extras,
             either,
             version: Uuid::new_v4(),
             repo,
@@ -222,14 +261,48 @@ impl Manager {
         self.available_target(id, local_ready, &active)
     }
 
+    /// Select a worker under the reservation lock for the given schedule version
+    /// and primary identity. Return None when busy. Reject stale settings or revoked grants.
+    pub(super) fn scheduled_worker(
+        &self,
+        primary: Uuid,
+        version: Uuid,
+        active: &HashMap<Option<Uuid>, crate::Reservation>,
+    ) -> Result<Option<Uuid>> {
+        let w = self
+            .watch()?
+            .context("Automatic checks have been turned off")?;
+        ensure!(
+            w.version == version && w.worker == Some(primary) && !w.extras.is_empty() && !w.either,
+            "Automatic checks changed."
+        );
+        self.free_worker(primary, &w.extras, active)
+    }
+
     async fn poll(&self, w: Watch, scan: &mut Scan) -> Result<()> {
         if let Err(error) = self.require_allowed(w.either || w.worker.is_none(), w.worker) {
             return self.report_scan(w.version, Some(&error.to_string()));
         }
-        if !w.either && self.is_paused(w.worker)? {
+        let pool = !w.extras.is_empty();
+        if pool {
+            let primary = w.worker.context("Choose a primary worker.")?;
+            let ready = {
+                let active = self.active.lock().unwrap();
+                self.scheduled_worker(primary, w.version, &active)
+            };
+            match ready {
+                Ok(Some(_)) => (),
+                // Availability is displayed from current reports. A busy
+                // worker is normal and must not overwrite a GitHub warning.
+                Ok(None) => return Ok(()),
+                Err(error) => return self.report_scan(w.version, Some(&error.to_string())),
+            }
+        }
+        if !pool && !w.either && self.is_paused(w.worker)? {
             return Ok(());
         }
-        if !w.either
+        if !pool
+            && !w.either
             && let Some(id) = w.worker
             && !self.computers.find(id).is_some_and(|x| x.online())
         {
@@ -246,7 +319,7 @@ impl Manager {
         } else {
             w.worker.is_some()
         };
-        if remote {
+        if remote && !pool {
             let capacity = w
                 .worker
                 .and_then(|id| self.computers.find(id))
@@ -254,7 +327,7 @@ impl Manager {
             if !capacity.is_some_and(|c| c.available()) {
                 return self.report_scan(w.version,Some("Waiting for the paired computer. Check that it is idle and has four cores and 15 GiB free on the build drive."));
             }
-        } else if let Err(error) = crate::machine::ready(&self.current_image()?).await {
+        } else if !remote && let Err(error) = crate::machine::ready(&self.current_image()?).await {
             return self.report_scan(w.version, Some(&error.to_string()));
         }
         // Only a GitHub request consumes the polling interval. A worker
@@ -337,6 +410,14 @@ impl Manager {
             (false, None, None) => w.sha != sha,
             _ => false,
         };
+        if !w.extras.is_empty() {
+            self.require_allowed(false, w.worker)?;
+            let approved = self.additional()?;
+            ensure!(
+                !w.either && w.extras.iter().all(|id| approved.contains(id)),
+                "The scheduled workers changed."
+            );
+        }
         if w.either {
             ensure!(
                 !self.manager_only && w.worker.and_then(|id| self.computers.find(id)).is_some(),
@@ -371,6 +452,7 @@ mod tests {
     use super::*;
     fn either_watch(id: Uuid) -> Watch {
         Watch {
+            extras: vec![],
             worker: Some(id),
             either: true,
             queue: false,
@@ -733,8 +815,64 @@ mod tests {
             assert!(m.watch().unwrap().is_none());
             assert!(m.enable(Target::Either(id), queue).await.is_err());
             assert!(m.jobs().unwrap().is_empty());
+            let second = m.computers.add_ready_worker();
+            assert!(m.enable_workers(id, vec![second], queue).await.is_err());
+            m.change_manual(id, second, true).unwrap();
+            assert!(m.enable_workers(id, vec![], queue).await.is_err());
+            m.enable_workers(id, vec![second], queue).await.unwrap();
+            let saved = m.watch().unwrap().unwrap();
+            assert_eq!(saved.extras, vec![second]);
+            assert!(!saved.either && saved.queue == queue && !saved.allows(None));
+            m.change_manual(id, second, false).unwrap();
+            assert!(m.watch().unwrap().is_none());
         }
         server.abort();
+    }
+
+    #[test]
+    fn automatic_pool_rechecks_capacity_access_and_schedule_under_the_lock() {
+        let mut m = crate::tests::fixture();
+        m.manager_only = true;
+        let primary = m.computers.add_ready_worker();
+        let second = m.computers.add_ready_worker();
+        let later = m.computers.add_ready_worker();
+        m.set_allowed(crate::placement::Allowed {
+            local: false,
+            worker: Some(primary),
+        })
+        .unwrap();
+        m.change_manual(primary, second, true).unwrap();
+        let mut w = either_watch(primary);
+        w.either = false;
+        w.extras = vec![second];
+        m.write_watch(&w).unwrap();
+        m.change_manual(primary, later, true).unwrap();
+        let reserve = |v, sha: &str| {
+            m.reserve(
+                Scenario::Project,
+                Target::Available(primary),
+                Some((v, sha.into(), None)),
+            )
+        };
+        assert!(reserve(Uuid::new_v4(), "next").is_err());
+        assert_eq!(
+            m.scheduled_worker(primary, w.version, &m.active.lock().unwrap())
+                .unwrap(),
+            Some(primary)
+        );
+        m.set_paused(&primary.to_string(), true).unwrap();
+        let (job, _) = reserve(w.version, "next").unwrap();
+        assert!(job.automatic);
+        assert_eq!(job.worker_id, Some(second));
+        assert!(reserve(w.version, "later").is_err());
+        assert_eq!(m.watch().unwrap().unwrap().sha, "next");
+        m.set_paused(&primary.to_string(), false).unwrap();
+        assert!(reserve(w.version, "next").is_err());
+        m.change_manual(primary, later, false).unwrap();
+        assert!(m.watch().unwrap().is_some());
+        m.disable().unwrap();
+        assert!(reserve(w.version, "later").is_err());
+        assert_eq!(m.jobs().unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -907,6 +1045,7 @@ mod tests {
         other.project = "example/other".into();
         let version = Uuid::new_v4();
         let watch = Watch {
+            extras: vec![],
             either: false,
             version,
             queue: true,
@@ -969,6 +1108,7 @@ mod tests {
         m.db = crate::database(&path).unwrap();
         let version = Uuid::new_v4();
         let mut w = Watch {
+            extras: vec![],
             either: false,
             version,
             queue: true,
@@ -1021,6 +1161,7 @@ mod tests {
         assert!(m.watch().unwrap().is_none());
         let version = Uuid::new_v4();
         let w = Watch {
+            extras: vec![],
             either: false,
             queue: false,
             version,

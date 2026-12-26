@@ -161,7 +161,7 @@ SELECT p.key, disabled.project IS NOT NULL, json_extract(w.body,'$.warning') IS 
        json_extract(last.body,'$.result'), json_extract(last.body,'$.worker_id'),
        active.name, json_extract(active.body,'$.stage'), json_extract(active.body,'$.cleanup'),
        json_extract(active.body,'$.worker_id'), w.project IS NOT NULL,
-       json_extract(w.body,'$.worker'), json_extract(w.body,'$.either'),json_extract(q.body,'$.extras')
+       json_extract(w.body,'$.worker'), json_extract(w.body,'$.either'),json_extract(q.body,'$.extras'),json_extract(w.body,'$.extras')
 FROM json_each(?1) p
 LEFT JOIN disabled_projects disabled ON disabled.project=p.value
 LEFT JOIN watches w ON w.project=p.value
@@ -220,7 +220,11 @@ pub(super) fn read(catalog: &[Manager], reservations: &Active) -> anyhow::Result
             let automatic = if row.get::<_, bool>(11)? {
                 let worker = worker(12)?;
                 Some(Request {
-                    extras: vec![],
+                    extras: row
+                        .get::<_, Option<String>>(15)?
+                        .map(|v| serde_json::from_str(&v))
+                        .transpose()?
+                        .unwrap_or_default(),
                     local: worker.is_none() || row.get::<_, Option<bool>>(13)?.unwrap_or(false),
                     worker,
                 })

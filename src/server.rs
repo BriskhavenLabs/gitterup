@@ -325,6 +325,24 @@ async fn availability(
         .map_err(conflict)?;
     Ok(StatusCode::NO_CONTENT)
 }
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkerSchedule {
+    primary: uuid::Uuid,
+    extras: Vec<uuid::Uuid>,
+    queue: bool,
+}
+
+async fn watch_workers(
+    axum::Extension(app): axum::Extension<App>,
+    Json(choice): Json<WorkerSchedule>,
+) -> Result<StatusCode, Error> {
+    app.manager
+        .enable_workers(choice.primary, choice.extras, choice.queue)
+        .await
+        .map_err(conflict)?;
+    Ok(StatusCode::NO_CONTENT)
+}
 async fn watch(
     axum::Extension(app): axum::Extension<App>,
     Path(target): Path<String>,
@@ -693,6 +711,7 @@ fn routes(app: App) -> Router {
         .route("/api/ubuntu-worker", get(download_worker))
         .route("/api/computers", get(networks).post(change))
         .route("/api/computers/{computer}/{action}", post(availability))
+        .route("/api/watch/workers", post(watch_workers))
         .route("/api/watch/{target}", post(watch))
         .route("/api/image/{action}", post(change_image))
         .route("/api/report/{days}", get(report))

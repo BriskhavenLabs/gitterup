@@ -82,6 +82,11 @@ try {
         state.jobs.unshift(placed)
         return route.fulfill({json:placed})
       }
+      if(path==='/api/watch/workers'){
+        const body=route.request().postDataJSON()
+        assert.deepEqual(body,{primary:worker.id,extras:['worker-2'],queue:true})
+        state.watch={branch:'main',computer:'Build Mac or Second computer',worker:worker.id,extras:body.extras,queue:true}
+      }
       if(path==='/api/watch/queue-either-worker-1')state.watch={branch:'main',computer:'Build Mac or this computer',worker:worker.id,queue:true,either:true}
       if(path==='/api/watch/paired-worker-1')state.watch={branch:'main',computer:worker.name,worker:worker.id}
       if(path==='/api/watch/queue-paired-worker-1')state.watch={queue:true,branch:'main',computer:worker.name}
@@ -216,6 +221,28 @@ try {
     await page.getByLabel('Run automatically').selectOption('queue')
     const either=page.getByLabel('Use either computer')
     assert.equal(await either.isChecked(),false)
+    state.workers=[worker,{...worker,id:'worker-2',name:'Second computer'}]
+    state.additional=['worker-2']
+    socket.send(JSON.stringify(state))
+    const pool=page.getByLabel('Use the first free worker for automatic checks')
+    await pool.check()
+    await page.getByText(/Turning this on allows/).waitFor()
+    state.additional=[]
+    socket.send(JSON.stringify(state))
+    await page.getByText(/The list of workers changed/).waitFor()
+    assert.ok(await button('Turn on').isDisabled())
+    await button('Review computers').click()
+    state.additional=['worker-2']
+    socket.send(JSON.stringify(state))
+    await pool.check()
+    await button('Turn on').click()
+    await page.getByText('GitHub queue on · Build Mac or Second computer').waitFor()
+    await button('Turn off').click()
+    await button('Turn on').waitFor()
+    assert.ok(!await pool.isChecked())
+    delete state.additional
+    delete state.workers
+    socket.send(JSON.stringify(state))
     await either.check()
     const automatic=page.getByRole('region',{name:'Automatic checks'})
     await automatic.getByText(/Try Build Mac first/).waitFor()
@@ -287,7 +314,7 @@ try {
     assert.ok(await button('Machine check').isDisabled())
     await button('Turn off').click()
     await button('Turn off').waitFor({state:'detached'})
-    assert.deepEqual(calls,['/api/watch/queue-either-worker-1','/api/watch/off','/api/watch/queue-paired-worker-1','/api/watch/off','/api/watch/paired-worker-1','/api/watch/off'])
+    assert.deepEqual(calls,['/api/watch/workers','/api/watch/off','/api/watch/queue-either-worker-1','/api/watch/off','/api/watch/queue-paired-worker-1','/api/watch/off','/api/watch/paired-worker-1','/api/watch/off'])
     await button('Stop check').waitFor()
     assert.equal(await button('Test project on either computer').count(),0)
     const local={...job,name:'local-job',scenario:'check',started:124,worker_id:null,worker_name:null,stage:'running',automatic:false}

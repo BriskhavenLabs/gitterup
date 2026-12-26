@@ -2,7 +2,7 @@
 //! into scheduled jobs, in the same rotation as saved manual requests.
 use super::{Manager, Turns, Watch, owner};
 use crate::{Scenario, Target, github::queue::Ticket};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::{
     collections::HashMap,
     sync::{Arc, RwLock},
@@ -83,7 +83,11 @@ impl Probes {
                 None if previous.finished.elapsed() < RETRY => return Ok(false),
                 Some(start) if start.elapsed() < INTERVAL => {
                     if let Some(candidate) = previous.scan.ready.take() {
-                        let target = Target::fixed(candidate.remote);
+                        let target = if w.extras.is_empty() {
+                            Target::fixed(candidate.remote)
+                        } else {
+                            Target::Available(w.worker.context("Choose a primary worker.")?)
+                        };
                         let revision = (w.version, candidate.sha, candidate.ticket);
                         let reservation =
                             manager.reserve(Scenario::Project, target, Some(revision));
@@ -94,7 +98,7 @@ impl Probes {
                             previous.finished = Instant::now();
                         }
                         let (job, rx) = reservation?;
-                        if w.queue && w.either {
+                        if w.queue && (w.either || !w.extras.is_empty()) {
                             self.completed.remove(&key);
                         }
                         let manager = manager.clone();
@@ -163,6 +167,7 @@ impl Probes {
             return Ok(false);
         };
         if !w.either
+            && w.extras.is_empty()
             && (manager.active.lock().unwrap().contains_key(&w.worker)
                 || manager
                     .occupancy()?
@@ -285,6 +290,7 @@ mod tests {
             None,
         );
         let original = Watch {
+            extras: vec![],
             worker: Some(id),
             queue: false,
             either: false,
@@ -374,6 +380,7 @@ mod tests {
                 slow.local_addr().unwrap().port()
             });
             let w = Watch {
+                extras: vec![],
                 worker: Some(id),
                 queue: false,
                 either: false,

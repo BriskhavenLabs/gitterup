@@ -50,6 +50,8 @@ struct Capacity {
 }
 #[derive(Deserialize)]
 struct Watch {
+    #[serde(default)]
+    extras: Vec<uuid::Uuid>,
     computer: String,
     queue: bool,
     warning: Option<String>,
@@ -103,7 +105,17 @@ impl Summary {
                 .iter()
                 .any(|worker| worker.to_string() == id)
             {
-                states.push("one-time checks only".into());
+                let automatic = self.watch.as_ref().is_some_and(|watch| {
+                    watch.extras.iter().any(|worker| worker.to_string() == id)
+                });
+                states.push(
+                    if automatic {
+                        "automatic and one-time checks"
+                    } else {
+                        "one-time checks only"
+                    }
+                    .into(),
+                );
             } else if !permitted {
                 states.push("not allowed for this project".into());
             }

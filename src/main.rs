@@ -471,9 +471,11 @@ impl Manager {
             .transpose()?;
         let mut lock = self.active.lock().unwrap();
         self.require_checks()?;
-        let manual = revision.is_none() && waiting.is_none();
         let chosen = match target {
-            Target::Available(primary) if manual => Some(self.free_worker(primary, &lock)?),
+            Target::Available(primary) if waiting.is_none() => Some(match &revision {
+                Some((version, _, _)) => self.scheduled_worker(primary, *version, &lock)?,
+                None => self.free_worker(primary, &self.additional()?, &lock)?,
+            }.context("No allowed paired computer is ready. Check connections, pauses and free space.")?),
             Target::Worker(id) if revision.is_none() && self.additional()?.contains(&id) => {
                 Some(id)
             }
