@@ -2,6 +2,7 @@
  * Run from the repository root with --live, a release build, a prepared image,
  * GH_TOKEN and one authorized private GITTERUP_PROJECT. Uses two temporary
  * profiles on the same host. Interrupts one machine check and runs another.
+ * Use --before-preparation to reconnect before creating a single guest instead.
  * Add --during-build for a trusted project with tests lasting at least a minute.
  * This interrupts a running project check and then runs the project again.
  * Exits nonzero on failure and preserves the private profiles for recovery.
@@ -16,8 +17,10 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {setTimeout as sleep} from 'node:timers/promises'
 
+const before=process.argv[3]==='--before-preparation'
 const active=process.argv[3]==='--during-build'
-assert.deepEqual(process.argv.slice(2),active?['--live','--during-build']:['--live'],'Pass --live and optionally --during-build')
+assert.ok(process.argv[2]==='--live' && (process.argv.length===3 || (process.argv.length===4 && (before || active))),
+  'Pass --live and optionally --before-preparation or --during-build')
 const kind=active?'project':'check'
 const {GH_TOKEN,GITTERUP_PROJECT}=process.env
 assert.ok(GH_TOKEN && /^[\w.-]+\/[\w.-]+$/.test(GITTERUP_PROJECT || ''), 'Provide one test project and credential')
@@ -77,7 +80,7 @@ function guests(){
   return run('limactl',['list','--format','{{.Name}}']).trim().split(/\s+/)
 }
 // Cross-check the manager's history against GitHub. Other installations may
-// use this repository, so only check the two names created by this trial.
+// use this repository, so only check the names created by this trial.
 async function github(path){
   const response=await fetch('https://api.github.com/repos/'+GITTERUP_PROJECT+path,{
     redirect:'error',signal:AbortSignal.timeout(15000),
@@ -132,7 +135,38 @@ async function verifyDispatches(jobs){
   }
 }
 
-try{
+// Drop the original session while access is being checked. The worker retries
+// after three seconds, so the manager must keep the same reservation alive.
+async function reconnectBeforePreparation(first,peer){
+  assert.equal(first.stage,'checking')
+  closeConnections()
+  await until('offline before preparation',async()=>{
+    const s=await api()
+    assert.equal(s.jobs.length,1)
+    assert.equal(s.jobs[0].name,first.name)
+    assert.equal(s.jobs[0].stage,'checking')
+    assert.equal(s.occupancy[peer],s.project)
+    assert.ok(!s.jobs[0].run_id && !existsSync(marker))
+    return !s.worker.online
+  },5)
+  console.log('Worker disconnected before preparation. Reservation retained.')
+  const done=await until('one check after reconnection',async()=>{
+    const s=await api()
+    assert.equal(s.jobs.length,1)
+    assert.equal(s.jobs[0].name,first.name)
+    return s.jobs[0].finished && !s.occupancy[peer] && s
+  },600)
+  const job=done.jobs[0]
+  assert.ok(done.worker.online && done.worker.id===peer && job.worker_id===peer)
+  assert.equal(job.result,'success')
+  assert.equal(job.cleanup,'clean')
+  assert.ok(!existsSync(marker) && !guests().includes(job.name))
+  await verify(job,'success')
+  await verifyDispatches([job])
+  console.log('One successful dispatch after reconnection. Cleanup verified.',job.run_id)
+}
+
+async function trial(){
   const project=await github('')
   assert.ok(project.private && !project.fork && !project.archived,'Choose an active private test project')
 
@@ -162,6 +196,7 @@ try{
   await api('projects/computers','POST',{previous:(await api()).allowed,next:{local:false,worker:peer}})
   const first=await api('remote/'+peer+'/'+kind,'POST')
   assert.equal(first.worker_id,peer)
+  if(before)return reconnectBeforePreparation(first,peer)
   const started=await until(active?'project tests running':'prepared machine',async()=>{
     const job=(await api()).jobs[0]
     assert.equal(job.name,first.name)
@@ -222,6 +257,10 @@ try{
   await verifyDispatches([original,last])
   assert.deepEqual((await api()).jobs.map(j=>j.name),[last.name,original.name])
   console.log('Fresh check passed after reconnection',last.run_id)
+}
+
+try{
+  await trial()
   passed=true
 }finally{
   cut=false

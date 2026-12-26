@@ -615,7 +615,7 @@ impl Manager {
             return Ok(());
         }
         j.worker_build = match &remote {
-            Some(worker) => worker.build(),
+            Some(worker) => worker.preparation_build(j.arch)?,
             None => j.manager_build.clone(),
         };
         self.step(j, "preparing")?;

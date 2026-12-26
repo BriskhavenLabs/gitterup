@@ -366,18 +366,33 @@ pub(crate) struct Assignment {
     capacity: Arc<Mutex<Option<Capacity>>>,
 }
 impl Assignment {
-    /// Return the build from the acknowledged heartbeat on this connection.
-    /// Missing, malformed and older worker reports return None without I/O.
-    pub(crate) fn build(&self) -> Option<crate::software::Build> {
+    /// Check the latest heartbeat against the reserved architecture before
+    /// requesting a guest. Return the worker build when known. Fail on a lost
+    /// connection, changed architecture, busy worker or insufficient resources.
+    pub(crate) fn preparation_build(
+        &self,
+        expected: Architecture,
+    ) -> Result<Option<crate::software::Build>> {
         let report = self.capacity.lock().unwrap();
-        if !self.connected() {
-            return None;
-        }
-        report
-            .as_ref()?
-            .build
-            .clone()
-            .filter(crate::software::Build::valid)
+        ensure!(
+            self.connected(),
+            "The paired computer disconnected before preparation. Reconnect it and try again."
+        );
+        // Older ARM64 workers only acknowledge pings. They still check disk
+        // space and reject a second guest locally before creating anything.
+        let Some(info) = report.as_ref() else {
+            ensure!(
+                expected == Architecture::Arm64,
+                "The paired computer did not confirm x64 support. Check the worker version."
+            );
+            return Ok(None);
+        };
+        ensure!(
+            info.arch == expected,
+            "The paired computer changed processor type. Check the pairing before trying again."
+        );
+        info.require_available()?;
+        Ok(info.build.clone().filter(crate::software::Build::valid))
     }
 
     /// Return whether the original connection is still active, even if the worker reconnected.
@@ -1167,6 +1182,99 @@ mod tests {
         );
     }
 
+    #[test]
+    fn preparation_checks_the_current_connection_and_processor() {
+        let link = Link::reported(Uuid::new_v4(), false, 20, false);
+        let (tx, rx) = mpsc::channel(1);
+        *link.channel.lock().unwrap() = Some(tx);
+        let worker = link.assignment().unwrap();
+        let check = || worker.preparation_build(Architecture::Arm64);
+        assert!(check().is_ok());
+        assert!(worker.preparation_build(Architecture::X64).is_err());
+        link.capacity.lock().unwrap().as_mut().unwrap().busy = true;
+        assert!(check().err().unwrap().to_string().contains("busy"));
+        {
+            let mut report = link.capacity.lock().unwrap();
+            let info = report.as_mut().unwrap();
+            info.busy = false;
+            info.cores = 2;
+        }
+        assert!(
+            check()
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("four processor cores")
+        );
+        *link.capacity.lock().unwrap() = None;
+        assert!(check().unwrap().is_none());
+        assert!(worker.preparation_build(Architecture::X64).is_err());
+        drop(rx);
+        assert!(check().is_err());
+    }
+
+    #[tokio::test]
+    async fn preparation_uses_the_confirmed_report_after_reservation() {
+        use axum::{Json, Router, routing::get};
+        use serde_json::json;
+        let mut manager = crate::tests::fixture();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        manager
+            .gh
+            .use_test_server(listener.local_addr().unwrap().port());
+        let routes=Router::new()
+            .route("/",get(||async {Json(json!({"private":true,"archived":false,"fork":false,"default_branch":"main","id":12}))}))
+            .route("/commits/HEAD",get(||async {Json(json!({"sha":"original"}))}))
+            .route("/contents/.github/workflows/gitterup-check.yml",get(||async{crate::github::SOURCE}));
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        let link = Link::reported(Uuid::new_v4(), false, 20, false);
+        let mut report = link.capacity.lock().unwrap().clone().unwrap();
+        manager.computers = pairing::Computers::new(Default::default(), Some(link.clone()), None);
+        manager
+            .set_allowed(crate::placement::Allowed {
+                local: true,
+                worker: Some(link.id),
+            })
+            .unwrap();
+
+        let (stream, mut peer) = tokio::io::duplex(4096);
+        let worker = link.clone();
+        let serving = tokio::spawn(async move { worker.session(stream).await });
+        timeout(Duration::from_secs(3), async {
+            assert!(matches!(
+                receive::<Command>(&mut peer).await.unwrap(),
+                Command::Ping
+            ));
+            send(&mut peer, &Reply::Capacity(report.clone()))
+                .await
+                .unwrap();
+            while !link.online() {
+                tokio::task::yield_now().await;
+            }
+            let (job, stop) = manager.start(crate::Scenario::Check, true).unwrap();
+            // The worker had space at reservation, but not when GitHub replied.
+            report.free_gib = 9;
+            let acknowledge = async {
+                assert!(matches!(
+                    receive::<Command>(&mut peer).await.unwrap(),
+                    Command::Ping
+                ));
+                send(&mut peer, &Reply::Capacity(report)).await.unwrap();
+            };
+            let (result, ()) = tokio::join!(manager.drive(job, stop), acknowledge);
+            let saved = result.unwrap();
+            assert!(saved.detail.unwrap().contains("9 GiB"));
+            assert!(saved.no_cleanup && saved.run_id.is_none() && saved.runner_id.is_none());
+            assert_eq!(saved.cleanup, "clean");
+            assert!(manager.occupancy().unwrap().is_empty());
+            assert!(manager.active.lock().unwrap().is_empty());
+        })
+        .await
+        .unwrap();
+        serving.abort();
+        server.abort();
+    }
+
     #[tokio::test]
     async fn restart_before_preparation_retries_only_the_probe() {
         let link = Link::reported(Uuid::new_v4(), true, 20, false);
@@ -1175,6 +1283,7 @@ mod tests {
         let manager = link.clone();
         let check = tokio::spawn(async move {
             let worker = manager.ready_assignment().await.unwrap();
+            worker.preparation_build(Architecture::Arm64).unwrap();
             worker
                 .request(Command::Prepare("example".into()))
                 .await

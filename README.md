@@ -194,6 +194,8 @@ If a check fails, read the explanation above **Run again**. For example, a probl
 
 Update both the manager and the paired worker to detect a stopped process on another computer. Older workers can still run checks but cannot report an early exit.
 
+Before creating a build machine, the manager gives a restarting worker up to 15 seconds to reconnect. It rechecks the worker’s latest report for free space, processor type, available cores and current work. If the computer can no longer run the check, review the message and fix the problem before trying again. Older ARM64 workers without resource reports still check their own disk space and reject overlapping work.
+
 The Mac window reconnects automatically when the manager restarts. If you opened the dashboard in a browser, use the new private address. After a restart the manager checks unfinished jobs on each computer. During cleanup, **Waiting for GitHub** means the temporary computer is already gone and the manager is checking whether GitHub released the runner. If GitHub still reports a busy runner, the manager checks again every ten seconds for up to seven minutes. After an interruption, **Run again** starts a new check. The manager never repeats the interrupted check automatically. The computer stays reserved until cleanup is verified. The other computer remains available.
 
 If the paired computer goes offline during a check, keep the manager running. After 45 seconds without a connection and once GitHub has released the runner, **Waiting for the computer** means cleanup will resume when the same computer returns. Leave the worker service running or restart it on that computer. GitterUp verifies cleanup without repeating the check, even if new checks are off. If you see **Cleanup needs attention** instead, review the problem and choose **Retry cleanup** when ready.
@@ -321,7 +323,9 @@ To test a disconnect **while project code is running**, use a trusted private te
 node tests/network-loss.mjs --live --during-build
 ```
 
-Each trial expects one cancelled GitHub run and one successful new run. The worker must remove its guest while disconnected. The manager holds the slot until it verifies cleanup after reconnection. GitHub can take several minutes to release a busy runner. The test checks GitHub for duplicate dispatches, retries and leftover test runners. If it fails, it prints the location of the private test profiles. Review cleanup before repeating the trial.
+Each of these two trials expects one cancelled GitHub run and one successful new run. The worker must remove its guest while disconnected. The manager holds the slot until it verifies cleanup after reconnection. GitHub can take several minutes to release a busy runner. The test checks GitHub for duplicate dispatches, retries and leftover test runners. If it fails, it prints the location of the private test profiles. Review cleanup before repeating the trial.
+
+To test a disconnect **before the guest starts**, run `node tests/network-loss.mjs --live --before-preparation` separately. The relay closes the connection while the manager checks project access. This trial expects the worker to reconnect, finish the original machine check and leave exactly one successful GitHub run with no guest or runner left behind.
 
 On success the test removes its temporary profiles. On failure it prints the location of the private profiles. Keep these files private. Check for unfinished cleanup and review the test project's runs and runners before trying again.
 
