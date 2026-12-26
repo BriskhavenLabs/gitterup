@@ -117,6 +117,7 @@ impl Manager {
         self.require_checks()?;
         self.require_target(&target)?;
         let (branch, sha, repo) = self.gh.inspect(Scenario::Project).await?;
+        self.gh.require_tests(&sha).await?;
         let lock = self.active.lock().unwrap();
         self.require_checks()?;
         self.require_target(&target)?;
@@ -282,10 +283,20 @@ impl Manager {
         } else {
             None
         };
-        self.report_scan(w.version, None)?;
         if !w.queue && sha == w.sha {
-            return Ok(());
+            return self.report_scan(w.version, None);
         }
+        // Check only actionable work. A failed read must leave both the baseline
+        // and GitHub queue untouched so a later poll can recover.
+        if let Err(error) = self.gh.require_tests(&sha).await {
+            let message = if w.queue {
+                format!("{error} The request is still waiting on GitHub.")
+            } else {
+                error.to_string()
+            };
+            return self.report_scan(w.version, Some(&message));
+        }
+        self.report_scan(w.version, None)?;
         scan.ready = Some(Candidate {
             remote,
             sha,
@@ -425,6 +436,112 @@ mod tests {
             })
             .unwrap();
         assert!(other.start(Scenario::Project, true).is_ok());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn incomplete_project_cannot_start_or_consume_a_request() {
+        use axum::{Json, Router, routing::get};
+        use serde_json::json;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut m = crate::tests::fixture();
+        m.gh.use_test_server(listener.local_addr().unwrap().port());
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counter = reads.clone();
+        let repaired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let branch = repaired.clone();
+        let routes=Router::new()
+            .route("/",get(|| async {Json(json!({"private":true,"archived":false,"fork":false,"id":1,"default_branch":"main"}))}))
+            .route("/commits/HEAD",get(move || {
+                let sha=if branch.load(Ordering::SeqCst) {"fixed"}else{"current"};
+                async move {Json(json!({"sha":sha}))}
+            }))
+            .route("/git/trees/fixed",get(||async {Json(json!({"truncated":false,"tree":[
+                {"path":"package.json","mode":"100644","type":"blob","size":55},
+                {"path":"package-lock.json","mode":"100644","type":"blob","size":120}
+            ]}))}))
+            .route("/contents/package.json",get(|uri:axum::http::Uri|async move {
+                assert_eq!(uri.query(),Some("ref=fixed"));
+                r#"{"scripts":{"test":"run tests"}}"#
+            }))
+            .route("/contents/.github/workflows/gitterup-project.yml",get(|| async {include_str!("../.github/workflows/gitterup-project.yml")}))
+            .route("/actions/workflows/gitterup-project.yml/runs",get(||async {Json(json!({"workflow_runs":[{
+                "status":"queued","id":42,"display_title":"GitterUp project check","event":"workflow_dispatch",
+                "path":".github/workflows/gitterup-project.yml","run_attempt":1,"head_branch":"main",
+                "head_sha":"current","repository":{"id":1},"head_repository":{"id":1}}]}))}))
+            .route("/actions/runs/42/jobs",get(||async {Json(json!({"total_count":1,"jobs":[{
+                "id":43,"run_id":42,"run_attempt":1,"head_sha":"current","head_branch":"main","name":"verify",
+                "status":"queued","runner_id":null,"labels":["self-hosted","Linux","gitterup-42"]}]}))}))
+            .route("/git/trees/current",get(move || {
+                counter.fetch_add(1,Ordering::SeqCst);
+                async {Json(json!({"truncated":false,"tree":[]}))}
+            }));
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        let id = Uuid::new_v4();
+        pair(&mut m, id, true, 20, false);
+        let message = "No test instructions";
+        assert!(
+            m.enable(Target::Paired, false)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains(message)
+        );
+        assert!(m.watch().unwrap().is_none());
+        assert!(
+            m.enqueue(Scenario::Project, false, Some(id))
+                .await
+                .err()
+                .unwrap()
+                .to_string()
+                .contains(message)
+        );
+        assert!(m.waiting().unwrap().is_none());
+        for queue in [false, true] {
+            let mut w = either_watch(id);
+            w.queue = queue;
+            w.either = false;
+            m.write_watch(&w).unwrap();
+            let mut scan = Scan::default();
+            m.poll(w.clone(), &mut scan).await.unwrap();
+            assert!(scan.ready.is_none());
+            let saved = m.watch().unwrap().unwrap();
+            assert_eq!(saved.sha, "previous");
+            let warning = saved.warning.unwrap();
+            assert!(warning.contains(message));
+            assert_eq!(warning.contains("still waiting"), queue);
+            assert!(!m.claimed(42).unwrap());
+            assert!(m.jobs().unwrap().is_empty());
+        }
+        let mut idle = either_watch(id);
+        idle.either = false;
+        idle.sha = "current".into();
+        m.write_watch(&idle).unwrap();
+        m.poll(idle, &mut Scan::default()).await.unwrap();
+        assert_eq!(reads.load(Ordering::SeqCst), 4);
+        let (job, stop) = m.start(Scenario::Project, true).unwrap();
+        let result = m.drive(job, stop).await.unwrap();
+        assert!(result.no_cleanup && result.cleanup == "clean");
+        assert!(result.run_id.is_none() && result.runner_id.is_none());
+        assert!(result.detail.unwrap().contains(message));
+        assert!(m.occupancy().unwrap().is_empty());
+        let mut watch = either_watch(id);
+        watch.either = false;
+        m.write_watch(&watch).unwrap();
+        let mut attempt = Scan::default();
+        m.poll(watch.clone(), &mut attempt).await.unwrap();
+        assert!(m.watch().unwrap().unwrap().warning.is_some());
+        repaired.store(true, Ordering::SeqCst);
+        let mut next = Scan::default();
+        m.poll(watch, &mut next).await.unwrap();
+        assert_eq!(next.ready.unwrap().sha, "fixed");
+        assert!(m.watch().unwrap().unwrap().warning.is_none());
+        let waiting = m.enqueue(Scenario::Project, false, Some(id)).await.unwrap();
+        assert_eq!(json!(waiting)["sha"], "fixed");
         server.abort();
     }
 

@@ -540,6 +540,12 @@ impl Manager {
                 || (j.sha == sha && j.repo_id == Some(repo) && j.branch.as_ref() == Some(&branch)),
             "The project changed before the check started"
         );
+        // Automatic candidates passed the test check before being claimed, and
+        // the identity and revision above still match. Saved local requests can
+        // predate this check, so validate them again on promotion.
+        if j.scenario == Scenario::Project && !j.automatic && !*stop.borrow() {
+            self.gh.require_tests(&sha).await?;
+        }
         j.sha = sha;
         // A worker can restart between its last heartbeat and this request.
         // Confirm the connection before any guest or dispatch side effects.

@@ -33,6 +33,23 @@ fn manifest(text: &str) -> Value {
 }
 
 impl Github {
+    /// Verify that the exact project revision has usable test instructions.
+    /// Return success or a fixed setup message, never remote content or credentials.
+    pub(crate) async fn require_tests(&self, revision: &str) -> Result<()> {
+        let plan = self.test_plan(revision).await.map_err(|error| {
+            anyhow::anyhow!("{}", super::Issue::warning(&error,
+                "Could not verify the test instructions. Check project access and choose Project code to review the setup."))
+        })?;
+        ensure!(
+            plan["state"] == "ready" && matches!(plan["plan"].as_str(), Some("script" | "npm")),
+            "{}",
+            plan["message"]
+                .as_str()
+                .unwrap_or("Review the project test instructions.")
+        );
+        Ok(())
+    }
+
     async fn directory(&self, revision: &str) -> Result<Vec<Value>> {
         let mut tree = self.get(&format!("/git/trees/{revision}")).await?;
         ensure!(

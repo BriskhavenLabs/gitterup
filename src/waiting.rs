@@ -49,6 +49,9 @@ impl Manager {
             "A check is already waiting for this project."
         );
         let (branch, sha, repo) = self.gh.inspect(scenario).await?;
+        if scenario == Scenario::Project {
+            self.gh.require_tests(&sha).await?;
+        }
         let item = Waiting {
             id: Uuid::new_v4(),
             scenario,
