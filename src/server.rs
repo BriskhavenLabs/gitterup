@@ -420,7 +420,12 @@ async fn change(
     let m = &app.manager;
     match change {
         Change::Invite { name, ip } => m.computers.begin(name, ip).await.map_err(conflict)?,
-        Change::Confirm { id, name } => m.computers.confirm(id, &name).map_err(conflict)?,
+        Change::Confirm { id, name } => {
+            m.computers.confirm(id, &name).map_err(conflict)?;
+            for project in app.projects.read().unwrap().iter() {
+                let _ = project.enable_default_queue();
+            }
+        }
         Change::Cancel => m.computers.cancel().map_err(conflict)?,
         Change::Remove { id } => {
             let active = m.active.lock().unwrap();

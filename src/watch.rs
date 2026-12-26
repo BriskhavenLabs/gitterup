@@ -227,17 +227,36 @@ impl Manager {
         })
     }
     /// Enable automatic GitHub queue polling by default for a connected, enabled
-    /// project without requiring a manual per-repo opt-in. Uses the saved GitHub
-    /// repository ID so startup needs no network calls. Returns true if a default
-    /// watch was created, false if already watching or disabled.
+    /// project without requiring a manual per-repo opt-in. When a paired worker
+    /// exists and the project has no explicit computer restriction yet, allows
+    /// both this computer and the paired worker so jobs flow across the shared
+    /// FIFO pool. Upgrades an earlier local-only auto-queue watch once a paired
+    /// worker is allowed. Returns true if a watch was created or upgraded.
     pub(crate) fn enable_default_queue(&self) -> Result<bool> {
-        if self.checks_disabled()? || self.watch()?.is_some() {
+        if self.checks_disabled()? {
             return Ok(false);
         }
         let Some(repo) = self.gh.repo_id() else {
             return Ok(false);
         };
-        let allowed = self.allowed()?;
+        let mut allowed = self.allowed()?;
+        if allowed.worker.is_none()
+            && let Some(first) = self.computers.workers().into_iter().next()
+        {
+            let has_explicit: bool = self.db.lock().unwrap().query_row(
+                "SELECT EXISTS(SELECT 1 FROM project_computers WHERE project=?1)",
+                [self.storage_key()],
+                |r| r.get(0),
+            )?;
+            if !has_explicit {
+                let next = crate::placement::Allowed {
+                    local: allowed.local,
+                    worker: Some(first.id),
+                };
+                self.change_allowed(allowed, next)?;
+                allowed = next;
+            }
+        }
         let can_local = !self.manager_only && allowed.local;
         let paired = allowed.worker.and_then(|id| self.computers.find(id));
         let (worker, either, computer) = match (can_local, paired) {
@@ -247,8 +266,17 @@ impl Manager {
             (false, None) => return Ok(false),
         };
         let _lock = self.active.lock().unwrap();
-        if self.watch()?.is_some() || self.checks_disabled()? {
+        if self.checks_disabled()? {
             return Ok(false);
+        }
+        if let Some(existing) = self.watch()? {
+            let upgrade = existing.queue
+                && existing.worker.is_none()
+                && !existing.either
+                && worker.is_some();
+            if !upgrade {
+                return Ok(false);
+            }
         }
         self.write_watch(&Watch {
             queue: true,
