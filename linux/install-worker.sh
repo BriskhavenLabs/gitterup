@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prepare one Ubuntu worker, pair it and start a per-user login service.
 # Run beside the bundled gitterup executable without arguments to install,
-# --update or --rollback to switch versions, or --disconnect to retire an idle worker. Stop on a
+# --status to check the connection, --update or --rollback to switch versions, or --disconnect to retire an idle worker. Stop on a
 # missing prerequisite, unconfirmed change, failed check or service error.
 set -euo pipefail
 umask 077
@@ -61,6 +61,49 @@ worker_ready() {
        "/proc/$pid/exe" -ef "$app" ]] &&
         systemctl --user is-active --quiet gitterup-worker.service
 }
+
+# Check the session lock held after the first authenticated heartbeat.
+# No arguments. Succeed only when the running service owns this marker.
+worker_connected() {
+    local code=0
+    worker_ready || return 1
+    flock -s -n -E 23 8 8<"$data/service.ready" || code=$?
+    [[ "$code" == 23 ]] && worker_ready
+}
+
+# Print connection guidance without changing the service. Optional argument
+# is the number of half-second intervals to wait. Return 2 if unconfirmed.
+show_connection() {
+    local i
+    for ((i=0; i<${1:-0}; i++)); do
+        if worker_connected; then break; fi
+        sleep 0.5
+    done
+    if worker_connected; then
+        echo "Connected to the GitterUp manager."
+        if [[ -e "$data/assigned-guest" ]]; then
+            echo "A check or cleanup is in progress."
+        fi
+        return 0
+    fi
+    if worker_ready; then
+        echo "Worker running. Connection not confirmed."
+        echo "Check that the manager is running and reachable. Older workers only report their connection on the dashboard."
+    else
+        echo "Worker service is stopped or still starting."
+        echo "Check systemctl --user status gitterup-worker.service."
+    fi
+    return 2
+}
+
+if [[ $# == 1 && $1 == --status ]]; then
+    if [[ ! -f "$data/worker-link.json" ]]; then
+        echo "This computer is not paired. Run ./install-worker.sh to connect it."
+        exit 2
+    fi
+    show_connection
+    exit 0
+fi
 
 # Offer automatic startup on a dedicated Ubuntu host. Takes no arguments.
 # Keep login startup on a declined or unavailable prompt. Report failures
@@ -175,7 +218,8 @@ switch_worker() {
     start_worker || stop "The new worker did not start."
     mv -fT "$backup/previous-worker" "$data/previous-worker"
     trap - EXIT HUP INT TERM
-    echo "Worker restarted. Verify its connection on the manager before resuming."
+    echo "Worker restarted."
+    show_connection 20 || echo "Keep the worker paused until you verify the connection on the dashboard."
 }
 
 if [[ $# == 1 && ( $1 == --update || $1 == --rollback ) ]]; then
@@ -213,11 +257,11 @@ if [[ $# == 1 && $1 == --disconnect ]]; then
     echo "Disconnected. Run the installer again to join another manager."
     exit 0
 fi
-[[ $# == 0 ]] || stop "Run without arguments to install, or use --update, --rollback or --disconnect."
+[[ $# == 0 ]] || stop "Run without arguments to install, or use --status, --update, --rollback or --disconnect."
 if systemctl --user is-active --quiet gitterup-worker.service; then
     wait_for_worker || stop "The worker service is not ready. Check the service log."
     offer_boot_start
-    echo "The worker service is already running. Check its status on your manager."
+    show_connection || echo "Run ./install-worker.sh --status to check again."
     exit 0
 fi
 
@@ -312,4 +356,8 @@ systemctl --user daemon-reload
 systemctl --user enable --now gitterup-worker.service
 wait_for_worker || stop "The worker did not finish starting. Check the service log."
 offer_boot_start
-echo "Worker started. Check the connection on the manager and run a machine check."
+if show_connection 20; then
+    echo "On the dashboard, allow this computer for your project and run a machine check."
+else
+    echo "Run ./install-worker.sh --status to check again."
+fi

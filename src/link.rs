@@ -506,6 +506,10 @@ async fn work(
     image: &str,
     marker: &Path,
 ) -> Result<()> {
+    // The installer checks this lock on the running service's PID file.
+    // Hold it only from the first authenticated heartbeat until disconnect.
+    // Closing the file (including on a crash) releases it without a disk write.
+    let mut connection = None;
     let mut active: Option<String> = None;
     let mut child = None;
     loop {
@@ -513,6 +517,12 @@ async fn work(
         if matches!(cmd, Command::Ping) {
             let info = Reply::Capacity(Capacity::heartbeat(active.as_deref(), child.as_mut())?);
             timeout(Duration::from_secs(8), send(stream, &info)).await??;
+            if connection.is_none()
+                && let Ok(file) = std::fs::File::open(marker.with_file_name("service.ready"))
+                && fs2::FileExt::try_lock_exclusive(&file).is_ok()
+            {
+                connection = Some(file);
+            }
             continue;
         }
         let result: Result<()> = async {
@@ -689,6 +699,33 @@ mod tests {
         other.peer = w.certificate.clone();
         assert!(!authenticated(&other, &w).await);
     }
+    #[tokio::test]
+    async fn connection_signal_requires_a_heartbeat_and_ends_with_the_session() {
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        std::fs::create_dir(&root).unwrap();
+        crate::service_ready(&root, "worker").unwrap();
+        let marker = root.join("assigned-guest");
+        let file = std::fs::File::open(root.join("service.ready")).unwrap();
+        let (mut manager, mut worker) = tokio::io::duplex(4096);
+        let task = tokio::spawn(async move { work(&mut worker, "dummy", &marker).await });
+        fs2::FileExt::try_lock_shared(&file).unwrap();
+        fs2::FileExt::unlock(&file).unwrap();
+        send(&mut manager, &Command::Ping).await.unwrap();
+        assert!(matches!(
+            receive::<Reply>(&mut manager).await.unwrap(),
+            Reply::Capacity(_)
+        ));
+        assert_eq!(
+            fs2::FileExt::try_lock_shared(&file).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        drop(manager);
+        assert!(task.await.unwrap().is_err());
+        fs2::FileExt::try_lock_shared(&file).unwrap();
+        drop(file);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[tokio::test]
     async fn no_start_without_matching_guest() {
         let (mut m, mut w) = tokio::io::duplex(4096);

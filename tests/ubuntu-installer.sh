@@ -40,7 +40,7 @@ for platform in arm64 amd64; do
         test "$(find . -type f | wc -l)" -eq 4
         test -f gitterup-worker.service
         "./bin/$cpu/gitterup" --version
-        for action in "" --update; do
+        for action in "" --update --status; do
             if ./install-worker.sh $action >log 2>&1; then exit 1; fi
             grep -q "Sign in to a session with a user service manager" log
         done

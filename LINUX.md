@@ -60,6 +60,21 @@ The first run downloads Ubuntu and build tools, then starts and removes a test m
 5. On a dedicated computer, you can allow Ubuntu to start the worker at boot and keep it online after you sign out. This changes **all user services in your account**. Choose **N** to keep your current settings. To decide later, run `./install-worker.sh` again in a terminal with the worker running.
 6. Select the worker if prompted, choose **Machine check** and press **Git it up!**. Open the result and verify cleanup.
 
+## Check the connection
+
+After startup, setup waits up to ten seconds for the worker to answer the paired manager. To check again from the installer folder without changing anything, run
+
+```sh
+./install-worker.sh --status
+```
+
+- **Connected to the GitterUp manager** means the worker has answered a message from its paired manager and the session is still open. It can take up to 25 seconds to detect a silent network failure while idle. Allow more time during machine preparation or cleanup. Check the dashboard for project permission and availability.
+- **Worker running. Connection not confirmed.** Check that the manager is running and both computers can reach each other. The worker keeps trying. Older workers lack this signal, so check the dashboard after a rollback.
+- **Worker service is stopped or still starting** means the installed service has yet to report that it loaded the pairing. Wait a few seconds and check again. If it stays stopped, see the restart instructions below.
+- **This computer is not paired** means you need to complete setup before the worker can connect.
+
+The command exits with 0 for a confirmed connection, 2 for an unconfirmed connection or missing pairing, and 1 for a setup error. It needs no GitHub credentials. A failed connection check does not undo an otherwise successful installation.
+
 ## Stop or reconnect
 
 The worker runs as a user service. Without startup at boot, it can stop after your last session ends. Check the account setting with `loginctl show-user "$USER" -p Linger`. If it says `yes`, Ubuntu keeps the account’s services running after sign-out. Stopping or disconnecting GitterUp leaves this setting in place. If you enabled it here and no other services need it, undo it with `sudo loginctl disable-linger "$USER"`.
@@ -72,7 +87,7 @@ Keep the previous bundle. Build or obtain a trusted replacement bundle for the s
 
 1. On the manager, pause the computer and wait for cleanup. From the terminal use `gitterup machines list` and then `gitterup machines drain ID` with the paired computer’s full ID. Leave the worker service running.
 2. On Ubuntu, enter the new bundle folder and run `./install-worker.sh --update`. Confirm the restart. The installer checks the service, locks out new assignments, saves the current executable, and switches versions. It leaves the pairing, service settings and base image alone.
-3. Check the manager for reconnection. The local start check verifies that the worker process loaded its pairing. It cannot confirm a network connection. When connected, resume the computer and run a machine check. Resuming lets any waiting work start.
+3. Check the manager for reconnection. Setup checks that the new service loaded its pairing, then reports whether it has answered the manager. If the connection is unconfirmed, keep the worker paused and run `./install-worker.sh --status` again. When connected, resume the computer and run a machine check. Resuming lets any waiting work start.
 
 If startup fails the installer tries to restore the previous worker automatically. If the service starts but cannot reconnect, leave it paused and run `./install-worker.sh --rollback` in the new bundle folder. After a successful switch the previous version becomes the next rollback target. Check the connection before resuming.
 
@@ -87,3 +102,9 @@ Wait for cleanup. On the old manager choose **Manage computer**, **Remove comput
 ```
 
 This disables the login service and moves the private pairing to a dated backup in `~/.local/share/gitterup`. Keep that folder private. Disconnecting locally cannot revoke access on the old manager. The installer keeps the executable, service file and stopped base machine so you can run `./install-worker.sh` again and pair with a new code.
+
+## Test connection reporting in a disposable account
+
+Use an Ubuntu 24.04 test account with a running systemd user session, Python 3 and no existing GitterUp worker service. Extract the universal installer. From inside its `gitterup-worker` folder, run `bash /path/to/repository/tests/ubuntu-connection.sh` with the actual path to the test script.
+
+The test starts a temporary worker service and a local manager with a dummy credential. It verifies the installer’s messages and exit codes before pairing, while stopped, when disconnected and after restarting each process. It removes the temporary files and service on exit. It never starts a build or changes startup at login.
