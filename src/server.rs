@@ -200,11 +200,6 @@ fn manual_kind(kind: &str) -> Result<Scenario, Error> {
     }
 }
 fn begin(app: App, scenario: Scenario, target: Target) -> Result<Json<Job>, Error> {
-    if matches!(target, Target::Local) && !app.manager.manager_only {
-        crate::link::Capacity::current(false)
-            .require_available()
-            .map_err(conflict)?;
-    }
     let (job, rx) = app
         .manager
         .reserve(scenario, target, None)

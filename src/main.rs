@@ -446,6 +446,7 @@ impl Manager {
             }
         };
         let mut job = Job::new(&self.project, scenario);
+        let mut report = None;
         if remote {
             let worker = self
                 .allowed()?
@@ -453,14 +454,8 @@ impl Manager {
                 .and_then(|id| self.computers.find(id))
                 .filter(|w| w.online())
                 .context("The paired computer is offline")?;
-            // Older peers only acknowledge pings. Preserve explicit placement
-            // for them while enforcing every resource report we do receive.
-            if let Some(report) = worker.capacity() {
-                report.require_available()?;
-                job.arch = report.arch;
-            } else {
-                job.arch = Default::default();
-            }
+            report = worker.capacity();
+            job.arch = report.as_ref().map(|c| c.arch).unwrap_or_default();
             job.worker_id = Some(worker.id);
             job.worker_name = Some(worker.name.clone());
         }
@@ -476,6 +471,14 @@ impl Manager {
             !self.is_paused(job.worker_id)?,
             "Resume this computer before starting another check"
         );
+        // Permissions, cleanup and administrative pauses take precedence
+        // over temporary resource limits. Older workers may only acknowledge
+        // pings, so they still check their own disk during preparation.
+        if let Some(report) = report {
+            report.require_available()?;
+        } else if !remote && self.serving {
+            link::Capacity::current(false).require_available()?;
+        }
         let (tx, rx) = tokio::sync::watch::channel(false);
         if let Some((version, sha, ticket)) = revision {
             if let Some(ticket) = ticket {

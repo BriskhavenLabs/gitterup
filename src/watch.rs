@@ -678,6 +678,10 @@ mod tests {
             assert!(m.jobs().unwrap().is_empty());
             assert!(m.active.lock().unwrap().is_empty());
         }
+        m.set_paused(&id.to_string(), true).unwrap();
+        let error = m.start(Scenario::Check, true).err().unwrap();
+        assert!(error.to_string().contains("Resume this computer"));
+        m.set_paused(&id.to_string(), false).unwrap();
         pair(&mut m, id, true, 15, false);
         assert!(m.start(Scenario::Check, true).is_ok());
     }
