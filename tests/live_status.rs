@@ -82,6 +82,32 @@ fn read_running_manager_without_credentials_or_writes() {
     assert!(!denied.status.success());
     assert!(!String::from_utf8_lossy(&denied.stderr).contains(secret));
     assert_eq!(original, fs::read(root.join("jobs.sqlite")).unwrap());
+    let report = cli().args(["report", "--json"]).output().unwrap();
+    assert!(report.status.success());
+    let reports: Vec<serde_json::Value> = serde_json::from_slice(&report.stdout).unwrap();
+    assert_eq!(reports.len(), 2);
+    assert!(
+        reports
+            .iter()
+            .all(|r| r["days"] == 30 && r["groups"] == serde_json::json!([]))
+    );
+    let one = cli()
+        .args(["--selected", "example/two", "report", "--days", "0"])
+        .output()
+        .unwrap();
+    assert!(one.status.success());
+    assert_eq!(
+        String::from_utf8(one.stdout).unwrap(),
+        "example/two · all history\n  No checks started.\n"
+    );
+    for args in [
+        ["report", "--days", "3651"],
+        ["--selected", "example/missing", "report"],
+    ] {
+        let denied = cli().args(args).output().unwrap();
+        assert!(!denied.status.success() && denied.stdout.is_empty());
+    }
+    assert_eq!(original, fs::read(root.join("jobs.sqlite")).unwrap());
     let projects = cli().args(["repos", "list"]).output().unwrap();
     assert!(projects.status.success());
     assert_eq!(

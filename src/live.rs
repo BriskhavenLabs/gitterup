@@ -236,6 +236,54 @@ pub(crate) async fn show(root: &Path, selected: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// Read the running manager at root for a selected project or all connected
+/// projects. Print the requested number of days as text or JSON. Reject any
+/// missing project or incompatible response before printing partial results.
+pub(crate) async fn report(
+    root: &Path,
+    selected: Option<&str>,
+    days: u32,
+    json: bool,
+) -> Result<()> {
+    let session = Session::open(root)?;
+    let state = session.read(selected).await?;
+    let projects = if selected.is_some() {
+        vec![state.project]
+    } else {
+        state.projects
+    };
+    let mut reports = Vec::new();
+    for project in projects {
+        let response = session
+            .request(reqwest::Method::GET, &format!("report/{days}"))
+            .query(&[("project", &project)])
+            .send()
+            .await
+            .context("Cannot reach the manager.")?;
+        ensure!(
+            response.status().is_success(),
+            "Cannot read history. Check the manager version and project selection."
+        );
+        let report: crate::report::Report =
+            response.json().await.context("Unexpected report format.")?;
+        ensure!(
+            report.project == project && report.days == days,
+            "Unexpected report scope."
+        );
+        reports.push(report);
+    }
+    if json {
+        println!("{}", serde_json::to_string(&reports)?);
+    } else {
+        for report in reports {
+            for line in report.lines() {
+                println!("{}", text(&line));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Print current alerts from the running manager at root for one selected project
 /// or all connected projects. Return whether any need attention. Fail if the
 /// session is unavailable or the manager cannot report every requested project.

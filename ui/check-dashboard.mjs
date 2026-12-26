@@ -24,6 +24,15 @@ try {
     let socket
     await page.route('**/api/**',async route=>{
       const path=new URL(route.request().url()).pathname
+      if(path.startsWith('/api/report/')){
+        assert.equal(route.request().method(),'GET')
+        const days=Number(path.split('/').pop())
+        const missing={samples:0,seconds:0}
+        const sample={kind:'Project tests',computer:'Example computer',arch:'ARM64',id:'12345678-example',
+          attempts:65,passed:60,failed:3,stopped:1,interrupted:1,blocked:1,active:0,automatic:42,
+          execution:{samples:62,seconds:420},local_wait:missing,preparation:{samples:60,seconds:180},github_wait:missing,cleanup:missing}
+        return route.fulfill({json:{project,days,through:1717376400,groups:days===7?[]:[sample]}})
+      }
       if(path==='/api/image/cleanup'){
         assert.equal(image.info.pending,true)
         assert.equal(route.request().postDataJSON().current,image.info.current)
@@ -63,6 +72,18 @@ try {
     await page.goto(server.resolvedUrls.local[0]+'#sample')
     await page.getByText('Manager connected').waitFor()
     const button=name=>page.getByRole('button',{name,exact:true})
+    await button('View check report').click()
+    const report=page.getByRole('region',{name:'Check report'})
+    await report.getByText('60 passed').waitFor()
+    await report.getByText('Cleanup needed · 1').waitFor()
+    await report.getByText('3s avg · 60 measured').waitFor()
+    await report.getByText(/across 62 of 65 finished checks/).waitFor()
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+    await report.getByLabel('Report period').selectOption('7')
+    await report.getByText('No checks started in this period.').waitFor()
+    await report.getByLabel('Report period').selectOption('0')
+    await report.getByText('60 passed').waitFor()
+    await button('Close report').click()
     await button('Build image on this Mac').click()
     await button('Refresh image').click()
     await page.getByText(/24 GiB of free space/).waitFor()

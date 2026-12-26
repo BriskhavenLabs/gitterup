@@ -8,6 +8,7 @@ mod machine;
 mod organizations;
 mod placement;
 mod preflight;
+mod report;
 mod server;
 mod setup;
 #[cfg(any(target_os = "linux", test))]
@@ -118,6 +119,15 @@ enum Action {
     Machines {
         #[command(subcommand)]
         action: live::machines::Action,
+    },
+    /// Summarize stored attempts by project and computer on the running manager.
+    Report {
+        /// Number of preceding days to include. Use 0 for all history.
+        #[arg(long, default_value_t=30, value_parser=clap::value_parser!(u32).range(0..=3650))]
+        days: u32,
+        /// Print counts and timing samples as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// List projects needing attention on this manager. Use --selected to limit the report.
     Alerts {
@@ -1078,6 +1088,9 @@ async fn main() -> Result<()> {
         });
         return live::run::submit(&root, project, scenario, on.as_deref()).await;
     }
+    if let Action::Report { days, json } = opts.command {
+        return live::report(&root, opts.selected.as_deref(), days, json).await;
+    }
     if let Action::Alerts { check } = opts.command {
         let found = live::alerts(&root, opts.selected.as_deref()).await?;
         if check && found {
@@ -1242,6 +1255,7 @@ async fn main() -> Result<()> {
         | Action::Connect { .. }
         | Action::Image { .. }
         | Action::Init
+        | Action::Report { .. }
         | Action::Alerts { .. }
         | Action::Repos { .. }
         | Action::Machines { .. }

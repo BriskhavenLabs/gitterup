@@ -194,6 +194,17 @@ The short report shows the project, computer availability, automatic checks, wai
 
 This command reads the local dashboard through its private session. It needs no GitHub sign-in and starts no work. Use the dashboard for setup, recent results and actions. Plain `gitterup status` still prints saved job history as JSON for the configured project.
 
+### Review more than the last 50 checks
+
+Under **Recent checks**, choose **View check report** for the current project. Select the last seven days, the last 30 days or all saved history. **Refresh report** reads a new snapshot from the running manager. Opening it never starts work or contacts GitHub.
+
+Run `gitterup report` for the last 30 days across connected projects. Use `gitterup --selected example/site report --days 7` for one project. Choose `--days 0` for all history or 1 to 3650 for a rolling number of 24-hour periods. Add `--json` for the complete counts, computer identities and timing totals. Keep exports private.
+
+- Each saved attempt counts once by its start time, including attempts that stopped before reaching GitHub. Unassigned requests are excluded. Project tests, machine checks and deliberate failure or cancellation diagnostics appear separately.
+- Passed, failed, stopped, interrupted and active counts add up to attempts. A failed check means GitHub reported failure. Interrupted includes runs with missing or unverified outcomes. Cleanup can need attention even after a pass.
+- Computer names can repeat. The short code identifies the pairing. Reconnecting with a new pairing creates a separate row. The local computer represents the manager installation.
+- Timing totals include finished checks with recorded measurements. Missing times never count as zero. The report uses rounded averages for each stage and total measured job time. Overlapping stages cannot be added to calculate elapsed time.
+
 ### Start a check from the terminal
 
 Leave the desktop manager running. Use `gitterup run --live` for a machine check, or run the latest trusted default branch with the following command.

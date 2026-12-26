@@ -167,6 +167,25 @@ async fn workflows(
         )
     })
 }
+async fn report(
+    axum::Extension(app): axum::Extension<App>,
+    Path(days): Path<u32>,
+) -> Result<Json<crate::report::Report>, Error> {
+    if days > 3650 {
+        return Err((StatusCode::BAD_REQUEST, "Choose at most 3650 days.".into()));
+    }
+    let manager = app.manager;
+    tokio::task::spawn_blocking(move || crate::report::read(&manager, days, crate::now()))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .map(Json)
+        .ok_or((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not read check history.".into(),
+        ))
+}
+
 async fn project_setup(
     axum::Extension(app): axum::Extension<App>,
 ) -> Result<Json<serde_json::Value>, Error> {
@@ -570,6 +589,7 @@ fn routes(app: App) -> Router {
         .route("/api/computers/{computer}/{action}", post(availability))
         .route("/api/watch/{target}", post(watch))
         .route("/api/image/{action}", post(change_image))
+        .route("/api/report/{days}", get(report))
         .route("/api/status", get(state))
         .route("/api/events", get(events))
         .route("/api/remote/{id}/{kind}", post(remote))

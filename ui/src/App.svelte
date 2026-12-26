@@ -1,6 +1,7 @@
 <script lang="ts">
   import {onMount} from 'svelte'
   import {ArrowUpRight, ArrowUp, Check, ChevronDown, Clock3, CircleAlert, CircleStop, LoaderCircle, Monitor, ShieldCheck} from '@lucide/svelte'
+  import CheckReport from './CheckReport.svelte'
   import Activity from './Activity.svelte'
   import {capacityProblem,waitReason,type Summary,type Computers as Hosts} from './activity'
   import Organizations from './Organizations.svelte'
@@ -453,6 +454,7 @@
 {/if}
 <section class="history">
   <h2>Recent checks</h2>
+  <CheckReport project={data.project} {api} {elapsed}/>
   {#if measured.length}
     <p class="usage">Local job time · <strong>{elapsed(totalSeconds)}</strong> across {measured.length} of {finishedChecks.length} finished checks shown</p>
   {/if}
