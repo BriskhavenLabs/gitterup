@@ -132,7 +132,7 @@
         {#if changed}
           {#if !local&&!paired}<p>No new checks can run until you allow a computer.</p>{/if}
           {#if (!local&&canLocal)||(!paired&&canWorker)}
-            <p>Removing a computer cancels queued requests and turns off automatic checks that use it. Active checks can finish.</p>
+            <p>Removing a computer cancels queued requests and turns off automatic checks that use it. Removing the primary worker also clears access for extra workers.</p>
           {/if}
           <button disabled={!online||busy} onclick={()=>run(async()=>{await saveComputers(previous,local,paired||null);close()})}>Save computers</button>
         {/if}

@@ -577,6 +577,66 @@ mod tests {
         .unwrap();
     }
     #[test]
+    fn manual_checks_share_only_explicitly_allowed_ready_workers() {
+        use crate::{Scenario, Target, placement::Allowed};
+        let mut a = crate::tests::fixture();
+        a.manager_only = true;
+        let add = |online, space, busy| {
+            let id = Uuid::new_v4();
+            a.computers
+                .state
+                .lock()
+                .unwrap()
+                .workers
+                .push((PathBuf::new(), Link::reported(id, online, space, busy)));
+            id
+        };
+        let first = add(true, 30, false);
+        let second = add(true, 30, false);
+        let unapproved = add(true, 30, false);
+        let offline = add(false, 30, false);
+        let full = add(true, 1, false);
+        let busy = add(true, 30, true);
+        let choice = Allowed {
+            local: false,
+            worker: Some(first),
+        };
+        a.set_allowed(choice).unwrap();
+        let mut b = a.clone();
+        b.project = "other/project".into();
+        b.set_allowed(choice).unwrap();
+        assert!(a.change_manual(first, offline, true).is_err());
+        assert!(a.change_manual(unapproved, second, true).is_err());
+        for id in [second, full, busy] {
+            a.change_manual(first, id, true).unwrap();
+        }
+        assert!(a.change_manual(first, second, true).is_err());
+        assert!(a.require_target(&Target::Worker(second)).is_err());
+        assert!(a.require_target(&Target::Available(first)).is_err());
+        assert!(
+            a.reserve(Scenario::Check, Target::Available(second), None)
+                .is_err()
+        );
+        assert!(
+            b.reserve(Scenario::Check, Target::Worker(second), None)
+                .is_err()
+        );
+        let run = || a.reserve(Scenario::Project, Target::Available(first), None);
+        assert_eq!(run().unwrap().0.worker_id, Some(first));
+        a.set_paused(&second.to_string(), true).unwrap();
+        assert!(run().is_err());
+        a.set_paused(&second.to_string(), false).unwrap();
+        assert!(
+            b.reserve(Scenario::Project, Target::Available(first), None)
+                .is_err()
+        );
+        assert_eq!(run().unwrap().0.worker_id, Some(second));
+        assert!(run().is_err());
+        assert!(a.change_manual(first, second, false).is_err());
+        assert_eq!(a.jobs().unwrap().len(), 2);
+    }
+
+    #[test]
     fn two_projects_reserve_only_their_own_worker_and_can_run_together() {
         use crate::{Scenario, Target, placement::Allowed};
         let a = crate::tests::fixture();

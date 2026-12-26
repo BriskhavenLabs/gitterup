@@ -37,13 +37,23 @@ fn endpoint(state: &Summary, scenario: Scenario, on: Option<&str>) -> Result<Str
         .id
         .parse::<Uuid>()
         .context("Invalid paired computer ID.")?;
+    if target == "available" {
+        return Ok(format!("available/{id}/{kind}"));
+    }
+    if let Some(extra) = state
+        .additional
+        .iter()
+        .find(|extra| extra.to_string() == target)
+    {
+        return Ok(format!("remote/{extra}/{kind}"));
+    }
     if target == "either" {
         ensure!(!state.manager_only, "Choose paired on this manager.");
         return Ok(format!("either/{id}/{kind}"));
     }
     ensure!(
         target == "paired" || target == worker.id,
-        "Choose local, paired, either or the exact ID from machines list."
+        "Choose local, paired, either, available or the exact ID from machines list."
     );
     Ok(format!("remote/{id}/{kind}"))
 }
@@ -158,6 +168,29 @@ pub(crate) async fn submit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn available_and_exact_worker_requests_keep_the_displayed_identity() {
+        let primary = Uuid::new_v4();
+        let extra = Uuid::new_v4();
+        let state: Summary = serde_json::from_value(serde_json::json!({
+            "project":"example/site","projects":["example/site"],"managerOnly":true,
+            "checksDisabled":false,"occupancy":{},"paused":[],"jobs":[],"recovering":[],
+            "worker":{"name":"First","id":primary,"online":true},"additional":[extra]
+        }))
+        .unwrap();
+        let path = |arg: &str| endpoint(&state, Scenario::Check, Some(arg));
+        assert_eq!(
+            path("available").unwrap(),
+            format!("available/{primary}/check")
+        );
+        assert_eq!(path("paired").unwrap(), format!("remote/{primary}/check"));
+        assert_eq!(
+            path(&extra.to_string()).unwrap(),
+            format!("remote/{extra}/check")
+        );
+        assert!(path(&Uuid::new_v4().to_string()).is_err());
+    }
+
     #[test]
     fn require_both_success_and_cleanup() {
         let mut j = Job::new("example/site", Scenario::Project);

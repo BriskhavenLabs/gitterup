@@ -234,6 +234,12 @@ async fn remote(
 ) -> Result<Json<Job>, Error> {
     begin(app, manual_kind(&kind)?, Target::Worker(id))
 }
+async fn available(
+    axum::Extension(app): axum::Extension<App>,
+    Path((id, kind)): Path<(uuid::Uuid, String)>,
+) -> Result<Json<Job>, Error> {
+    begin(app, manual_kind(&kind)?, Target::Available(id))
+}
 async fn either(
     axum::Extension(app): axum::Extension<App>,
     Path((id, kind)): Path<(uuid::Uuid, String)>,
@@ -628,16 +634,18 @@ fn snapshot(app: &App) -> anyhow::Result<serde_json::Value> {
     // Existing clients see only the selected computer. Showing an unapproved
     // computer before selection grants no permissions.
     // A revoked worker may still have a check to cancel or clean up.
+    let additional = m.additional()?;
     let assigned = jobs
         .iter()
         .filter(|j| j.cleanup != "clean")
-        .find_map(|j| j.worker_id);
+        .filter_map(|j| j.worker_id)
+        .find(|id| !additional.contains(id));
     let worker = match assigned.or(allowed.worker) {
         Some(id) => workers.iter().find(|w| w.id == id),
         None => workers.first(),
     };
     Ok(
-        json!({"ubuntuWorker":ubuntu_worker(m),"workers":workers,"allowed":allowed,"image":image,"revision":revision,"checksDisabled":m.checks_disabled()?,"managerOnly":m.manager_only,"container":m.computers.published.is_some(),"recovering":recovering,"addProject":app.connections.is_some(),"addOrganization":app.connections.is_some() && m.computers.published.is_none(),"desktop":app.desktop,"paused":paused,"reserved":reserved,"projects":projects,"overview":overview,"localCapacity":local_capacity,"waiting":waiting,"occupancy":occupancy,"watch":watch,"lastScan":last_scan,"pairing":m.computers.status(),"worker":worker,"project":m.project,"jobs":jobs,"platform":"Ubuntu"}),
+        json!({"additional":additional,"ubuntuWorker":ubuntu_worker(m),"workers":workers,"allowed":allowed,"image":image,"revision":revision,"checksDisabled":m.checks_disabled()?,"managerOnly":m.manager_only,"container":m.computers.published.is_some(),"recovering":recovering,"addProject":app.connections.is_some(),"addOrganization":app.connections.is_some() && m.computers.published.is_none(),"desktop":app.desktop,"paused":paused,"reserved":reserved,"projects":projects,"overview":overview,"localCapacity":local_capacity,"waiting":waiting,"occupancy":occupancy,"watch":watch,"lastScan":last_scan,"pairing":m.computers.status(),"worker":worker,"project":m.project,"jobs":jobs,"platform":"Ubuntu"}),
     )
 }
 async fn state(
@@ -669,6 +677,8 @@ fn routes(app: App) -> Router {
         .route("/api/projects/available", get(projects::available))
         .route("/api/projects/connect", post(projects::connect))
         .route("/api/projects/checks/{mode}", post(projects::access))
+        .route("/api/projects/manual", post(projects::manual))
+        .route("/api/available/{id}/{kind}", post(available))
         .route("/api/projects/computers", post(projects::computers))
         .route("/api/organizations/{name}", post(organization))
         .route("/api/organizations/{name}/link", post(organization_link))

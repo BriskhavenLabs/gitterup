@@ -3,7 +3,8 @@
   import { Monitor, Plus, X } from '@lucide/svelte'
   type Invitation={id?:string;code?:string;address?:string;name?:string;remaining?:number;candidate?:string;failed?:number;message?:string;committing?:boolean}
   type Worker={id:string;name:string;online:boolean;capacity?:{cores:number;free_gib:number;busy:boolean}|null}
-  let {ubuntuWorker,project,allowWorker,ready,canWorker,container=false,pairing,worker:current,workers,occupied,busy:currentBusy,token}:{
+  let {manualAccess,additional=[],ubuntuWorker,project,allowWorker,ready,canWorker,container=false,pairing,worker:current,workers,occupied,busy:currentBusy,token}:{
+    manualAccess:(id:string,allow:boolean)=>Promise<void>;additional?:string[]
     ubuntuWorker?:string|null;project:string;allowWorker:(id:string)=>Promise<void>;ready:boolean;canWorker:boolean
     workers?:Worker[];occupied?:Record<string,string>;container?:boolean;pairing:Invitation;worker:Worker|null;busy:boolean;token:string
   }=$props()
@@ -56,9 +57,9 @@
       ip=networks[0]||''
     }catch(e){error=String(e)}
   }
-  async function allow(id:string){
+  async function allow(id:string,manual?:boolean){
     pending=true;error=''
-    try{await allowWorker(id)}
+    try{if(manual===undefined)await allowWorker(id);else await manualAccess(id,manual)}
     catch(e){error=(e as Error).message}
     finally{pending=false}
   }
@@ -92,6 +93,15 @@
         </label>
       {/if}
       <h2>{worker.name}</h2>
+      {#if switching && !removing}
+        {#if additional.includes(worker.id)}
+          <p>Allowed for one-time checks of <b>{project}</b>. Automatic and queued checks keep their original computers.</p>
+          <button disabled={busy||pending||!ready} onclick={()=>allow(worker!.id,false)}>Remove one-time access</button>
+        {:else if worker.online}
+          <p>Let {worker.name} read and run code from <b>{project}</b> when you start a check. Keep {current?.name} for automatic and queued checks.</p>
+          <button disabled={!ready||pending} onclick={()=>allow(worker!.id,true)}>Allow one-time checks</button>
+        {/if}
+      {/if}
       {#if !worker.online}
         <p>Offline. Open GitterUp on this computer to reconnect.</p>
       {:else if canWorker && !switching}
@@ -99,7 +109,7 @@
       {:else if !removing}
         <p>Connected. Allow this computer to read and run code from <b>{project}</b>?</p>
         {#if switching}
-          <p>This replaces {current?.name} for this project. Pending requests and automatic checks that need the previous computer will stop.</p>
+          <p>Switching replaces {current?.name} for this project and clears extra worker permissions. Pending requests and automatic checks that need the previous computer will stop.</p>
         {:else}
           <p>This won’t start a check or change access for other projects.</p>
         {/if}

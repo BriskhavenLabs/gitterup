@@ -15,7 +15,7 @@
   import Machine from './Machine.svelte'
 
   type Job = {manager_build?:Build;worker_build?:Build;local_wait?:number|null;github_wait?:number|null;prepare_seconds?:number|null;cleanup_seconds?:number|null;execution_seconds?:number|null;no_cleanup?:boolean;cleanup_help?:string|null;template?:string|null;failed_job?:number|null;waiting_id?:string|null;queued_job?:number|null;worker_id:string|null;automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
-  type Snapshot={reserved?:string[];ubuntuWorker?:string|null;workers?:import('svelte').ComponentProps<typeof Computers>['workers'];allowed?:{local:boolean;worker:string|null};overview?:Summary[];localCapacity?:Hosts["localCapacity"];image?:import('svelte').ComponentProps<typeof BuildImage>['image']|null;waiting?:{id:string;worker:string|null;local:boolean;sha:string;scenario:string}|null;revision?:number;checksDisabled?:boolean;managerOnly?:boolean;container?:boolean;recovering?:string[];addProject?:boolean;addOrganization?:boolean;desktop?:boolean;paused?:string[];projects?:string[];occupancy?:Record<string,string>;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];lastScan?:number|null;watch:{review_run?:number;either?:boolean;worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
+  type Snapshot={additional?:string[];reserved?:string[];ubuntuWorker?:string|null;workers?:import('svelte').ComponentProps<typeof Computers>['workers'];allowed?:{local:boolean;worker:string|null};overview?:Summary[];localCapacity?:Hosts["localCapacity"];image?:import('svelte').ComponentProps<typeof BuildImage>['image']|null;waiting?:{id:string;worker:string|null;local:boolean;sha:string;scenario:string}|null;revision?:number;checksDisabled?:boolean;managerOnly?:boolean;container?:boolean;recovering?:string[];addProject?:boolean;addOrganization?:boolean;desktop?:boolean;paused?:string[];projects?:string[];occupancy?:Record<string,string>;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];lastScan?:number|null;watch:{review_run?:number;either?:boolean;worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
   const token=location.hash.slice(1)||sessionStorage.getItem('session')||''
   if(location.hash){sessionStorage.removeItem('project');sessionStorage.setItem('session',token);history.replaceState(null,'',location.pathname)}
   let scope=locationScope()
@@ -45,8 +45,6 @@
   let eitherId=$state('')
   let canLocal=$derived(!data?.managerOnly && (data?.allowed?.local??true))
   let canWorker=$derived(!!data?.worker && (!data.allowed || data.allowed.worker===data.worker.id))
-  let both=$derived(canLocal && canWorker)
-  let either=$derived(both && eitherId===data?.worker?.id)
   let pending=$state(false)
   let selected=$state<'check'|'project'|null>(null)
   let setup=$state<import('svelte').ComponentProps<typeof ProjectSetup>['info']|null>(null)
@@ -70,9 +68,14 @@
     target=id
     if(data)sessionStorage.setItem('computer/'+data.project,id)
   }
-  let remote=$derived(!!data?.worker && (!!data.managerOnly || target===data.worker.id))
-  let permitted=$derived(remote?canWorker:canLocal)
-  let computerId=$derived(remote?data!.worker!.id:'local')
+  let extras=$derived(data?.workers?.filter(w=>data?.additional?.includes(w.id))??[])
+  let extra=$derived(extras.find(w=>w.id===target))
+  let chosen=$derived(extra??data?.worker)
+  let both=$derived(canLocal && canWorker && !extra)
+  let either=$derived(both && eitherId===data?.worker?.id)
+  let remote=$derived(!!chosen && (!!data?.managerOnly || target===chosen.id))
+  let permitted=$derived(remote?!!extra||canWorker:canLocal)
+  let computerId=$derived(remote?chosen!.id:'local')
   let onComputer=$derived(data?.jobs.filter(j=>(j.worker_id||'local')===computerId)||[])
   let activeJob=$derived(onComputer.find(j=>!j.finished || j.cleanup==='blocked'))
   let mode=$derived(selected??(onComputer[0]?.scenario==='project'?'project':'check'))
@@ -99,10 +102,10 @@
     if(!data?.lastScan)return watch.queue?'Waiting for the first GitHub queue check.':'Waiting to check GitHub for new code.'
     return (watch.queue?'Looking for requests on ':'Checking for new code on ')+watch.branch+' every minute when available.'
   })
-  let machine=$derived(busy?current?.worker_name:remote?data?.worker?.name:null)
-  let offline=$derived(remote&&!data?.worker?.online)
+  let machine=$derived(busy?current?.worker_name:remote?chosen?.name:null)
+  let offline=$derived(remote&&!chosen?.online)
   let blocked=$derived(current?.cleanup==='blocked')
-  let report=$derived(remote?data?.worker?.capacity:data?.localCapacity)
+  let report=$derived(remote?chosen?.capacity:data?.localCapacity)
   let limit=$derived(permitted&&!activeJob&&!offline&&!occupied&&!paused?capacityProblem(report):'')
   let unavailable=$derived(!!(busy||occupied||paused||offline||limit||blocked))
   let alternative=$derived(both && otherId && !otherBusy && !data?.paused?.includes(otherId)
@@ -186,7 +189,7 @@
     if((next.revision??0)>=(data?.revision??0))data=next
   }
   let reviewHost=$state<{id:string;resume:boolean}|null>(null)
-  let hostName=$derived(remote?data?.worker?.name:'This computer')
+  let hostName=$derived(remote?chosen?.name:'This computer')
   let automaticIssue=$derived(data?.overview?.find(item=>item.name===data?.project)?.automaticIssue)
   let waitingCount=$derived(data?.overview?.filter(p=>p.waiting && (remote?p.waiting.worker===computerId:p.waiting.local)).length)
   let pauseStatus=$derived.by(()=>{
@@ -252,11 +255,20 @@
       if(!activeJob&&data.worker?.id===id&&canWorker)chooseComputer(id)
     }finally{pending=false}
   }
-  async function runOnce(workerId:string){
-    if(pending||!online||busy||blocked||!data?.worker||data.worker.id!==workerId)return
+  async function manualAccess(worker:string,allow:boolean){
+    if(!online||pending||!data?.allowed?.worker)throw Error('Review the project connection and try again.')
+    pending=true
+    try{
+      await api('projects/manual','POST',{primary:data.allowed.worker,worker,allow})
+      update(await (await api('status')).json())
+      if(!allow && target===worker)chooseComputer(data.allowed.worker)
+    }finally{pending=false}
+  }
+  async function runOnce(workerId:string,pool=false){
+    if(pending||!online||(!pool&&busy)||blocked||!data?.worker||data.worker.id!==workerId)return
     pending=true;error=''
     try{
-      const job:Job=await (await api('either/'+workerId+'/'+mode,'POST')).json()
+      const job:Job=await (await api((pool?'available/':'either/')+workerId+'/'+mode,'POST')).json()
       chooseComputer(job.worker_id||'local')
       selected=job.scenario==='project'?'project':'check'
       update(await (await api('status')).json())
@@ -266,7 +278,7 @@
     if(pending||!online)return
     pending=true;error=''
     try {
-      await api(blocked?'jobs/'+current!.name+'/cleanup':busy?'jobs/'+current!.name+'/cancel':remote?'remote/'+data!.worker!.id+'/'+mode:mode==='project'?'project-check':'jobs','POST')
+      await api(blocked?'jobs/'+current!.name+'/cleanup':busy?'jobs/'+current!.name+'/cancel':remote?'remote/'+computerId+'/'+mode:mode==='project'?'project-check':'jobs','POST')
       update(await (await api('status')).json())
     }catch(e){error=(e as Error).message}finally{pending=false}
   }
@@ -379,6 +391,12 @@
       {#if pending||saving}<LoaderCircle size={19}/>{:else if busy}<CircleStop size={19}/>{:else}<ArrowUp size={21} strokeWidth={2.7}/>{/if}
       {saving?'Saving…':recovering||releasing?'Cleaning up…':reconnecting?'Waiting to reconnect…':blocked?'Retry cleanup':busy?'Stop check':current?'Run again':project?'Test project':'Git it up!'}
     </button>
+    {#if data.worker && extras.length && !blocked && !data.checksDisabled}
+      <button class="anywhere" disabled={pending||!online} onclick={()=>runOnce(data!.worker!.id,true)}>
+        {project?'Test project':'Run check'} on a free worker
+      </button>
+      <p class="preference">Start a new check on {data.worker.name} or another allowed worker. This computer stays free.</p>
+    {/if}
     {#if data.worker && both && !unavailable && !data.checksDisabled}
       <button class="anywhere" disabled={pending||!online} onclick={()=>runOnce(data!.worker!.id)}>
         {project?'Test project':'Run check'} on either computer
@@ -391,10 +409,11 @@
 {/if}
 <div class="host flex flex-wrap items-center justify-between gap-3">
   <div class="flex items-center gap-2"><Monitor size={17}/>
-    {#if data.managerOnly && data.worker}{data.worker.name}
+    {#if data.managerOnly && data.worker && !extras.length}{data.worker.name}
     {:else if data.worker}
-      <select aria-label="Run on" value={remote?'paired':'local'} disabled={pending} onchange={e=>chooseComputer(e.currentTarget.value==='paired'?data!.worker!.id:'local')}>
-        <option value="local">This computer{canLocal?'':' · Not allowed'}</option>
+      <select aria-label="Run on" value={extra?.id??(remote?'paired':'local')} disabled={pending} onchange={e=>chooseComputer(e.currentTarget.value==='paired'?data!.worker!.id:e.currentTarget.value)}>
+        {#if !data.managerOnly}<option value="local">This computer{canLocal?'':' · Not allowed'}</option>{/if}
+        {#each extras as w}<option value={w.id}>{w.name} · One-time checks{w.online?'':' · Offline'}</option>{/each}
         <option value="paired">{data.worker.name}{!canWorker?' · Not allowed':data.worker.online?'':' · Offline'}</option>
       </select>
     {:else}{current?.worker_name || 'This computer'}{/if}
@@ -442,12 +461,12 @@
     </div>
     <button disabled={pending||!online} onclick={cancelWaiting(data.waiting.id)}>Cancel request</button>
   </section>
-{:else if permitted && !data.checksDisabled && !reviewing && (busy||occupied||paused||offline||limit) && (!data.managerOnly||data.worker)}
+{:else if !extra && permitted && !data.checksDisabled && !reviewing && (busy||occupied||paused||offline||limit) && (!data.managerOnly||data.worker)}
   {#key JSON.stringify([data.project,computerId,data.worker?.id,both,project])}
     <QueueCheck worker={data.worker} {remote} {both} {project} disabled={pending||!online} submit={queueCheck}/>
   {/key}
 {/if}
-{#if data.pairing}<Computers ubuntuWorker={data.ubuntuWorker} project={data.project} {allowWorker} ready={online&&!pending} {canWorker} container={!!data.container} pairing={data.pairing} worker={data.worker} workers={data.workers} occupied={data.occupancy} busy={!!(data.worker && data.occupancy?.[data.worker.id])} {token}/>{/if}
+{#if data.pairing}<Computers {manualAccess} additional={data.additional} ubuntuWorker={data.ubuntuWorker} project={data.project} {allowWorker} ready={online&&!pending} {canWorker} container={!!data.container} pairing={data.pairing} worker={data.worker} workers={data.workers} occupied={data.occupancy} busy={!!(data.worker && data.occupancy?.[data.worker.id])} {token}/>{/if}
 {#if data.image}
   <BuildImage free={data.localCapacity?.free_gib} image={data.image} {online} change={async ({action,info})=>{
     await api('image/'+action,'POST',{current:info.current,previous:info.previous})
@@ -473,7 +492,7 @@
     connect={async (name,linkOnly)=>(await api('organizations/'+encodeURIComponent(name)+(linkOnly?'/link':''),'POST')).json()}
     choose={switchProject}/>
 {/if}
-{#if data.watch || (permitted && project && !data.checksDisabled && !reviewing && !busy && !blocked && (!data.managerOnly||data.worker))}
+{#if data.watch || (!extra && permitted && project && !data.checksDisabled && !reviewing && !busy && !blocked && (!data.managerOnly||data.worker))}
   <section class="watch" aria-label="Automatic checks">
     <div>
       {#if data.watch}

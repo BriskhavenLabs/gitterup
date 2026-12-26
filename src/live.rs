@@ -15,6 +15,8 @@ struct Summary {
     overview: Option<Vec<ProjectAlerts>>,
     manager_only: bool,
     allowed: Option<crate::placement::Allowed>,
+    #[serde(default)]
+    additional: Vec<uuid::Uuid>,
     checks_disabled: bool,
     occupancy: HashMap<String, String>,
     paused: Vec<String>,
@@ -96,7 +98,13 @@ impl Summary {
             } else {
                 allowed.worker.is_some_and(|w| w.to_string() == id)
             };
-            if !permitted {
+            if self
+                .additional
+                .iter()
+                .any(|worker| worker.to_string() == id)
+            {
+                states.push("one-time checks only".into());
+            } else if !permitted {
                 states.push("not allowed for this project".into());
             }
         }

@@ -256,6 +256,7 @@ gitterup --selected example/site run --live --scenario project --on paired
 Replace the example with a project from `gitterup repos list`. Choose a project explicitly when several are connected. A single configured `GITTERUP_PROJECT` also selects it. The terminal uses the local dashboard session and needs no separate GitHub sign-in. Inside Compose use `docker compose exec -T manager gitterup --data /data run --live`.
 
 - Choose `--on local`, `--on paired`, or the exact ID from `gitterup machines list`. Without a choice a build-capable manager uses itself and a dedicated manager uses the paired computer.
+- Choose `--on available` to use a free paired worker approved for this project. This never runs on the manager. Use `gitterup machines list` to check which workers allow one-time checks.
 - Choose `--on either` to permit both computers for one check. It prefers the paired computer and can use the local one when available. The project must allow both.
 - Press **Ctrl+C** to request cancellation and wait for cleanup. If the connection drops, check `gitterup status --live` before trying again. The manager owns the work and can finish it after the terminal closes.
 - Progress goes to standard error. The final job record goes to standard output as JSON. Only a successful job with verified cleanup exits zero. Keep the record private.
@@ -462,6 +463,14 @@ For development, the older `invite` and `join` commands require a trusted encryp
 On a development Mac, run `cargo build --release --locked` followed by `cargo test --locked --manifest-path desktop/Cargo.toml isolated_worker_connection -- --ignored` from the repository root. This starts a temporary worker login service, starts and stops a local test manager twice and checks that the worker window’s connection signal follows both sessions. It uses a dummy credential and starts no GitHub checks.
 
 The optional browser test `node check-pairing.mjs --multi` uses two temporary workers and two fictional projects to exercise permissions, maintenance, restart and independent removal. The optional browser tests `node check-pairing.mjs` and `node check-pairing.mjs --discover` run from `ui/` after a debug build. They require a private network interface and start temporary profiles on the same computer. The first exercises address entry and the second uses broadcast discovery. Both verify a real paired connection and removal. Run `node check-pairing.mjs --manager-only` to verify the dashboard requires a paired computer in that mode. They simulate desktop controls and do not install services, contact GitHub or run a guest.
+
+## Share one-time checks across paired workers
+
+1. Allow a primary worker for the project. In **Manage computer**, choose a different paired computer you trust with the same code and select **Allow one-time checks**. This permission stays until you remove it. Queued and automatic checks keep their existing settings.
+2. Select a specific worker under **Run on**, or choose **Run check on a free worker**. For project tests choose **Test project on a free worker**. Each click starts a separate check. The manager tries the primary worker first, then the extra workers. It skips offline, paused, occupied or undersized computers. If none is ready, nothing is queued.
+3. Follow the chosen computer on the dashboard. Use **Run on** to switch between running checks. Once cleanup finishes, choose **Remove one-time access** in **Manage computer** to revoke that worker’s permission.
+
+Switching or removing the primary clears extra permissions for this project. Pairing alone never grants access.
 
 ## Run once on either computer
 

@@ -99,7 +99,7 @@ enum Action {
         /// Submit one check through the running manager and wait for cleanup.
         #[arg(long)]
         live: bool,
-        /// Choose local, paired, either or a paired machine ID with --live.
+        /// Choose local, paired, either, available or an allowed machine ID with --live.
         #[arg(long, requires = "live")]
         on: Option<String>,
     },
@@ -271,6 +271,7 @@ pub(crate) enum Target {
     Paired,
     Worker(Uuid),
     Either(Uuid),
+    Available(Uuid),
 }
 
 impl Target {
@@ -455,7 +456,10 @@ impl Manager {
         waiting: Option<&waiting::Waiting>,
     ) -> Result<(Job, tokio::sync::watch::Receiver<bool>)> {
         ensure!(
-            matches!(target, Target::Paired | Target::Worker(_)) || !self.manager_only,
+            matches!(
+                target,
+                Target::Paired | Target::Worker(_) | Target::Available(_)
+            ) || !self.manager_only,
             "Choose a paired computer"
         );
         // Hold through persistence. The updater takes the exclusive lock before
@@ -467,21 +471,33 @@ impl Manager {
             .transpose()?;
         let mut lock = self.active.lock().unwrap();
         self.require_checks()?;
-        self.require_target(&target)?;
-        let remote = match target {
-            Target::Worker(_) | Target::Paired => true,
-            Target::Local => false,
-            Target::Either(id) => {
-                self.available_target(id, link::Capacity::current(false).available(), &lock)?
+        let manual = revision.is_none() && waiting.is_none();
+        let chosen = match target {
+            Target::Available(primary) if manual => Some(self.free_worker(primary, &lock)?),
+            Target::Worker(id) if manual && self.additional()?.contains(&id) => Some(id),
+            _ => {
+                self.require_target(&target)?;
+                match target {
+                    Target::Local => None,
+                    Target::Worker(id) => Some(id),
+                    Target::Paired => {
+                        Some(self.allowed()?.worker.context("Choose a paired computer")?)
+                    }
+                    Target::Either(id) => self
+                        .available_target(id, link::Capacity::current(false).available(), &lock)?
+                        .then_some(id),
+                    Target::Available(_) => {
+                        anyhow::bail!("Choose a fixed computer for automatic checks.")
+                    }
+                }
             }
         };
         let mut job = Job::new(&self.project, scenario);
         let mut report = None;
-        if remote {
+        if let Some(id) = chosen {
             let worker = self
-                .allowed()?
-                .worker
-                .and_then(|id| self.computers.find(id))
+                .computers
+                .find(id)
                 .filter(|w| w.online())
                 .context("The paired computer is offline")?;
             report = worker.capacity();
@@ -506,7 +522,7 @@ impl Manager {
         // pings, so they still check their own disk during preparation.
         if let Some(report) = report {
             report.require_available()?;
-        } else if !remote && self.serving {
+        } else if chosen.is_none() && self.serving {
             link::Capacity::current(false).require_available()?;
         }
         let (tx, rx) = tokio::sync::watch::channel(false);
@@ -1095,6 +1111,7 @@ fn service_ready(dir: &std::path::Path, role: &str) -> Result<()> {
 fn database(path: &std::path::Path) -> Result<Arc<Mutex<Connection>>> {
     let db = Connection::open(path)?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS waiting(project TEXT PRIMARY KEY, body TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS manual_workers(project TEXT, primary_id TEXT, worker TEXT, PRIMARY KEY(project,worker));
         CREATE TABLE IF NOT EXISTS disabled_projects(project TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS paused(computer TEXT PRIMARY KEY);CREATE TABLE IF NOT EXISTS watches(project TEXT PRIMARY KEY, body TEXT NOT NULL);CREATE TABLE IF NOT EXISTS jobs(name TEXT PRIMARY KEY, project TEXT NOT NULL, body TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS jobs_by_project ON jobs(project);

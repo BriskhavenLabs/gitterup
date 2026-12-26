@@ -55,19 +55,24 @@ impl Manager {
         );
         if let Some(id) = choice.worker {
             self.paired(id)?;
-            if choice.worker != previous.worker {
-                ensure!(
-                    !self
-                        .jobs()?
-                        .iter()
-                        .any(|j| j.worker_id.is_some() && j.cleanup != "clean"),
-                    "Finish the current remote check and cleanup before switching computers."
-                );
-            }
+        }
+        if choice.worker != previous.worker
+            && (choice.worker.is_some() || !self.additional()?.is_empty())
+        {
+            ensure!(
+                !self
+                    .jobs()?
+                    .iter()
+                    .any(|j| j.worker_id.is_some() && j.cleanup != "clean"),
+                "Finish the current remote check and cleanup before switching computers."
+            );
         }
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
         let key = self.storage_key();
+        if previous.worker != choice.worker {
+            tx.execute("DELETE FROM manual_workers WHERE project=?1", [&key])?;
+        }
         let worker = choice.worker.map(|id| id.to_string());
         tx.execute(
             "INSERT INTO project_computers(project,local,worker) VALUES(?1,?2,?3)
@@ -88,6 +93,95 @@ impl Manager {
         Ok(())
     }
 
+    /// Return the project's extra paired computers for one-time checks.
+    /// Fail on a storage or identity decoding error.
+    pub(crate) fn additional(&self) -> Result<Vec<Uuid>> {
+        let Some(primary) = self.allowed()?.worker else {
+            return Ok(vec![]);
+        };
+        let ids = {
+            let db = self.db.lock().unwrap();
+            let mut query = db.prepare("SELECT worker FROM manual_workers WHERE project=?1 AND primary_id=?2 ORDER BY worker")?;
+            query
+                .query_map(params![self.storage_key(), primary.to_string()], |r| {
+                    r.get::<_, String>(0)
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let mut workers = Vec::new();
+        for value in ids {
+            let id = Uuid::parse_str(&value)?;
+            if id != primary && self.computers.find(id).is_some() {
+                workers.push(id);
+            }
+        }
+        Ok(workers)
+    }
+
+    /// Grant or remove manual access for one worker under the displayed primary.
+    /// Return a conflict for changed permissions, busy removal or offline enrollment,
+    /// and propagate database errors.
+    pub(crate) fn change_manual(&self, primary: Uuid, worker: Uuid, allow: bool) -> Result<()> {
+        let _guard = self.active.lock().unwrap();
+        self.require_allowed(false, Some(primary))?;
+        ensure!(
+            worker != primary && self.additional()?.contains(&worker) != allow,
+            "Computer permissions changed. Review the project again."
+        );
+        if allow {
+            ensure!(
+                self.paired(worker)?.online(),
+                "Reconnect this computer before allowing checks."
+            );
+            self.db.lock().unwrap().execute(
+                "INSERT INTO manual_workers(project,primary_id,worker) VALUES(?1,?2,?3)",
+                params![self.storage_key(), primary.to_string(), worker.to_string()],
+            )?;
+        } else {
+            ensure!(
+                !self
+                    .jobs()?
+                    .iter()
+                    .any(|j| j.worker_id == Some(worker) && j.cleanup != "clean"),
+                "Finish this check and cleanup before removing access."
+            );
+            self.db.lock().unwrap().execute(
+                "DELETE FROM manual_workers WHERE project=?1 AND worker=?2",
+                params![self.storage_key(), worker.to_string()],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Pick an approved paired worker under the reservation lock, preferring
+    /// the displayed primary. Return an error on stale access or no free slot.
+    pub(super) fn free_worker(
+        &self,
+        primary: Uuid,
+        active: &std::collections::HashMap<Option<Uuid>, crate::Reservation>,
+    ) -> Result<Uuid> {
+        self.require_allowed(false, Some(primary))?;
+        let occupied = self.occupancy()?;
+        let paused = self.paused()?;
+        for id in std::iter::once(primary).chain(self.additional()?) {
+            let key = crate::computer_key(Some(id));
+            if !active.contains_key(&Some(id))
+                && !occupied.contains_key(&key)
+                && !paused.contains(&key)
+                && self
+                    .computers
+                    .find(id)
+                    .and_then(|w| w.capacity())
+                    .is_some_and(|c| c.available())
+            {
+                return Ok(id);
+            }
+        }
+        anyhow::bail!(
+            "No allowed paired computer is ready. Check connections, pauses and free space."
+        )
+    }
+
     /// Verify every computer requested by a queue or scheduling action.
     /// Return a permission or storage error before any new reservation.
     pub(crate) fn require_allowed(&self, local: bool, worker: Option<Uuid>) -> Result<()> {
@@ -105,6 +199,7 @@ impl Manager {
     /// if the selected computer is unpaired, disallowed or cannot be verified.
     pub(crate) fn require_target(&self, target: &Target) -> Result<()> {
         match target {
+            Target::Available(_) => anyhow::bail!("Choose a fixed computer for automatic checks."),
             Target::Local => self.require_allowed(true, None),
             Target::Paired => self.require_allowed(false, self.allowed()?.worker),
             Target::Worker(id) => self.require_allowed(false, Some(*id)),

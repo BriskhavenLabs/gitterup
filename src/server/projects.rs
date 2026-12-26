@@ -249,3 +249,23 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 }
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ManualChange {
+    primary: uuid::Uuid,
+    worker: uuid::Uuid,
+    allow: bool,
+}
+
+/// Apply one manual worker permission to the selected project. Return no
+/// content on success or a conflict for stale selections or storage errors.
+pub(super) async fn manual(
+    Extension(app): Extension<App>,
+    Json(change): Json<ManualChange>,
+) -> Result<StatusCode, Error> {
+    app.manager
+        .change_manual(change.primary, change.worker, change.allow)
+        .map_err(conflict)?;
+    Ok(StatusCode::NO_CONTENT)
+}
