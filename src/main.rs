@@ -164,6 +164,8 @@ struct Job {
     result: Option<String>,
     detail: Option<String>,
     #[serde(default)]
+    execution_seconds: Option<u64>,
+    #[serde(default)]
     step_name: Option<String>,
     #[serde(default)]
     failed_job: Option<u64>,
@@ -201,6 +203,7 @@ impl Job {
             runner_id: None,
             result: None,
             detail: None,
+            execution_seconds: None,
             step_name: None,
             failed_job: None,
             worker_id: None,
@@ -809,16 +812,22 @@ impl Manager {
     // A step observed during execution may have succeeded before a later failure.
     // Use only the final verified assignment for the result, including after restart.
     async fn record_result(&self, job: &mut Job, conclusion: Option<&str>) {
+        job.execution_seconds = None;
         job.step_name = None;
         job.failed_job = None;
         job.result = Some(conclusion.unwrap_or("unknown").into());
-        if matches!(conclusion, Some("success" | "failure")) {
+        let required = matches!(conclusion, Some("success" | "failure"));
+        if required || job.runner_id.is_some() {
             match self.gh.progress(job).await {
-                Ok(progress) if conclusion == Some("failure") => {
-                    job.step_name = progress.failed;
-                    job.failed_job = progress.id;
+                Ok(progress) => {
+                    job.execution_seconds = progress.execution_seconds;
+                    if conclusion == Some("failure") {
+                        job.step_name = progress.failed;
+                        job.failed_job = progress.id;
+                    }
                 }
-                Ok(_) => (),
+                // A cancellation can finish before a computer accepts the job.
+                Err(_) if !required => (),
                 Err(_) => {
                     job.result = Some("error".into());
                     job.detail = Some(
@@ -1260,11 +1269,13 @@ mod tests {
         let m = fixture();
         for conclusion in ["success", "failure"] {
             let mut job = Job::new(&m.project, Scenario::Project);
+            job.execution_seconds = Some(42);
             job.step_name = Some("Read this revision".into());
             // Without a run ID the assignment cannot be verified. No network needed.
             m.record_result(&mut job, Some(conclusion)).await;
             assert_eq!(job.result.as_deref(), Some("error"));
             assert!(job.detail.unwrap().contains("verify"));
+            assert!(job.execution_seconds.is_none());
             assert!(job.step_name.is_none() && job.failed_job.is_none());
         }
     }

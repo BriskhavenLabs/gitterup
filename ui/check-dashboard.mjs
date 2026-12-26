@@ -224,6 +224,18 @@ try {
     const failed=hero.getByRole('link',{name:'View failed job'})
     assert.equal(await failed.getAttribute('href'),'https://github.com/example/sample/actions/runs/71/job/83')
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+    await row.click()
+    await page.getByText('Local job time · Unavailable').waitFor()
+    await page.getByText('Start to finish · 27s including setup and cleanup').waitFor()
+    job.execution_seconds=12
+    state.jobs.push({...job,name:'older',execution_seconds:null})
+    update()
+    await page.getByText('Local job time · 12s across 1 of 2 finished checks shown').waitFor()
+    await page.getByText('Local job time · 12s',{exact:true}).waitFor()
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+    state.jobs.pop()
+    update()
+    await row.click()
     job.step_name='Set up Node'
     update()
     await hero.getByText(/Project tests have not started/).waitFor()

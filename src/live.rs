@@ -185,6 +185,9 @@ impl Summary {
                 text(result),
                 text(stage)
             ));
+            if let Some(seconds) = j.execution_seconds {
+                lines.push(format!("Local job time · {seconds}s"));
+            }
             if j.cleanup == "blocked"
                 && let Some(help) = &j.cleanup_help
             {
@@ -305,6 +308,7 @@ mod tests {
         job.cleanup = "blocked".into();
         job.detail = Some("private detail".into());
         job.finished = Some(100);
+        job.execution_seconds = Some(12);
         let summary:Summary=serde_json::from_value(serde_json::json!({
             "project":"example/site","projects":["example/site"],"managerOnly":false,
             "checksDisabled":false,"occupancy":{"local":"example/site"},"paused":["paired"],
@@ -313,6 +317,7 @@ mod tests {
             "waiting":{"sha":"private revision"},"jobs":[job],"recovering":[]
         })).unwrap();
         let output = summary.lines(111).join("\n");
+        assert!(output.contains("Local job time · 12s"));
         assert!(output.contains("success · cleanup needs attention"));
         assert!(output.contains("BuildMac · paused, low disk space"));
         assert!(output.contains("reserved for example/site"));

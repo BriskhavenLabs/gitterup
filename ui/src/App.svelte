@@ -11,7 +11,7 @@
   import ProjectSetup from './ProjectSetup.svelte'
   import Machine from './Machine.svelte'
 
-  type Job = {no_cleanup?:boolean;cleanup_help?:string|null;template?:string|null;failed_job?:number|null;waiting_id?:string|null;queued_job?:number|null;worker_id:string|null;automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
+  type Job = {execution_seconds?:number|null;no_cleanup?:boolean;cleanup_help?:string|null;template?:string|null;failed_job?:number|null;waiting_id?:string|null;queued_job?:number|null;worker_id:string|null;automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
   type Snapshot={allowed?:{local:boolean;worker:string|null};overview?:Summary[];localCapacity?:Hosts["localCapacity"];image?:import('svelte').ComponentProps<typeof BuildImage>['image']|null;waiting?:{id:string;worker:string|null;local:boolean;sha:string;scenario:string}|null;revision?:number;checksDisabled?:boolean;managerOnly?:boolean;container?:boolean;recovering?:string[];addOrganization?:boolean;desktop?:boolean;paused?:string[];projects?:string[];occupancy?:Record<string,string>;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];lastScan?:number|null;watch:{either?:boolean;worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
   const token=location.hash.slice(1)||sessionStorage.getItem('session')||''
   if(location.hash){sessionStorage.removeItem('project');sessionStorage.setItem('session',token);history.replaceState(null,'',location.pathname)}
@@ -144,9 +144,14 @@
     if(offline || !current)return description
     return outcome(current)
   })
+  let finishedChecks=$derived(data?.jobs.filter(j=>j.finished!=null)??[])
+  let measured=$derived(finishedChecks.flatMap(j=>j.execution_seconds==null?[]:[j.execution_seconds]))
+  let totalSeconds=$derived(measured.reduce((sum,value)=>sum+value,0))
   function duration(job:Job){
     if(!job.finished)return 'In progress'
-    const seconds=job.finished-job.started
+    return elapsed(job.finished-job.started)
+  }
+  function elapsed(seconds:number){
     return seconds<60?seconds+'s':Math.floor(seconds/60)+'m '+seconds%60+'s'
   }
   async function api(path:string,method='GET',body?:object){
@@ -428,6 +433,9 @@
 {/if}
 <section class="history">
   <h2>Recent checks</h2>
+  {#if measured.length}
+    <p class="usage">Local job time · <strong>{elapsed(totalSeconds)}</strong> across {measured.length} of {finishedChecks.length} finished checks shown</p>
+  {/if}
   {#if !data.jobs.length}<div class="empty"><Clock3 size={18}/>Your checks will appear here.</div>{/if}
   {#each data.jobs as j (j.name)}
     <details>
@@ -441,6 +449,10 @@
       </summary>
       <div class="detail">
         <span>{j.worker_name || "This computer"}</span>
+        {#if j.finished}
+          <span>Local job time · {j.execution_seconds==null?'Unavailable':elapsed(j.execution_seconds)}</span>
+          <span>Start to finish · {duration(j)} including setup and cleanup</span>
+        {/if}
         {#if j.automatic}<span>{j.queued_job?'Requested on GitHub':'Automatic check'}</span>{/if}
         <span>Cleanup · {j.no_cleanup?'Not needed':j.cleanup==='clean'?'Verified':j.stage==='reconnect'?'Waiting to reconnect':j.cleanup==='blocked'?'Needs attention':'Pending'}</span>
         {#if j.template}<span>Image · {j.template}</span>{/if}
@@ -456,6 +468,7 @@
 </div>
 
 <style>
+  .usage {font-size:14px;color:#374f42;margin:0 0 14px}
   .switch {background:none;color:#1f5845;font-size:14px;font-weight:650;text-align:left;margin:0;padding:12px 0;box-shadow:none;overflow-wrap:anywhere}
   .switch:hover {text-decoration:underline}
   .item {overflow-wrap:anywhere}

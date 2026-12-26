@@ -180,6 +180,8 @@ If the paired computer goes offline during a check, keep the manager running. Af
 
 Use `gitterup status --live` on the Mac running the desktop manager. If you built from source, use `./target/release/gitterup status --live`. For Docker Compose, run `docker compose exec -T manager gitterup --data /data status --live` from the stack folder.
 
+**Local job time** measures the GitHub job on its assigned computer, from job start to completion. It includes the runner’s own setup and final steps. Expand a row in **Recent checks** to compare it with the full check duration, which also covers waiting, preparing the computer and cleaning up. The total adds the job seconds for the finished checks shown in this project, including failed and cancelled jobs with verified timing. Overlapping jobs count separately. Older checks or jobs without valid timestamps are excluded. This measures usage, not billed minutes or savings.
+
 The short report shows the project, computer availability, automatic checks, waiting requests, active work and the latest result. A successful build can still need cleanup. If multiple projects are connected, the report defaults to the dashboard’s first project. Use `gitterup --selected example/site status --live` to choose another. Replace `example/site` with the name shown in the dashboard.
 
 This command reads the local dashboard through its private session. It needs no GitHub sign-in and starts no work. Use the dashboard for setup, recent results and actions. Plain `gitterup status` still prints saved job history as JSON for the configured project.

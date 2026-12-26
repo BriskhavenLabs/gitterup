@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+time = { version = "0.3", features = ["parsing"] }
 sha2 = "0.10"
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
