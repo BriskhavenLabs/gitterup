@@ -47,11 +47,12 @@ The first run downloads Ubuntu and build tools, then starts and removes a test m
 2. In the installer, name the worker. Enter the address shown with the code, including its port. For a Mac manager you can leave this blank to search the local network. For Docker, follow the [private network instructions](COMPOSE.md#connect-a-worker).
 3. Enter the eight digits privately. Confirm the matching computer name on the manager. Check the manager name in the installer before agreeing to start at login.
 4. On the dashboard, check the project name under **Manage computer** and choose **Allow for this project**. To change access later, open **Manage projects**.
-5. Select the worker if prompted, choose **Machine check** and press **Git it up!**. Open the result and verify cleanup.
+5. On a dedicated computer, you can allow Ubuntu to start the worker at boot and keep it online after you sign out. This changes **all user services in your account**. Choose **N** to keep your current settings. To decide later, run `./install-worker.sh` again in a terminal with the worker running.
+6. Select the worker if prompted, choose **Machine check** and press **Git it up!**. Open the result and verify cleanup.
 
 ## Stop or reconnect
 
-The worker runs as a user service. It can stop after your last session ends. On a dedicated machine, an administrator can use `sudo loginctl enable-linger "$USER"` to keep **all** your user services running between logins and start them at boot. Reverse that change with `sudo loginctl disable-linger "$USER"` if you enabled it here.
+The worker runs as a user service. Without startup at boot, it can stop after your last session ends. Check the account setting with `loginctl show-user "$USER" -p Linger`. If it says `yes`, Ubuntu keeps the account’s services running after sign-out. Stopping or disconnecting GitterUp leaves this setting in place. If you enabled it here and no other services need it, undo it with `sudo loginctl disable-linger "$USER"`.
 
 Check the service with `systemctl --user status gitterup-worker.service`. If setup stopped after pairing, rerun the same installer to finish. To stop, pause work and wait for cleanup, then run `systemctl --user disable --now gitterup-worker.service`. Restart with `systemctl --user enable --now gitterup-worker.service`.
 

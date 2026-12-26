@@ -56,6 +56,37 @@ worker_ready() {
         systemctl --user is-active --quiet gitterup-worker.service
 }
 
+# Offer automatic startup on a dedicated Ubuntu host. Takes no arguments.
+# Keep login startup on a declined or unavailable prompt. Report failures
+# separately so an optional system change never hides a successful pairing.
+offer_boot_start() {
+    local answer account
+    account=$(id -un)
+    if [[ $(loginctl show-user "$account" -p Linger --value 2>/dev/null) == yes ]]; then
+        echo "This account already starts services at boot and keeps them running after sign-out."
+        return 0
+    fi
+    echo "By default this worker may stop when you sign out."
+    if [[ ! -t 0 ]]; then
+        echo "For startup at boot, run ./install-worker.sh again in a terminal."
+        return 0
+    fi
+    echo "On a dedicated computer, Ubuntu can start ALL your user services at boot"
+    echo "and keep them running after sign-out. This affects more than GitterUp."
+    if ! read -r -p "Enable that for this account using sudo? [y/N] " answer ||
+        [[ "$answer" != y && "$answer" != Y ]]; then
+        echo "Kept the current login settings."
+        return 0
+    fi
+    if sudo loginctl enable-linger "$account" &&
+        [[ $(loginctl show-user "$account" -p Linger --value) == yes ]]; then
+        echo "Startup at boot enabled. Disconnecting the worker leaves this account setting in place."
+        printf 'To undo it for all your services, run sudo loginctl disable-linger %q\n' "$account"
+    else
+        echo "Could not verify startup at boot. Run ./install-worker.sh again to check." >&2
+    fi
+}
+
 # Start the installed executable and wait for it to load the pairing.
 # No arguments. Fail after 20 seconds or if the service cannot start.
 start_worker() {
@@ -179,6 +210,7 @@ fi
 [[ $# == 0 ]] || stop "Run without arguments to install, or use --update, --rollback or --disconnect."
 if systemctl --user is-active --quiet gitterup-worker.service; then
     wait_for_worker || stop "The worker service is not ready. Check the service log."
+    offer_boot_start
     echo "The worker service is already running. Check its status on your manager."
     exit 0
 fi
@@ -273,4 +305,5 @@ fi
 systemctl --user daemon-reload
 systemctl --user enable --now gitterup-worker.service
 wait_for_worker || stop "The worker did not finish starting. Check the service log."
+offer_boot_start
 echo "Worker started. Check the connection on the manager and run a machine check."
