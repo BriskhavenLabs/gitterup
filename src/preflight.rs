@@ -22,8 +22,13 @@ struct Report {
 impl Report {
     fn issue(&self) -> Option<&str> {
         let linux = matches!(self.system.as_str(), "Linux ARM64" | "Linux x64");
-        if !linux && self.system != "Apple Silicon Mac" {
-            Some("Use an Apple Silicon Mac or an ARM64 or x64 Linux host for this preview.")
+        let windows = self.system == "Windows x64";
+        if !linux && !windows && self.system != "Apple Silicon Mac" {
+            Some("Use an Apple Silicon Mac, an ARM64 or x64 Linux host, or a Windows x64 Hyper-V host.")
+        } else if windows && !self.virtualization {
+            Some("Enable Hyper-V and the Hyper-V PowerShell module, then reboot and retry.")
+        } else if windows {
+            self.resources_issue()
         } else if linux && !self.virtualization {
             Some(
                 "This account needs read and write access to /dev/kvm. Check virtualization and your kvm group membership, then sign in again.",
@@ -106,6 +111,40 @@ async fn available(tool: &str) -> bool {
         .is_ok_and(|out| out.status.success())
 }
 
+#[cfg(target_os = "windows")]
+async fn windows_memory() -> Result<u64> {
+    let out = Command::new("pwsh")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory",
+        ])
+        .output()
+        .await
+        .context("Install PowerShell 7 (pwsh) to inspect Windows memory")?;
+    ensure!(out.status.success(), "Windows memory information is unavailable");
+    let bytes: u64 = String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse()
+        .context("Windows memory information is unavailable")?;
+    Ok(bytes / GIB)
+}
+
+#[cfg(target_os = "windows")]
+async fn windows_hyperv_available() -> bool {
+    Command::new("pwsh")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "if (Get-Command Get-VM -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }",
+        ])
+        .status()
+        .await
+        .is_ok_and(|status| status.success())
+}
+
 // Do not launch Lima or QEMU here. New users can check capacity before
 // deciding whether to download either tool or grant virtualization access.
 async fn hardware() -> Result<Report> {
@@ -113,12 +152,19 @@ async fn hardware() -> Result<Report> {
         target_os = "linux",
         any(target_arch = "x86_64", target_arch = "aarch64")
     ));
+    let windows = cfg!(target_os = "windows");
     let x64 = cfg!(target_arch = "x86_64");
     let (cores, memory) = if linux {
         (
             std::thread::available_parallelism()?.get() as u64,
             linux_memory(&std::fs::read_to_string("/proc/meminfo")?)?,
         )
+    } else if windows {
+        #[cfg(target_os = "windows")]
+        let mem = windows_memory().await?;
+        #[cfg(not(target_os = "windows"))]
+        let mem = 0;
+        (std::thread::available_parallelism()?.get() as u64, mem)
     } else {
         (
             sysctl("hw.logicalcpu").await,
@@ -130,6 +176,8 @@ async fn hardware() -> Result<Report> {
             "Linux x64".into()
         } else if linux {
             "Linux ARM64".into()
+        } else if windows && x64 {
+            "Windows x64".into()
         } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
             "Apple Silicon Mac".into()
         } else {
@@ -153,7 +201,11 @@ async fn hardware() -> Result<Report> {
 pub(crate) async fn resources() -> Result<()> {
     let mut report = hardware().await?;
     let resolved = machine::storage_dir()?;
-    report.template = resolved.join("gitterup-base/lima.yaml").is_file();
+    report.template = if cfg!(target_os = "windows") {
+        machine::has_base().await.unwrap_or(false)
+    } else {
+        resolved.join("gitterup-base/lima.yaml").is_file()
+    };
     println!(
         "{} · {} cores · {} GiB usable memory · {} GiB free on the build drive",
         report.system, report.cores, report.memory, report.free
@@ -171,16 +223,19 @@ pub(crate) async fn resources() -> Result<()> {
         }
         anyhow::bail!("{reason}");
     }
-    ensure!(
-        fits_socket(&resolved),
-        "The folder path for Lima is too long. Use a shorter home folder or Lima directory."
-    );
+    if !cfg!(target_os = "windows") {
+        ensure!(
+            fits_socket(&resolved),
+            "The folder path for Lima is too long. Use a shorter home folder or Lima directory."
+        );
+    }
     Ok(())
 }
 
 async fn inspect() -> Result<Report> {
     let mut report = hardware().await?;
     let linux = cfg!(target_os = "linux");
+    let windows = cfg!(target_os = "windows");
     let x64 = cfg!(target_arch = "x86_64");
     report.virtualization = if linux {
         std::fs::OpenOptions::new()
@@ -188,6 +243,15 @@ async fn inspect() -> Result<Report> {
             .write(true)
             .open("/dev/kvm")
             .is_ok()
+    } else if windows {
+        #[cfg(target_os = "windows")]
+        {
+            windows_hyperv_available().await
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            false
+        }
     } else {
         sysctl("kern.hv_support").await == 1
     };
@@ -216,10 +280,14 @@ async fn inspect() -> Result<Report> {
         .await
         && available("qemu-img").await;
     report.lima = lima;
-    report.template = lima && machine::has_base().await?;
+    report.template = if windows {
+        report.virtualization && machine::has_base().await?
+    } else {
+        lima && machine::has_base().await?
+    };
     let resolved = machine::storage_dir()?;
     report.issue = report.issue().map(String::from);
-    if report.issue.is_none() && !fits_socket(&resolved) {
+    if !windows && report.issue.is_none() && !fits_socket(&resolved) {
         report.issue=Some("The folder path for Lima is too long for a socket. Use a shorter home folder or Lima directory and retry.".into())
     }
     Ok(report)
@@ -413,5 +481,26 @@ mod tests {
         report.template = false;
         report.free = 24;
         assert!(report.issue().is_none());
+    }
+
+    #[test]
+    fn windows_x64_requires_hyper_v_and_minimum_resources() {
+        let mut report = Report {
+            system: "Windows x64".into(),
+            cores: 8,
+            memory: 16,
+            free: 40,
+            virtualization: false,
+            lima: false,
+            qemu: false,
+            firmware: false,
+            template: true,
+            issue: None,
+        };
+        assert!(report.issue().unwrap().contains("Hyper-V"));
+        report.virtualization = true;
+        assert_eq!(report.issue(), None);
+        report.cores = 2;
+        assert!(report.issue().unwrap().contains("four processor cores"));
     }
 }

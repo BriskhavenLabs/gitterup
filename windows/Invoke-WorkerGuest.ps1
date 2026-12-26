@@ -91,7 +91,7 @@ function Get-ValidatedBaseDisk([string]$Path) {
     }
     Assert-LocalNonLinkPath $item 'Base disk'
     $vhd = Get-VHD -Path $item.FullName
-    if ($vhd.Path -cne $item.FullName -or $vhd.VhdType -notin @('Fixed', 'Dynamic')) {
+    if ($vhd.Path -ne $item.FullName -or $vhd.VhdType -notin @('Fixed', 'Dynamic')) {
         throw "Base disk '$Path' must be a standalone Fixed or Dynamic VHDX."
     }
     if ($vhd.Attached) {
@@ -194,6 +194,9 @@ switch ($Action) {
         }
 
         # Verify PowerShell Direct login works as an unprivileged account and the runner is present.
+        # Hyper-V Heartbeat often reports Ok* 5-25s before vmicvmsession accepts PowerShell Direct,
+        # so retry transient connection failures until $TimeoutSeconds expires while failing fast
+        # on real guest configuration, security, or credential errors.
         $probe = {
             $ErrorActionPreference = 'Stop'
             $principal = [Security.Principal.WindowsPrincipal]::new(
@@ -201,29 +204,67 @@ switch ($Action) {
             )
             if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or
                 $principal.Identity.Groups.Value -contains 'S-1-5-32-544') {
-                throw 'Guest account must not be a local Administrator.'
+                return 'ERR:Guest account must not be a local Administrator.'
             }
             if (!(Test-Path -LiteralPath 'C:\actions-runner\run.cmd')) {
-                throw 'GitHub Actions runner not found at C:\actions-runner\run.cmd.'
+                return 'ERR:GitHub Actions runner not found at C:\actions-runner\run.cmd.'
             }
-            [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+            $guestArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+            if ($guestArch -ne 'X64') {
+                return "ERR:Expected X64 Windows guest, received '$guestArch'."
+            }
+            return 'OK:X64'
         }
 
-        $remaining = [Math]::Max(15, [int]($TimeoutSeconds - $timer.Elapsed.TotalSeconds))
-        $job = Invoke-Command -VMId $vm.Id -Credential $cred -ScriptBlock $probe -AsJob
-        try {
-            if (!(Wait-Job -Job $job -Timeout $remaining)) {
-                throw "Guest readiness probe timed out on '$GuestName'."
+        $probeReady = $false
+        $lastProbeError = 'PowerShell Direct did not respond before timeout.'
+        while ($timer.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
+            $remaining = [Math]::Max(5, [int]($TimeoutSeconds - $timer.Elapsed.TotalSeconds))
+            $attemptTimeout = [Math]::Min(15, $remaining)
+            $job = Invoke-Command -VMId $vm.Id -Credential $cred -ScriptBlock $probe -AsJob
+            try {
+                if (Wait-Job -Job $job -Timeout $attemptTimeout) {
+                    if ($job.State -eq 'Completed') {
+                        $probeResult = @(Receive-Job -Job $job -ErrorAction Stop)
+                        if ($probeResult.Count -eq 1 -and $probeResult[0] -eq 'OK:X64') {
+                            $probeReady = $true
+                            break
+                        }
+                        if ($probeResult.Count -ge 1 -and ([string]$probeResult[-1]).StartsWith('ERR:')) {
+                            throw ([string]$probeResult[-1]).Substring(4)
+                        }
+                        throw "Unexpected guest readiness probe output on '$GuestName': $($probeResult -join ', ')"
+                    }
+                    $reason = ''
+                    if ($job.ChildJobs.Count -gt 0 -and $job.ChildJobs[0].JobStateInfo.Reason) {
+                        $reason = [string]$job.ChildJobs[0].JobStateInfo.Reason.Message
+                    }
+                    if ([string]::IsNullOrWhiteSpace($reason)) {
+                        $errOut = @()
+                        $null = Receive-Job -Job $job -ErrorAction SilentlyContinue -ErrorVariable errOut
+                        if ($errOut.Count -gt 0) {
+                            $reason = [string]$errOut[0]
+                        }
+                    }
+                    if ($reason -match 'logon|password|credential|access is denied|bad user') {
+                        throw "PowerShell Direct sign-in failed on '$GuestName': $reason"
+                    }
+                    if (![string]::IsNullOrWhiteSpace($reason)) {
+                        $lastProbeError = $reason
+                    }
+                } else {
+                    Stop-Job -Job $job -ErrorAction SilentlyContinue
+                }
+            } finally {
+                Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
             }
-            if ($job.State -ne 'Completed') {
-                throw "Guest readiness probe failed on '$GuestName'. Check the guest 'job' credential and C:\actions-runner."
+            if ($timer.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
+                break
             }
-            $guestArch = @(Receive-Job -Job $job)
-            if ($guestArch.Count -ne 1 -or $guestArch[0] -ne 'X64') {
-                throw "Expected X64 Windows guest, received '$($guestArch -join ',')'."
-            }
-        } finally {
-            Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 3
+        }
+        if (!$probeReady) {
+            throw "Guest readiness probe timed out on '$GuestName': $lastProbeError"
         }
         exit 0
     }
@@ -236,14 +277,19 @@ switch ($Action) {
             throw 'Missing single-use GitHub Actions JIT configuration on standard input.'
         }
         $vm = Get-VM -Name $GuestName -ErrorAction Stop
-        Invoke-Command -VMId $vm.Id -Credential $cred -ArgumentList $jitConfig -ScriptBlock {
+        $remoteExit = Invoke-Command -VMId $vm.Id -Credential $cred -ArgumentList $jitConfig -ScriptBlock {
             param([string]$EncodedJitConfig)
             $ErrorActionPreference = 'Stop'
             Set-Location -LiteralPath 'C:\actions-runner'
-            & '.\run.cmd' '--jitconfig' $EncodedJitConfig
-            exit $LASTEXITCODE
+            $global:LASTEXITCODE = 0
+            & '.\run.cmd' '--jitconfig' $EncodedJitConfig | Out-Null
+            return [int]$LASTEXITCODE
         }
-        exit $LASTEXITCODE
+        if ($null -eq $remoteExit) {
+            throw "GitHub Actions runner on '$GuestName' exited without returning an exit code."
+        }
+        $exitCode = [int]@($remoteExit)[-1]
+        exit $exitCode
     }
 
     'Dispose' {
@@ -261,7 +307,7 @@ switch ($Action) {
         if (Test-Path -LiteralPath $disk) {
             $vhd = Get-VHD -Path $disk -ErrorAction Stop
             $baseFull = (Get-Item -LiteralPath $BaseDisk).FullName
-            if ($vhd.VhdType -ne 'Differencing' -or $vhd.ParentPath -cne $baseFull) {
+            if ($vhd.VhdType -ne 'Differencing' -or $vhd.ParentPath -ne $baseFull) {
                 throw "Refusing to remove '$disk' because it is not a differencing disk of '$baseFull'."
             }
             if ($vhd.Attached) {
