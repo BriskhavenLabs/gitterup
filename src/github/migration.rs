@@ -1,8 +1,8 @@
-//! Preview a parallel trial or an upgrade of recognized GitterUp files.
-//! The planner never copies text from a user's custom workflow into a patch.
-use super::{Scenario, workflow};
+//! Preview `runs-on`-only workflow routing patches with exact rollbacks.
+use super::inventory::{RoutableJob, routable_jobs};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Plan {
@@ -16,25 +16,135 @@ fn patch(file: &str, old: &str, new: &str) -> String {
     let path = format!(".github/workflows/{file}");
     let mut options = diffy::DiffOptions::new();
     options
-        .set_original_filename(if old.is_empty() {
-            "/dev/null".into()
-        } else {
-            format!("a/{path}")
-        })
-        .set_modified_filename(if new.is_empty() {
-            "/dev/null".into()
-        } else {
-            format!("b/{path}")
-        });
+        .set_original_filename(format!("a/{path}"))
+        .set_modified_filename(format!("b/{path}"));
     options.create_patch(old, new).to_string()
 }
 
-/// Compare both reserved files in a complete directory listing with the bundled
-/// templates. Use only sources read at the same revision. Return a blocked plan
-/// if either file is ambiguous, unreadable or modified. No writes or errors.
+fn line_parts(line: &str) -> (&str, &str) {
+    if let Some(body) = line.strip_suffix("\r\n") {
+        (body, "\r\n")
+    } else if let Some(body) = line.strip_suffix('\n') {
+        (body, "\n")
+    } else {
+        (line, "")
+    }
+}
+
+fn leading_spaces(text: &str) -> usize {
+    text.bytes().take_while(|b| *b == b' ').count()
+}
+
+fn yaml_key(trimmed: &str) -> Option<&str> {
+    let (key, _) = trimmed.split_once(':')?;
+    let key = key.trim();
+    let key = key
+        .strip_prefix('"')
+        .and_then(|k| k.strip_suffix('"'))
+        .or_else(|| key.strip_prefix('\'').and_then(|k| k.strip_suffix('\'')))
+        .unwrap_or(key);
+    (!key.is_empty()).then_some(key)
+}
+
+/// Replace only the `runs-on` setting for each target job in a workflow file,
+/// preserving triggers, comments, steps, permissions, environments and line endings.
+/// Return None if any requested job's `runs-on` could not be rewritten into valid YAML.
+fn rewrite_runs_on(source: &str, targets: &HashMap<&str, &'static str>) -> Option<String> {
+    let lines: Vec<&str> = source.split_inclusive('\n').collect();
+    let mut out = String::with_capacity(source.len() + 64);
+    let mut remaining: HashMap<&str, &'static str> = targets.clone();
+    let mut in_jobs = false;
+    let mut jobs_indent: Option<usize> = None;
+    let mut current_job: Option<String> = None;
+    let mut prop_indent: Option<usize> = None;
+    let mut i = 0;
+
+    while i < lines.len() {
+        let line = lines[i];
+        let (body, eol) = line_parts(line);
+        let trimmed = body.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            out.push_str(line);
+            i += 1;
+            continue;
+        }
+        let indent = leading_spaces(body);
+        if indent == 0 {
+            in_jobs = trimmed == "jobs:"
+                || trimmed
+                    .strip_prefix("jobs:")
+                    .is_some_and(|rest| rest.trim().is_empty() || rest.trim().starts_with('#'));
+            jobs_indent = None;
+            current_job = None;
+            prop_indent = None;
+            out.push_str(line);
+            i += 1;
+            continue;
+        }
+        if !in_jobs {
+            out.push_str(line);
+            i += 1;
+            continue;
+        }
+        let job_col = *jobs_indent.get_or_insert(indent);
+        if indent == job_col {
+            current_job = yaml_key(trimmed).map(str::to_owned);
+            prop_indent = None;
+            out.push_str(line);
+            i += 1;
+            continue;
+        }
+        if indent > job_col
+            && let Some(job_name) = current_job.as_deref()
+        {
+            let prop_col = *prop_indent.get_or_insert(indent);
+            if indent == prop_col
+                && let Some(after) = trimmed.strip_prefix("runs-on:")
+                && let Some(label) = remaining.remove(job_name)
+            {
+                let prefix = &body[..indent];
+                out.push_str(&format!(
+                    "{prefix}runs-on: [self-hosted, Linux, {label}]{eol}"
+                ));
+                i += 1;
+                let value = after.trim();
+                if value.is_empty() || value.starts_with('#') {
+                    while i < lines.len() {
+                        let (next_body, _) = line_parts(lines[i]);
+                        let next_trim = next_body.trim();
+                        if next_trim.is_empty() || next_trim.starts_with('#') {
+                            break;
+                        }
+                        let next_indent = leading_spaces(next_body);
+                        if next_indent > prop_col
+                            || (next_indent == prop_col && next_trim.starts_with('-'))
+                        {
+                            i += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                continue;
+            }
+        }
+        out.push_str(line);
+        i += 1;
+    }
+
+    if !remaining.is_empty() || out == source {
+        return None;
+    }
+    serde_saphyr::from_str::<Value>(&out).ok()?;
+    Some(out)
+}
+
+/// Propose `runs-on`-only updates for compatible Ubuntu/Linux jobs across the
+/// repository's workflow files, along with exact rollback patches.
+/// Return a blocked plan if the listing is incomplete or a target cannot be safely rewritten.
 pub(super) fn plan(
     entries: &[Value],
-    sources: &std::collections::HashMap<String, String>,
+    sources: &HashMap<String, String>,
     remaining: usize,
 ) -> Plan {
     let mut result = Plan {
@@ -55,67 +165,44 @@ pub(super) fn plan(
         );
         return result;
     }
-    for (scenario, previous) in [
-        (Scenario::Check, include_str!("legacy/gitterup-check.yml")),
-        (
-            Scenario::Project,
-            include_str!("legacy/gitterup-project.yml"),
-        ),
-    ] {
-        let (file, current) = workflow(scenario);
-        let related = entries
+    let mut files: Vec<&str> = entries
+        .iter()
+        .filter_map(|e| e["name"].as_str())
+        .filter(|name| sources.contains_key(*name))
+        .collect();
+    files.sort_unstable();
+
+    for file in files {
+        let source = &sources[file];
+        let routable: Vec<RoutableJob> = routable_jobs(file, source);
+        if routable.is_empty() {
+            continue;
+        }
+        let targets: HashMap<&str, &'static str> = routable
             .iter()
-            .filter(|e| {
-                let name = e["name"].as_str().unwrap_or_default().to_ascii_lowercase();
-                name == file || name == file.replace(".yml", ".yaml")
-            })
-            .collect::<Vec<_>>();
-        let old = match related.as_slice() {
-            [] => {
-                result.steps.push(format!("Add {file} for a separate check on a temporary Linux computer. Existing builds keep their current routes."));
-                ""
-            }
-            [entry]
-                if entry["name"] == file
-                    && entry["type"] == "file"
-                    && entry["target"].is_null()
-                    && sources.contains_key(file) =>
-            {
-                let source = &sources[file];
-                if source == current {
-                    result.steps.push(format!(
-                        "Keep {file}. It already uses the current Linux worker."
-                    ));
-                    continue;
-                }
-                if scenario == Scenario::Project && source == super::COMBINED_PROJECT {
-                    result.steps.push(format!("Optionally update {file} to show npm installation and test failures separately. The installed version still works."));
-                    super::COMBINED_PROJECT
-                } else if source != previous {
-                    result.blocked = true;
-                    result.steps.push(format!(
-                        "Review {file} manually. Its contents differ from the known versions."
-                    ));
-                    continue;
-                } else {
-                    result.steps.push(format!("Update {file} from ARM64 only to ARM64 or x64 Linux. Verify your tools on each allowed computer."));
-                    previous
-                }
-            }
-            _ => {
-                result.blocked = true;
-                result.steps.push(format!(
-                    "Review {file} manually. A matching name exists and cannot be safely updated."
-                ));
-                continue;
-            }
+            .map(|r| (r.job.as_str(), r.label))
+            .collect();
+        let Some(updated) = rewrite_runs_on(source, &targets) else {
+            result.blocked = true;
+            result.steps.push(format!(
+                "Review {file} manually. Could not safely update runs-on."
+            ));
+            continue;
         };
-        result.forward.push_str(&patch(file, old, current));
-        result.rollback.push_str(&patch(file, current, old));
+        for item in &routable {
+            result.steps.push(format!(
+                "Route {file} / {} to [self-hosted, Linux, {}] (was {}).",
+                item.job, item.label, item.current_route
+            ));
+        }
+        result.forward.push_str(&patch(file, source, &updated));
+        result.rollback.push_str(&patch(file, &updated, source));
     }
     if result.blocked {
         result.forward.clear();
         result.rollback.clear();
+    } else if result.steps.is_empty() {
+        result.steps.push("No workflow changes needed.".into());
     }
     result
 }
@@ -124,86 +211,55 @@ pub(super) fn plan(
 mod tests {
     use super::*;
     use serde_json::json;
+
     #[test]
-    fn never_export_when_a_target_is_unverified() {
-        let sources = std::collections::HashMap::from([(
-            "gitterup-check.yml".to_owned(),
-            "custom script".to_owned(),
-        )]);
-        for name in [
-            "gitterup-check.yml",
-            "GitterUp-Check.yml",
-            "gitterup-project.yaml",
-        ] {
-            let review = plan(&[json!({"type":"file","name":name})], &sources, 0);
-            assert!(review.blocked && review.forward.is_empty() && review.rollback.is_empty());
-            assert!(
-                !serde_json::to_string(&review)
-                    .unwrap()
-                    .contains("custom script")
-            );
-        }
-        assert!(plan(&[], &sources, 1).blocked);
-        assert!(plan(&[json!({})], &sources, 0).blocked);
-    }
-    #[test]
-    fn combined_project_upgrade_reverts_exactly() {
-        let (name, current) = workflow(Scenario::Project);
-        let (machine, check) = workflow(Scenario::Check);
-        let old = super::super::COMBINED_PROJECT;
-        let sources = std::collections::HashMap::from([
-            (name.to_owned(), old.to_owned()),
-            (machine.to_owned(), check.to_owned()),
-        ]);
-        let entries = [name, machine].map(|file| json!({"type":"file","name":file}));
+    fn rewrites_only_runs_on_and_reverts_exactly() {
+        let original = r#"name: Deploy
+on:
+  pull_request:
+  push:
+    branches: [develop]
+
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-24.04
+    steps:
+      - run: npm test
+
+  deploy:
+    name: Deploy
+    needs: check
+    runs-on:
+      - ubuntu-24.04
+    permissions:
+      id-token: write
+    steps:
+      - run: node deploy.mjs
+"#;
+        let sources = HashMap::from([("deploy.yml".to_owned(), original.to_owned())]);
+        let entries = [json!({"type": "file", "name": "deploy.yml"})];
         let review = plan(&entries, &sources, 0);
         assert!(!review.blocked);
-        assert_eq!(
-            diffy::apply(old, &diffy::Patch::from_str(&review.forward).unwrap()).unwrap(),
-            current
-        );
-        assert_eq!(
-            diffy::apply(current, &diffy::Patch::from_str(&review.rollback).unwrap()).unwrap(),
-            old
-        );
+        assert_eq!(review.steps.len(), 2);
+        let applied =
+            diffy::apply(original, &diffy::Patch::from_str(&review.forward).unwrap()).unwrap();
+        assert!(applied.contains("    runs-on: [self-hosted, Linux, gitterup]\n"));
+        assert!(applied.contains("    runs-on: [self-hosted, Linux, gitterup-deploy]\n"));
+        assert!(applied.contains("    permissions:\n      id-token: write\n"));
+        assert!(applied.contains("    needs: check\n"));
+        let reverted =
+            diffy::apply(&applied, &diffy::Patch::from_str(&review.rollback).unwrap()).unwrap();
+        assert_eq!(reverted, original);
     }
 
     #[test]
-    fn upgrade_both_known_files_and_preserve_other_jobs() {
-        let mut files = Vec::new();
-        let mut sources = std::collections::HashMap::new();
-        for (name, old) in [
-            (
-                "gitterup-check.yml",
-                include_str!("legacy/gitterup-check.yml"),
-            ),
-            (
-                "gitterup-project.yml",
-                include_str!("legacy/gitterup-project.yml"),
-            ),
-        ] {
-            files.push(json!({"name":name,"type":"file"}));
-            sources.insert(name.to_owned(), old.to_owned());
-        }
-        files.push(json!({"name":"production.yml","type":"file"}));
-        let review = plan(&files, &sources, 0);
-        assert!(!review.blocked);
-        assert_eq!(
-            review
-                .forward
-                .matches("-    runs-on: [self-hosted, Linux, ARM64,")
-                .count(),
-            2
-        );
-        assert_eq!(
-            review
-                .rollback
-                .matches("+    runs-on: [self-hosted, Linux, ARM64,")
-                .count(),
-            2
-        );
-        assert!(!review.forward.contains("production.yml"));
-        files.push(json!({"name":"gitterup-check.yaml","type":"file"}));
-        assert!(plan(&files, &sources, 0).blocked)
+    fn incomplete_list_blocks_patch_export() {
+        let sources = HashMap::from([(
+            "ci.yml".to_owned(),
+            "jobs:\n  build:\n    runs-on: ubuntu-latest\n".to_owned(),
+        )]);
+        assert!(plan(&[], &sources, 1).blocked);
+        assert!(plan(&[json!({})], &sources, 0).blocked);
     }
 }

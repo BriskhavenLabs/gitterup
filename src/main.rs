@@ -196,6 +196,8 @@ struct Job {
     #[serde(default)]
     queued_job: Option<u64>,
     #[serde(default)]
+    queued_label: Option<String>,
+    #[serde(default)]
     waiting_id: Option<Uuid>,
     runner_id: Option<u64>,
     result: Option<String>,
@@ -243,6 +245,7 @@ impl Job {
             sha: String::new(),
             run_id: None,
             queued_job: None,
+            queued_label: None,
             waiting_id: None,
             runner_id: None,
             result: None,
@@ -537,6 +540,8 @@ impl Manager {
             if let Some(ticket) = ticket {
                 job.run_id = Some(ticket.run);
                 job.queued_job = Some(ticket.job);
+                job.queued_label = Some(ticket.label);
+                job.branch = Some(ticket.branch);
             }
             self.claim(version, sha, &mut job)?
         } else if let Some(item) = waiting {
@@ -607,19 +612,31 @@ impl Manager {
             machine::ready(&image).await?;
             j.template = Some(image);
         }
-        let (branch, sha, repo) = self.gh.inspect(j.scenario).await?;
+        let (branch, sha, repo) = if j.queued_job.is_some() {
+            self.gh.private_head(j.repo_id).await?
+        } else {
+            self.gh.inspect(j.scenario).await?
+        };
         ensure!(
             (!j.automatic && j.waiting_id.is_none())
-                || (j.sha == sha && j.repo_id == Some(repo) && j.branch.as_ref() == Some(&branch)),
+                || (j.repo_id == Some(repo)
+                    && (j.queued_job.is_some()
+                        || (j.sha == sha && j.branch.as_ref() == Some(&branch)))),
             "The project changed before the check started"
         );
         // Automatic candidates passed the test check before being claimed, and
         // the identity and revision above still match. Saved local requests can
         // predate this check, so validate them again on promotion.
-        if j.scenario == Scenario::Project && !j.automatic && !*stop.borrow() {
+        if j.scenario == Scenario::Project
+            && !j.automatic
+            && j.queued_job.is_none()
+            && !*stop.borrow()
+        {
             self.gh.require_tests(&sha).await?;
         }
-        j.sha = sha;
+        if j.queued_job.is_none() {
+            j.sha = sha;
+        }
         // A worker can restart between its last heartbeat and this request.
         // Confirm the connection before any guest or dispatch side effects.
         let remote = match j.worker_id {
@@ -713,8 +730,26 @@ impl Manager {
             let id = run["id"].as_u64().context("Missing run ID")?;
             j.run_id = Some(id);
             self.save(j)?;
+            let queued_record = if j.queued_job.is_some() {
+                self.gh.queued_job_record(j).await.ok().flatten()
+            } else {
+                None
+            };
+            if let Some(record) = &queued_record
+                && record["status"] == "completed"
+            {
+                self.record_result(j, record["conclusion"].as_str()).await;
+                if let Some(mut process) = listener.take() {
+                    let _ = tokio::time::timeout(Duration::from_secs(8), process.wait()).await;
+                }
+                return Ok(());
+            }
             if run["status"] == "completed" {
-                self.record_result(j, run["conclusion"].as_str()).await;
+                let conclusion = queued_record
+                    .as_ref()
+                    .and_then(|r| r["conclusion"].as_str())
+                    .or_else(|| run["conclusion"].as_str());
+                self.record_result(j, conclusion).await;
                 if let Some(mut process) = listener.take() {
                     let _ = tokio::time::timeout(Duration::from_secs(8), process.wait()).await;
                 }
@@ -757,7 +792,12 @@ impl Manager {
                     self.step(j, "confirming")?;
                 }
             } else if !cancelled {
-                if run["status"] == "in_progress"
+                let active_status = queued_record
+                    .as_ref()
+                    .and_then(|r| r["status"].as_str())
+                    .or_else(|| run["status"].as_str())
+                    .unwrap_or("queued");
+                if active_status == "in_progress"
                     && refreshed
                         .is_none_or(|last: Instant| last.elapsed() >= Duration::from_secs(8))
                 {
@@ -768,7 +808,7 @@ impl Manager {
                 }
                 self.step(
                     j,
-                    if run["status"] == "in_progress" {
+                    if active_status == "in_progress" {
                         "running"
                     } else {
                         "queued"

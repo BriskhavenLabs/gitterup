@@ -362,7 +362,9 @@ impl Github {
         Ok((branch, sha, id))
     }
 
-    async fn private_head(&self, expected: Option<u64>) -> Result<(String, String, u64)> {
+    /// Verify the repository is private, active, non-fork, and matches any expected ID.
+    /// Return its default branch, HEAD commit SHA, and numeric repository ID.
+    pub(crate) async fn private_head(&self, expected: Option<u64>) -> Result<(String, String, u64)> {
         let repo = self.get("").await?;
         let id = repo["id"].as_u64().context("Missing repository identity")?;
         // Check identity before looking for a workflow or offering an editor link.
@@ -497,19 +499,35 @@ impl Github {
         );
         Ok(Some(run))
     }
-    /// Check that the single job for this run belongs to our registration.
+    /// Check that the job for this run belongs to our registration.
     /// Return live and failed steps separately. Rejects mismatched worker IDs and names.
     pub(crate) async fn progress(&self, job: &Job) -> Result<Progress> {
         let id = job.run_id.context("Missing workflow run")?;
-        let jobs = self.get(&format!("/actions/runs/{id}/jobs")).await?;
+        let jobs = self.get(&format!("/actions/runs/{id}/jobs?per_page=100")).await?;
         assignment(job, &jobs)
+    }
+
+    /// Fetch the specific GitHub Actions job object for a queued job by ID.
+    /// Return None if not found in the run's job list, or propagate API errors.
+    pub(crate) async fn queued_job_record(&self, job: &Job) -> Result<Option<Value>> {
+        let id = job.run_id.context("Missing workflow run")?;
+        let target = job.queued_job.context("Missing queued job ID")?;
+        let reply = self
+            .get(&format!("/actions/runs/{id}/jobs?per_page=100"))
+            .await?;
+        Ok(reply["jobs"]
+            .as_array()
+            .and_then(|jobs| jobs.iter().find(|item| item["id"].as_u64() == Some(target)))
+            .cloned())
     }
 
     /// Register a one-job worker. Return its numeric ID and private registration or an API error.
     pub(crate) async fn registration(&self, job: &Job) -> Result<(u64, String)> {
         let name = &job.name;
         let label = if job.queued_job.is_some() {
-            format!("gitterup-{}", job.run_id.context("Missing queue ID")?)
+            job.queued_label
+                .clone()
+                .unwrap_or_else(|| queue::CHECK_LABEL.to_owned())
         } else {
             name.clone()
         };
@@ -688,11 +706,17 @@ pub(crate) struct Progress {
 
 fn assignment(job: &Job, reply: &Value) -> Result<Progress> {
     let jobs = reply["jobs"].as_array().context("Missing workflow jobs")?;
-    ensure!(
-        jobs.len() == 1 && reply["total_count"] == 1,
-        "Expected one job for this check"
-    );
-    let actual = &jobs[0];
+    let actual = if let Some(target) = job.queued_job {
+        jobs.iter()
+            .find(|item| item["id"].as_u64() == Some(target))
+            .context("Expected the queued job in this workflow run")?
+    } else {
+        ensure!(
+            jobs.len() == 1 && reply["total_count"] == 1,
+            "Expected one job for this check"
+        );
+        &jobs[0]
+    };
     ensure!(
         job.runner_id.is_some()
             && job.queued_job.is_none_or(|id| actual["id"] == id)
@@ -759,16 +783,16 @@ async fn only_cancel_a_verified_queue_assignment_after_listener_loss() {
     job.sha = "abc".into();
     job.branch = Some("main".into());
     let name = job.name.clone();
-    let attempts = Arc::new(AtomicUsize::new(1));
-    let attempt = attempts.clone();
+    let head_repo = Arc::new(AtomicUsize::new(5));
+    let head = head_repo.clone();
     let count = Arc::new(AtomicUsize::new(0));
     let cancelled = count.clone();
     let routes=Router::new()
         .route("/actions/runs/42",get(move || {
-            let run=json!({"id":42,"status":"in_progress","display_title":"GitterUp project check",
-                "event":"workflow_dispatch","path":".github/workflows/gitterup-project.yml",
-                "run_attempt":attempt.load(Ordering::SeqCst),"head_branch":"main","head_sha":"abc",
-                "repository":{"id":5},"head_repository":{"id":5}});
+            let run=json!({"id":42,"status":"in_progress","display_title":"Build",
+                "event":"pull_request","path":".github/workflows/ci.yml",
+                "run_attempt":1,"head_branch":"main","head_sha":"abc",
+                "repository":{"id":5},"head_repository":{"id":head.load(Ordering::SeqCst)}});
             async move {Json(run)}
         }))
         .route("/actions/runs/42/jobs",get(move || {
@@ -784,10 +808,10 @@ async fn only_cancel_a_verified_queue_assignment_after_listener_loss() {
     job.runner_id = Some(76);
     assert!(gh.cancel_after_error(&job).await.is_err());
     job.runner_id = Some(77);
-    attempts.store(2, Ordering::SeqCst);
+    head_repo.store(99, Ordering::SeqCst);
     assert!(gh.cancel_after_error(&job).await.is_err());
     assert_eq!(count.load(Ordering::SeqCst), 0);
-    attempts.store(1, Ordering::SeqCst);
+    head_repo.store(5, Ordering::SeqCst);
     gh.cancel_after_error(&job).await.unwrap();
     assert_eq!(count.load(Ordering::SeqCst), 1);
     server.abort();

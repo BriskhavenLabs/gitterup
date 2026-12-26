@@ -168,8 +168,13 @@ impl Manager {
             "Choose a paired computer"
         );
         verify()?;
-        let (branch, sha, repo) = self.gh.inspect(Scenario::Project).await?;
-        self.gh.require_tests(&sha).await?;
+        let (branch, sha, repo) = if trigger == Trigger::Queue {
+            self.gh.private_head(None).await?
+        } else {
+            let head = self.gh.inspect(Scenario::Project).await?;
+            self.gh.require_tests(&head.1).await?;
+            head
+        };
         let lock = self.active.lock().unwrap();
         verify()?;
         ensure!(
@@ -349,6 +354,50 @@ impl Manager {
         // Only a GitHub request consumes the polling interval. A worker
         // can reconnect seconds after the manager starts.
         scan.requested = Some(Instant::now());
+        if w.queue {
+            let (_, _, repo) = match self.gh.private_head(Some(w.repo)).await {
+                Ok(project) => project,
+                Err(error) => {
+                    return self.report_scan(
+                        w.version,
+                        Some(&Issue::warning(
+                            &error,
+                            "Couldn’t verify the project. Check GitHub access.",
+                        )),
+                    );
+                }
+            };
+            if repo != w.repo {
+                return self.report_scan(
+                    w.version,
+                    Some("The project changed. Review it before enabling checks again."),
+                );
+            }
+            use crate::github::queue::Lookup;
+            let ticket = match self.gh.queued(repo, |id| self.claimed_job(id)).await {
+                Ok(Lookup::Ready(ticket)) => ticket,
+                Ok(Lookup::Empty) => return self.report_scan(w.version, None),
+                Ok(Lookup::Review { run, reason }) => {
+                    return self.save_scan(w.version, Some(reason), Some(run));
+                }
+                Err(error) => {
+                    return self.report_scan(
+                        w.version,
+                        Some(&Issue::warning(
+                            &error,
+                            "Couldn’t check the GitHub queue. We’ll try again shortly.",
+                        )),
+                    );
+                }
+            };
+            self.report_scan(w.version, None)?;
+            scan.ready = Some(Candidate {
+                remote,
+                sha: ticket.sha.clone(),
+                ticket: Some(ticket),
+            });
+            return Ok(());
+        }
         let (branch, sha, repo) = match self.gh.inspect(Scenario::Project).await {
             Ok(project) => project,
             Err(error) => return self.report_scan(
@@ -362,56 +411,26 @@ impl Manager {
         if repo != w.repo || branch != w.branch {
             return self.report_scan(w.version,Some("The project or its main branch changed. Review it before enabling checks again."));
         }
-        let ticket = if w.queue {
-            use crate::github::queue::Lookup;
-            match self
-                .gh
-                .queued(repo, &branch, &sha, |id| self.claimed(id))
-                .await
-            {
-                Ok(Lookup::Ready(ticket)) => Some(ticket),
-                Ok(Lookup::Empty) => return self.report_scan(w.version, None),
-                Ok(Lookup::Review { run, reason }) => {
-                    return self.save_scan(w.version, Some(reason), Some(run));
-                }
-                Err(error) => {
-                    return self.report_scan(
-                        w.version,
-                        Some(&Issue::warning(
-                            &error,
-                            "Couldn’t check the GitHub queue. We’ll try again in a minute.",
-                        )),
-                    );
-                }
-            }
-        } else {
-            None
-        };
-        if !w.queue && !w.first_pending && sha == w.sha {
+        if !w.first_pending && sha == w.sha {
             return self.report_scan(w.version, None);
         }
         // Check only actionable work. A failed read must leave both the baseline
         // and GitHub queue untouched so a later poll can recover.
         if let Err(error) = self.gh.require_tests(&sha).await {
-            let message = if w.queue {
-                format!("{error} The request is still waiting on GitHub.")
-            } else {
-                error.to_string()
-            };
-            return self.report_scan(w.version, Some(&message));
+            return self.report_scan(w.version, Some(&error.to_string()));
         }
         self.report_scan(w.version, None)?;
         scan.ready = Some(Candidate {
             remote,
             sha,
-            ticket,
+            ticket: None,
         });
         Ok(())
     }
-    fn claimed(&self, run: u64) -> Result<bool> {
+    fn claimed_job(&self, job_id: u64) -> Result<bool> {
         Ok(self.db.lock().unwrap().query_row(
-            "SELECT EXISTS(SELECT 1 FROM jobs WHERE json_extract(body,'$.run_id')=?1)",
-            [run],
+            "SELECT EXISTS(SELECT 1 FROM jobs WHERE json_extract(body,'$.queued_job')=?1)",
+            [job_id],
             |row| row.get(0),
         )?)
     }
@@ -422,7 +441,7 @@ impl Manager {
             .watch()?
             .context("Automatic checks have been turned off")?;
         let pending = match (w.queue, job.run_id, job.queued_job) {
-            (true, Some(id), Some(_)) => !self.claimed(id)?,
+            (true, Some(_), Some(job_id)) => !self.claimed_job(job_id)?,
             (false, None, None) => w.first_pending || w.sha != sha,
             _ => false,
         };
@@ -446,7 +465,9 @@ impl Manager {
         );
         job.automatic = true;
         job.repo_id = Some(w.repo);
-        job.branch = Some(w.branch.clone());
+        if job.branch.is_none() {
+            job.branch = Some(w.branch.clone());
+        }
         job.sha = sha.clone();
         // Commit the first claim and the new baseline together, even if the
         // build later fails. A restart must never repeat an assigned job.
@@ -614,28 +635,25 @@ mod tests {
                 .contains(message)
         );
         assert!(m.waiting().unwrap().is_none());
-        for queue in [false, true] {
-            let mut w = either_watch(id);
-            w.queue = queue;
-            w.either = false;
-            m.write_watch(&w).unwrap();
-            let mut scan = Scan::default();
-            m.poll(w.clone(), &mut scan).await.unwrap();
-            assert!(scan.ready.is_none());
-            let saved = m.watch().unwrap().unwrap();
-            assert_eq!(saved.sha, "previous");
-            let warning = saved.warning.unwrap();
-            assert!(warning.contains(message));
-            assert_eq!(warning.contains("still waiting"), queue);
-            assert!(!m.claimed(42).unwrap());
-            assert!(m.jobs().unwrap().is_empty());
-        }
+        let mut w = either_watch(id);
+        w.queue = false;
+        w.either = false;
+        m.write_watch(&w).unwrap();
+        let mut scan = Scan::default();
+        m.poll(w.clone(), &mut scan).await.unwrap();
+        assert!(scan.ready.is_none());
+        let saved = m.watch().unwrap().unwrap();
+        assert_eq!(saved.sha, "previous");
+        let warning = saved.warning.unwrap();
+        assert!(warning.contains(message));
+        assert!(!m.claimed_job(42).unwrap());
+        assert!(m.jobs().unwrap().is_empty());
         let mut idle = either_watch(id);
         idle.either = false;
         idle.sha = "current".into();
         m.write_watch(&idle).unwrap();
         m.poll(idle, &mut Scan::default()).await.unwrap();
-        assert_eq!(reads.load(Ordering::SeqCst), 4);
+        assert_eq!(reads.load(Ordering::SeqCst), 3);
         let (job, stop) = m.start(Scenario::Project, true).unwrap();
         let result = m.drive(job, stop).await.unwrap();
         assert!(result.no_cleanup && result.cleanup == "clean");
@@ -727,36 +745,44 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut m = crate::tests::fixture();
         m.gh.use_test_server(listener.local_addr().unwrap().port());
-        let item = |id, sha: &str, attempt| {
+        let item = |id, sha: &str, head_repo: u64| {
             json!({
-                "id":id, "head_sha":sha, "run_attempt":attempt, "status":"queued",
-                "display_title":"GitterUp project check", "event":"workflow_dispatch",
-                "path":".github/workflows/gitterup-project.yml", "head_branch":"main",
-                "repository":{"id":1}, "head_repository":{"id":1}
+                "id":id, "head_sha":sha, "status":"queued",
+                "event":"pull_request", "head_branch":"feature/test",
+                "repository":{"id":1}, "head_repository":{"id":head_repo}
             })
         };
-        let mut foreign = item(1, "old", 1);
-        foreign["head_repository"]["id"] = json!(2);
-        let mut pending = item(2, "old", 1);
-        pending["display_title"] = json!("Test project");
-        let rows = Arc::new(std::sync::Mutex::new(vec![foreign, pending]));
+        let rows = Arc::new(std::sync::Mutex::new(vec![item(1, "fork-sha", 2)]));
         let response = rows.clone();
-        let routes=Router::new()
-            .route("/",get(||async {Json(json!({"private":true,"archived":false,"fork":false,"id":1,"default_branch":"main"}))}))
-            .route("/commits/HEAD",get(||async {Json(json!({"sha":"tip"}))}))
-            .route("/contents/.github/workflows/gitterup-project.yml",get(|| async {include_str!("../.github/workflows/gitterup-project.yml")}))
-            .route("/actions/workflows/gitterup-project.yml/runs",get(move || {
-                let runs=response.lock().unwrap().clone();
-                async move {Json(json!({"workflow_runs":runs}))}
-            }))
-            .route("/actions/runs/5/jobs",get(||async {Json(json!({"total_count":1,"jobs":[{
-                "id":6,"run_id":5,"run_attempt":1,"head_sha":"tip","head_branch":"main","name":"verify",
-                "status":"queued","runner_id":null,"labels":["self-hosted","Linux","gitterup-5"]}]}))}))
-            .route("/git/trees/tip",get(||async {Json(json!({"truncated":false,"tree":[
-                {"path":"package.json","mode":"100644","type":"blob","size":55},
-                {"path":"package-lock.json","mode":"100644","type":"blob","size":120}
-            ]}))}))
-            .route("/contents/package.json",get(||async {r#"{"scripts":{"test":"run tests"}}"#}));
+        let routes = Router::new()
+            .route(
+                "/",
+                get(|| async {
+                    Json(json!({"private":true,"archived":false,"fork":false,"id":1,"default_branch":"main"}))
+                }),
+            )
+            .route(
+                "/commits/HEAD",
+                get(|| async { Json(json!({"sha":"tip"})) }),
+            )
+            .route(
+                "/actions/runs",
+                get(move || {
+                    let runs = response.lock().unwrap().clone();
+                    async move { Json(json!({"workflow_runs":runs})) }
+                }),
+            )
+            .route(
+                "/actions/runs/5/jobs",
+                get(|| async {
+                    Json(json!({"total_count":2,"jobs":[
+                        {"id":6,"run_id":5,"head_sha":"pr-sha","head_branch":"feature/test","name":"lint",
+                         "status":"queued","runner_id":null,"labels":["ubuntu-latest"]},
+                        {"id":7,"run_id":5,"head_sha":"pr-sha","head_branch":"feature/test","name":"check",
+                         "status":"queued","runner_id":null,"labels":["self-hosted","Linux","gitterup"]}
+                    ]}))
+                }),
+            );
         let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
         let id = Uuid::new_v4();
         pair(&mut m, id, true, 20, false);
@@ -766,29 +792,19 @@ mod tests {
         m.write_watch(&w).unwrap();
         let mut scan = Scan::default();
         m.poll(w.clone(), &mut scan).await.unwrap();
+        assert!(scan.ready.is_none());
         assert!(m.watch().unwrap().unwrap().warning.is_none());
-        rows.lock()
-            .unwrap()
-            .extend([item(4, "tip", 2), item(3, "old", 1)]);
-        for (run, reason) in [(3, "different revision"), (4, "reruns")] {
-            m.poll(w.clone(), &mut scan).await.unwrap();
-            let saved = m.watch().unwrap().unwrap();
-            assert!(m.last_scan(&saved).is_some());
-            assert_eq!(saved.review_run, Some(run));
-            assert!(saved.warning.unwrap().contains(reason));
-            assert!(scan.ready.is_none() && !m.claimed(run).unwrap());
-            rows.lock().unwrap().retain(|row| row["id"] != run);
-        }
-        rows.lock()
-            .unwrap()
-            .extend([item(3, "old", 1), item(5, "tip", 1)]);
+        rows.lock().unwrap().push(item(5, "pr-sha", 1));
         m.poll(w.clone(), &mut scan).await.unwrap();
-        assert_eq!(scan.ready.take().unwrap().ticket.unwrap().run, 5);
-        assert!(m.watch().unwrap().unwrap().review_run.is_none());
+        let candidate = scan.ready.take().unwrap();
+        let ticket = candidate.ticket.unwrap();
+        assert_eq!(ticket.run, 5);
+        assert_eq!(ticket.job, 7);
+        assert_eq!(ticket.label, "gitterup");
+        assert_eq!(candidate.sha, "pr-sha");
+        assert!(!m.claimed_job(7).unwrap());
         rows.lock().unwrap().clear();
         m.poll(w, &mut scan).await.unwrap();
-        let saved = m.watch().unwrap().unwrap();
-        assert!(saved.warning.is_none() && saved.review_run.is_none());
         assert!(m.jobs().unwrap().is_empty());
         server.abort();
     }
@@ -1227,7 +1243,17 @@ mod tests {
             m.reserve(
                 Scenario::Project,
                 Target::Local,
-                Some((version, "same".into(), Some(Ticket { run, job: run + 1 }))),
+                Some((
+                    version,
+                    "same".into(),
+                    Some(Ticket {
+                        run,
+                        job: run + 1,
+                        label: "gitterup".into(),
+                        branch: "main".into(),
+                        sha: "same".into(),
+                    }),
+                )),
             )
         };
         let (mut job, _) = take(&m, 10).unwrap();

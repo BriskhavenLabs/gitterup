@@ -12,7 +12,7 @@ use tokio::task::{Id, JoinSet};
 use uuid::Uuid;
 
 const PARALLEL: usize = 3;
-const INTERVAL: Duration = Duration::from_secs(60);
+const INTERVAL: Duration = Duration::from_secs(15);
 const RETRY: Duration = Duration::from_secs(5);
 
 pub(super) struct Candidate {
@@ -98,7 +98,7 @@ impl Probes {
                             previous.finished = Instant::now();
                         }
                         let (job, rx) = reservation?;
-                        if w.queue && (w.either || !w.extras.is_empty()) {
+                        if w.queue {
                             self.completed.remove(&key);
                         }
                         let manager = manager.clone();

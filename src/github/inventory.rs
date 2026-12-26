@@ -1,5 +1,5 @@
-//! Read-only workflow inventory. Only byte-for-byte bundled checks can be dispatched.
-use super::{Github, Scenario, workflow};
+//! Read-only workflow inventory for routing compatible Ubuntu/Linux jobs to GitterUp.
+use super::{Github, Scenario, queue, workflow};
 use anyhow::{Context, Result, ensure};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,13 @@ pub(crate) struct Entry {
     pub(crate) route: String,
     pub(crate) state: String,
     pub(crate) reasons: Vec<String>,
+}
+
+/// Planned `runs-on` change for one routable workflow job.
+pub(super) struct RoutableJob {
+    pub(super) job: String,
+    pub(super) current_route: String,
+    pub(super) label: &'static str,
 }
 
 fn unknown(file: &str, reason: &str) -> Entry {
@@ -60,6 +67,116 @@ fn route(value: &Value) -> String {
     out.join(", ")
 }
 
+fn has_gitterup_label(route: &str) -> bool {
+    route.split(", ").any(|token| {
+        token.eq_ignore_ascii_case(queue::CHECK_LABEL)
+            || token.eq_ignore_ascii_case(queue::DEPLOY_LABEL)
+    })
+}
+
+/// Choose the isolated GitterUp runner label for a routable job.
+/// Jobs using a deployment environment, OIDC `id-token` permissions, or a
+/// deployment job name use the separate deploy runner class. No I/O or errors.
+pub(super) fn target_label(job_name: &str, job: &Value) -> &'static str {
+    let lower = job_name.to_ascii_lowercase();
+    let privileged_name = ["deploy", "apply", "release", "publish"]
+        .iter()
+        .any(|word| lower.contains(word));
+    if job.get("environment").is_some()
+        || job["permissions"].get("id-token").is_some()
+        || privileged_name
+    {
+        queue::DEPLOY_LABEL
+    } else {
+        queue::CHECK_LABEL
+    }
+}
+
+fn classify_job(file: &str, name: &str, job: &Value, exact: bool) -> (Entry, Option<RoutableJob>) {
+    let mut entry = Entry {
+        file: file.into(),
+        job: name.chars().take(100).collect(),
+        route: route(&job["runs-on"]),
+        state: "Compatible".into(),
+        reasons: vec![],
+    };
+    if exact {
+        entry.route = "GitterUp · temporary Linux computer".into();
+        return (entry, None);
+    }
+    let labels = entry.route.to_ascii_lowercase();
+    let mut unsupported = false;
+    if job.get("uses").is_some() {
+        entry
+            .reasons
+            .push("Calls another workflow. Review it separately.".into());
+        entry.state = "Unknown".into();
+    } else if labels == "chosen at run time" || labels == "unknown" {
+        entry.state = "Unknown".into();
+        entry
+            .reasons
+            .push("The computer cannot be determined in advance.".into());
+    } else if labels.contains("macos") || labels.contains("windows") {
+        unsupported = true;
+        entry
+            .reasons
+            .push("This check needs a different operating system.".into());
+    } else if !labels.starts_with("ubuntu-") && !labels.contains("linux") {
+        entry.state = "Unknown".into();
+        entry
+            .reasons
+            .push("Review the computer requirements.".into());
+    }
+    if job.get("container").is_some() || job.get("services").is_some() {
+        unsupported = true;
+        entry.reasons.push("Requires container support.".into());
+    }
+    if unsupported {
+        entry.state = "Unsupported".into();
+    }
+    if entry.state != "Compatible" {
+        return (entry, None);
+    }
+    if has_gitterup_label(&entry.route) {
+        entry.reasons.push("Already routed to GitterUp.".into());
+        return (entry, None);
+    }
+    let label = target_label(name, job);
+    entry.reasons.push(format!(
+        "Route to [self-hosted, Linux, {label}] (preserves triggers, steps, permissions and check names)."
+    ));
+    let current_route = entry.route.clone();
+    (
+        entry,
+        Some(RoutableJob {
+            job: name.to_owned(),
+            current_route,
+            label,
+        }),
+    )
+}
+
+/// Return all Ubuntu/Linux jobs in a workflow file that can be routed by
+/// updating only `runs-on`. Skips bundled GitterUp starter files, jobs
+/// already targeting GitterUp, and unreadable or non-Linux jobs. No errors.
+pub(super) fn routable_jobs(file: &str, source: &str) -> Vec<RoutableJob> {
+    if file == super::WORKFLOW || file == workflow(Scenario::Project).0 {
+        return Vec::new();
+    }
+    let Ok(doc) = serde_saphyr::from_str::<Value>(source) else {
+        return Vec::new();
+    };
+    let Some(jobs) = doc["jobs"]
+        .as_object()
+        .filter(|j| !j.is_empty() && j.len() <= 256)
+    else {
+        return Vec::new();
+    };
+    jobs.iter()
+        .filter_map(|(name, job)| classify_job(file, name, job, false).1)
+        .collect()
+}
+
 fn inspect(file: &str, source: &str) -> Vec<Entry> {
     let Ok(doc) = serde_saphyr::from_str::<Value>(source) else {
         return vec![unknown(
@@ -77,98 +194,7 @@ fn inspect(file: &str, source: &str) -> Vec<Entry> {
         .into_iter()
         .any(|s| workflow(s).0 == file && super::supported(s, source));
     jobs.iter()
-        .map(|(name, job)| {
-            let mut entry = Entry {
-                file: file.into(),
-                job: name.chars().take(100).collect(),
-                route: route(&job["runs-on"]),
-                state: "Needs changes".into(),
-                reasons: vec![],
-            };
-            if exact {
-                entry.state = "Compatible".into();
-                entry.route = "GitterUp · temporary Linux computer".into();
-                return entry;
-            }
-            let labels = entry.route.to_ascii_lowercase();
-            let details = job.to_string().to_ascii_lowercase();
-            let mut unsupported = false;
-            if job.get("uses").is_some() {
-                entry
-                    .reasons
-                    .push("Calls another workflow. Review it separately.".into());
-                entry.state = "Unknown".into();
-            } else if labels == "chosen at run time" || labels == "unknown" {
-                entry.state = "Unknown".into();
-                entry
-                    .reasons
-                    .push("The computer cannot be determined in advance.".into())
-            } else if labels.contains("macos") || labels.contains("windows") {
-                unsupported = true;
-                entry
-                    .reasons
-                    .push("This check needs a different operating system.".into())
-            } else if !labels.starts_with("ubuntu-") && !labels.contains("linux") {
-                entry.state = "Unknown".into();
-                entry
-                    .reasons
-                    .push("Review the computer requirements.".into())
-            }
-            if !job["strategy"]["matrix"].is_null() {
-                entry
-                    .reasons
-                    .push("Tests multiple combinations. Review each one.".into())
-            }
-            if job.get("environment").is_some() {
-                unsupported = true;
-                entry
-                    .reasons
-                    .push("Uses a deployment environment. Keep its protection rules.".into())
-            }
-            if job.get("container").is_some()
-                || job.get("services").is_some()
-                || details.contains("docker ")
-            {
-                unsupported = true;
-                entry.reasons.push("Requires container support.".into())
-            }
-            if details.contains("sudo ") || details.contains("--privileged") {
-                unsupported = true;
-                entry
-                    .reasons
-                    .push("May require administrator access.".into())
-            }
-            if ["secrets.", "secrets[", "signing", "codesign", "id-token"]
-                .iter()
-                .any(|v| details.contains(v))
-                || doc["permissions"].get("id-token").is_some()
-                || doc["env"]
-                    .to_string()
-                    .to_ascii_lowercase()
-                    .contains("secrets")
-            {
-                unsupported = true;
-                entry
-                    .reasons
-                    .push("Review credentials or signing outside the test worker.".into())
-            }
-            if ["arm64", "x64", "amd64", "aarch64", "x86_64"]
-                .iter()
-                .any(|s| details.contains(s))
-            {
-                entry.reasons.push("Check processor requirements.".into())
-            }
-            if unsupported {
-                entry.state = "Unsupported".into()
-            }
-            if entry.state == "Needs changes" {
-                entry.reasons.push(
-                    "Review tools and dependencies. Only GitterUp’s own test files run here."
-                        .into(),
-                )
-            }
-            entry
-        })
+        .map(|(name, job)| classify_job(file, name, job, exact).0)
         .collect()
 }
 
@@ -214,9 +240,7 @@ impl Github {
                 .await?;
             if let Some(source) = contents.as_str().filter(|s| s.len() <= 128 * 1024) {
                 jobs.extend(inspect(file, source));
-                if file == super::WORKFLOW || file == workflow(Scenario::Project).0 {
-                    sources.insert(file.to_owned(), source.to_owned());
-                }
+                sources.insert(file.to_owned(), source.to_owned());
             } else {
                 jobs.push(unknown(file, "This workflow could not be read."))
             }
@@ -234,36 +258,28 @@ impl Github {
 mod tests {
     use super::*;
     #[test]
-    fn only_exact_bundled_checks_are_compatible() {
-        let old = super::super::COMBINED_PROJECT;
-        let project = workflow(Scenario::Project).0;
-        assert_eq!(inspect(project, old)[0].state, "Compatible");
-        assert_ne!(inspect(project, &format!("{old}\n"))[0].state, "Compatible");
-        assert_ne!(
-            inspect(workflow(Scenario::Check).0, old)[0].state,
-            "Compatible"
-        );
-        for scenario in [Scenario::Project, Scenario::Check] {
-            let (name, source) = workflow(scenario);
-            assert_eq!(inspect(name, source)[0].state, "Compatible");
-            assert_ne!(inspect(name, &format!("{source}\n"))[0].state, "Compatible");
-            assert_ne!(inspect("other.yml", source)[0].state, "Compatible");
-        }
-    }
-    #[test]
-    fn classify_each_job_without_returning_scripts_or_secrets() {
+    fn ubuntu_and_linux_jobs_with_credentials_or_environments_are_routable() {
         let entries = inspect(
-            "test.yml",
+            "deploy.yml",
             r#"jobs:
-  build:
-    runs-on: ubuntu-latest
+  check:
+    runs-on: ubuntu-24.04
     steps: [{run: "npm test"}]
   deploy:
-    runs-on: [self-hosted, Linux, ARM64]
-    environment: protected
-    steps: [{run: "sudo docker run private-data"}]
+    runs-on: ubuntu-24.04
+    environment: production
+    permissions:
+      id-token: write
+    steps: [{run: "node deploy.mjs"}]
+  routed:
+    runs-on: [self-hosted, Linux, gitterup]
+    steps: [{run: "echo ok"}]
+  containerized:
+    runs-on: ubuntu-latest
+    container: node:24
+    steps: [{run: "npm test"}]
   call:
-    uses: private-data
+    uses: example/shared/.github/workflows/ci.yml@main
   windows:
     runs-on: windows-latest
   matrix:
@@ -274,22 +290,41 @@ mod tests {
     env: {TOKEN: "${{ secrets.private-data }}"}
 "#,
         );
-        assert_eq!(entries.len(), 6);
+        assert_eq!(entries.len(), 8);
         for (name, expected) in [
-            ("build", "Needs changes"),
-            ("deploy", "Unsupported"),
-            ("call", "Unknown"),
+            ("check", "Compatible"),
+            ("deploy", "Compatible"),
+            ("routed", "Compatible"),
+            ("keys", "Compatible"),
+            ("containerized", "Unsupported"),
             ("windows", "Unsupported"),
+            ("call", "Unknown"),
             ("matrix", "Unknown"),
-            ("keys", "Unsupported"),
         ] {
             assert_eq!(
                 entries.iter().find(|e| e.job == name).unwrap().state,
-                expected
-            )
+                expected,
+                "unexpected state for {name}"
+            );
         }
         let report = serde_json::to_string(&entries).unwrap();
         assert!(!report.contains("private-data") && !report.contains("npm test"));
+        assert!(
+            entries
+                .iter()
+                .find(|e| e.job == "deploy")
+                .unwrap()
+                .reasons[0]
+                .contains("gitterup-deploy")
+        );
+        assert!(
+            entries
+                .iter()
+                .find(|e| e.job == "check")
+                .unwrap()
+                .reasons[0]
+                .contains("[self-hosted, Linux, gitterup]")
+        );
         for source in ["invalid: [", "jobs: {}", "jobs: {build: {}, build: {}}"] {
             assert_eq!(inspect("other.yml", source)[0].state, "Unknown")
         }

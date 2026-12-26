@@ -1,0 +1,31 @@
+name: UI Check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  ui:
+    runs-on: [self-hosted, Linux, gitterup]
+    timeout-minutes: 15
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '26.10.0'
+          package-manager-cache: false
+
+      - name: Check and build UI
+        working-directory: ui
+        run: |
+          npm ci --no-fund --no-audit
+          npm run check
+          npm run build
