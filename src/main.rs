@@ -171,6 +171,11 @@ struct Job {
     detail: Option<String>,
     #[serde(default)]
     execution_seconds: Option<u64>,
+    local_wait: Option<u64>,
+    github_wait: Option<u64>,
+    prepare_seconds: Option<u64>,
+    cleanup_started: Option<u64>,
+    cleanup_seconds: Option<u64>,
     #[serde(default)]
     step_name: Option<String>,
     #[serde(default)]
@@ -210,6 +215,11 @@ impl Job {
             result: None,
             detail: None,
             execution_seconds: None,
+            local_wait: None,
+            github_wait: None,
+            prepare_seconds: None,
+            cleanup_started: None,
+            cleanup_seconds: None,
             step_name: None,
             failed_job: None,
             worker_id: None,
@@ -567,6 +577,7 @@ impl Manager {
             return Ok(());
         }
         self.step(j, "preparing")?;
+        let preparing = Instant::now();
         if let Some(worker) = &remote {
             worker.request(j.arch.prepare(j.name.clone())).await?;
         } else {
@@ -576,6 +587,7 @@ impl Manager {
             )
             .await?;
         }
+        j.prepare_seconds = Some(preparing.elapsed().as_secs());
         if *stop.borrow() {
             if j.queued_job.is_some()
                 && let Some(id) = j.run_id
@@ -732,6 +744,9 @@ impl Manager {
             job.stage = "finished".into();
             return self.save_finished(job).await;
         }
+        // Persist the first cleanup attempt so time spent waiting for a lost
+        // worker or restarting the manager is included after recovery.
+        job.cleanup_started.get_or_insert_with(now);
         job.finished = None;
         job.cleanup = "pending".into();
         // A failed progress write must never strand a guest or its registration.
@@ -773,7 +788,13 @@ impl Manager {
         self.save_finished(job).await
     }
     async fn save_finished(&self, job: &mut Job) -> Result<()> {
-        job.finished = Some(now());
+        let finished = now();
+        job.finished = Some(finished);
+        if job.cleanup == "clean" {
+            job.cleanup_seconds = job
+                .cleanup_started
+                .and_then(|start| finished.checked_sub(start));
+        }
         // Retry only the final write. Keep the slot until the result is durable.
         while let Err(error) = self.save(job) {
             if !self.serving {
@@ -825,6 +846,7 @@ impl Manager {
     // Use only the final verified assignment for the result, including after restart.
     async fn record_result(&self, job: &mut Job, conclusion: Option<&str>) {
         job.execution_seconds = None;
+        job.github_wait = None;
         job.step_name = None;
         job.failed_job = None;
         job.result = Some(conclusion.unwrap_or("unknown").into());
@@ -833,6 +855,7 @@ impl Manager {
             match self.gh.progress(job).await {
                 Ok(progress) => {
                     job.execution_seconds = progress.execution_seconds;
+                    job.github_wait = progress.github_wait;
                     if conclusion == Some("failure") {
                         job.step_name = progress.failed;
                         job.failed_job = progress.id;
@@ -1366,6 +1389,23 @@ mod tests {
         m.cancel(&j.name).unwrap();
         assert!(*rx.borrow());
         assert_eq!(m.jobs().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn cleanup_time_includes_recovery_only_when_verified() {
+        let m = fixture();
+        let mut job = Job::new(&m.project, Scenario::Check);
+        job.cleanup_started = Some(now() - 30);
+        job.cleanup = "blocked".into();
+        m.save_finished(&mut job).await.unwrap();
+        let mut restored = m.jobs().unwrap().remove(0);
+        assert_eq!(restored.cleanup_seconds, None);
+        restored.cleanup = "clean".into();
+        m.save_finished(&mut restored).await.unwrap();
+        assert!(restored.cleanup_seconds.unwrap() >= 30);
+        restored.cleanup_started = Some(u64::MAX);
+        m.save_finished(&mut restored).await.unwrap();
+        assert_eq!(restored.cleanup_seconds, None);
     }
 
     #[test]

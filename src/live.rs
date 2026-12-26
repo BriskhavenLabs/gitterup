@@ -194,6 +194,26 @@ impl Summary {
             if let Some(seconds) = j.execution_seconds {
                 lines.push(format!("Local job time · {seconds}s"));
             }
+            let timing = [
+                ("Local queue", j.local_wait),
+                ("Prepare", j.prepare_seconds),
+                ("GitHub wait", j.github_wait),
+                ("Cleanup", j.cleanup_seconds),
+            ]
+            .into_iter()
+            .filter_map(|(name, value)| value.map(|s| format!("{name} {s}s")))
+            .collect::<Vec<_>>();
+            if !timing.is_empty() {
+                let overlap = if j.queued_job.is_some()
+                    && j.github_wait.is_some()
+                    && j.prepare_seconds.is_some()
+                {
+                    " (GitHub wait includes preparation)"
+                } else {
+                    ""
+                };
+                lines.push(format!("{}{overlap}", timing.join(" · ")));
+            }
             if j.cleanup == "blocked"
                 && let Some(help) = &j.cleanup_help
             {
@@ -356,6 +376,9 @@ mod tests {
         job.detail = Some("private detail".into());
         job.finished = Some(100);
         job.execution_seconds = Some(12);
+        job.github_wait = Some(25);
+        job.prepare_seconds = Some(10);
+        job.queued_job = Some(43);
         let summary:Summary=serde_json::from_value(serde_json::json!({
             "project":"example/site","projects":["example/site"],"managerOnly":false,
             "checksDisabled":false,"occupancy":{"local":"example/site"},"paused":["paired"],
@@ -365,6 +388,9 @@ mod tests {
         })).unwrap();
         let output = summary.lines(111).join("\n");
         assert!(output.contains("Local job time · 12s"));
+        assert!(
+            output.contains("Prepare 10s · GitHub wait 25s (GitHub wait includes preparation)")
+        );
         assert!(output.contains("success · cleanup needs attention"));
         assert!(output.contains("BuildMac · paused, low disk space"));
         assert!(output.contains("reserved for example/site"));

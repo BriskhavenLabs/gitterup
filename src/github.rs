@@ -476,12 +476,16 @@ fn repository_paths() {
 
 // Use the assigned job's clock. A workflow run also includes queue time.
 fn execution_seconds(actual: &Value) -> Option<u64> {
+    interval(actual, "started_at", "completed_at")
+}
+
+fn interval(actual: &Value, start: &str, end: &str) -> Option<u64> {
     use time::{OffsetDateTime, format_description::well_known::Rfc3339};
     if actual["status"] != "completed" {
         return None;
     }
     let timestamp = |key: &str| OffsetDateTime::parse(actual[key].as_str()?, &Rfc3339).ok();
-    let elapsed = timestamp("completed_at")? - timestamp("started_at")?;
+    let elapsed = timestamp(end)? - timestamp(start)?;
     std::time::Duration::try_from(elapsed)
         .ok()
         .map(|d| d.as_secs())
@@ -491,6 +495,11 @@ fn execution_seconds(actual: &Value) -> Option<u64> {
 fn measure_only_completed_job_intervals() {
     let mut job = json!({"status":"completed","started_at":"2026-01-01T23:59:59Z","completed_at":"2026-01-02T01:01:03+01:00"});
     assert_eq!(execution_seconds(&job), Some(64));
+    assert_eq!(interval(&job, "created_at", "started_at"), None);
+    job["created_at"] = json!("2026-01-01T23:59:45Z");
+    assert_eq!(interval(&job, "created_at", "started_at"), Some(14));
+    job["created_at"] = job["completed_at"].clone();
+    assert_eq!(interval(&job, "created_at", "started_at"), None);
     job["status"] = json!("in_progress");
     assert_eq!(execution_seconds(&job), None);
     job["status"] = json!("completed");
@@ -504,6 +513,7 @@ fn measure_only_completed_job_intervals() {
 
 pub(crate) struct Progress {
     pub(crate) execution_seconds: Option<u64>,
+    pub(crate) github_wait: Option<u64>,
     pub(crate) id: Option<u64>,
     pub(crate) active: Option<String>,
     pub(crate) failed: Option<String>,
@@ -533,6 +543,7 @@ fn assignment(job: &Job, reply: &Value) -> Result<Progress> {
     };
     Ok(Progress {
         execution_seconds: execution_seconds(actual),
+        github_wait: interval(actual, "created_at", "started_at"),
         id: actual["id"].as_u64(),
         active: step("status", "in_progress"),
         failed: step("conclusion", "failure"),

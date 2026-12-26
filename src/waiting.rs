@@ -156,6 +156,7 @@ impl Manager {
         job.branch = Some(item.branch.clone());
         job.repo_id = Some(item.repo);
         job.waiting_id = Some(item.id);
+        job.local_wait = job.started.checked_sub(item.requested);
         let key = self.storage_key();
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
@@ -243,6 +244,7 @@ mod tests {
         m.store_waiting(&item).unwrap();
         let (mut job, _) = reserve().unwrap();
         assert_eq!(job.waiting_id, Some(item.id));
+        assert_eq!(job.local_wait, Some(job.started - item.requested));
         assert_eq!(job.sha, item.sha);
         assert_eq!(job.repo_id, Some(item.repo));
         assert_eq!(job.branch, Some(item.branch.clone()));
