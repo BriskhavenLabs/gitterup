@@ -1,6 +1,8 @@
 services:
   manager:
-    build: .
+    build:
+      context: .
+      target: manager-${GITTERUP_UBUNTU:-native}
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]

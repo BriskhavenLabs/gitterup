@@ -49,22 +49,34 @@ try{
   await page.goto(first.url.href)
   await button('Add computer').click()
   const arch=first.state.ubuntuWorker
-  assert.ok(['ARM64','x64'].includes(arch))
+  const universal=process.env.GITTERUP_UBUNTU==='universal'
+  const native=compose('exec','-T','manager','uname','-m').trim()
+  assert.ok(['aarch64','x86_64'].includes(native))
+  assert.equal(arch,universal?'universal':native==='aarch64'?'ARM64':'x64')
   assert.equal((await fetch(first.url.origin+'/api/ubuntu-worker')).status,401)
   await page.getByText('Set up an Ubuntu worker',{exact:true}).click()
   const downloading=page.waitForEvent('download')
-  await button('Download Ubuntu installer · '+arch).click()
+  if(universal){
+    await page.getByText(/detects ARM64 or x64 automatically/).waitFor()
+    assert.equal(await page.getByText('uname -m',{exact:true}).count(),0)
+  }
+  await button(universal?'Download Ubuntu installer':'Download Ubuntu installer · '+arch).click()
   const download=await downloading
   assert.equal(download.suggestedFilename(),'gitterup-ubuntu-'+arch+'.tar.gz')
   const archive=await download.path()
   const names=execFileSync('tar',['-tzf',archive],{encoding:'utf8'}).trim().split('\n')
-  const files=['gitterup','install-worker.sh','gitterup-worker.service']
-  assert.deepEqual(names.sort(),['gitterup-worker/',...files.map(f=>'gitterup-worker/'+f)].sort())
+  const program=universal?'bin/'+native+'/gitterup':'gitterup'
+  const files=[program,'install-worker.sh','gitterup-worker.service']
+  if(universal){
+    execFileSync('bash',['../tests/ubuntu-installer.sh',archive],{stdio:'inherit'})
+  }else{
+    assert.deepEqual(names.sort(),['gitterup-worker/',...files.map(f=>'gitterup-worker/'+f)].sort())
+  }
   for(const file of files){
     const bytes=execFileSync('tar',['-xOzf',archive,'gitterup-worker/'+file],{maxBuffer:64*1024*1024})
     const digest=createHash('sha256').update(bytes).digest('hex')
-    if(file==='gitterup'){
-      assert.equal(bytes.readUInt16LE(18),arch==='ARM64'?183:62)
+    if(file===program){
+      assert.equal(bytes.readUInt16LE(18),native==='aarch64'?183:62)
       assert.equal(digest,compose('exec','-T','manager','sha256sum','/usr/local/bin/gitterup').split(' ')[0])
     }else{
       assert.equal(digest,createHash('sha256').update(await readFile('../linux/'+file)).digest('hex'))

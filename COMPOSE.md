@@ -2,6 +2,16 @@
 
 Use this developer option to keep one manager running on one host. The dashboard and job history live there. A paired Apple Silicon Mac or [Ubuntu worker](LINUX.md) runs checks inside disposable virtual machines. The worker can be on the same Mac if it uses its own data directory. The container has no access to the host’s Docker socket.
 
+## Include both Ubuntu worker types
+
+If the computers you want to add use different processors, run this in the same terminal before building either stack.
+
+```sh
+export GITTERUP_UBUNTU=universal
+```
+
+The dashboard will offer a single installer that detects the worker processor. Building it requires Docker support for both Linux ARM64 and x64. The first build can take longer. Keep this setting when rebuilding. If Docker cannot build for both processors, run `unset GITTERUP_UBUNTU` and rebuild to get the default installer for the manager’s processor. The setting changes the installer included with the manager. Existing pairings and project permissions stay the same.
+
 ## Connect with a GitHub App
 
 Choose one manager per installation. If you already run the Mac manager, you can keep using it. These instructions create a separate installation. Use a trusted private test project with the [machine check](README.md#try-the-check). For a worker on another computer, set the [worker address](#connect-a-worker) first.
@@ -53,7 +63,7 @@ The last command displays a private sign-in link. Open it on the manager host. A
 
 By default, the worker ports accept connections from the same host. For a different computer, set `GITTERUP_WORKER_IP` to a stable private network address of the **manager host** before starting Compose. Allow each worker to reach only the TCP port shown with its code. Compose reserves 5784 for the first worker and 5786 through 5788 for three more. Keep the address unchanged while paired. Never publish these ports on the internet.
 
-Choose **Add computer**. For Linux, expand **Set up an Ubuntu worker**. Download the [installer](LINUX.md#get-the-installer-from-docker-compose) if the processor matches. Copy it to the worker and complete preparation first. The download contains no manager configuration or credentials.
+Choose **Add computer**. For Linux, expand **Set up an Ubuntu worker**. Download the [installer](LINUX.md#get-the-installer-from-docker-compose). If the button names a processor, check that it matches the worker. Copy it to the worker and complete preparation first. The download contains no manager configuration or credentials.
 
 Choose **Create code**. On Linux, enter the address and code in the installer. In the Mac app, choose **Join an existing installation**, verify the computer and select **Enter the manager address**. Enter the address and code shown on the dashboard. Confirm the computer name on the manager, then start the worker. Check the project name and choose **Allow for this project**. You can change permissions under **Manage projects**. Choose **Git it up!** when connected. Compose uses manual addressing because discovery broadcasts stay inside the container network.
 
@@ -126,6 +136,8 @@ Run `docker compose -f compose.app.yaml build manager`, then `node tests/compose
 ## Verify a disposable token installation
 
 With the [development build](README.md#build-from-source) and browser test dependencies installed, set `COMPOSE_PROJECT_NAME=gu-trial-local` in the environment before starting an empty stack on the default ports. For an offline check, use a file containing the word `offline` and a fictional project. Run `(cd ui && node check-compose.mjs)`. It pairs four temporary worker processes, verifies that only the approved one can run checks, tests reconnecting after restart and reuses a port after removal. Add `--live` only with a prepared worker, a real credential and an authorized private test project. This dispatches a machine check and verifies the saved result after restart.
+
+For the universal installer trial, export `GITTERUP_UBUNTU=universal` before building and keep it set while testing. The test uses Python 3 to inspect the downloaded archive and runs each executable in a disposable Ubuntu container. This verifies selection without installing services or starting a virtual machine.
 
 Add `--restore` to exercise backup and recovery on a new temporary volume. This stops the trial manager, restores its data into a second stack, verifies history and reconnection, then deletes the second stack. The original trial stays stopped and retains its pairings. Discard its volume only after confirming the trial is complete and no jobs need cleanup.
 

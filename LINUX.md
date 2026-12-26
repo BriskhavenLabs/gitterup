@@ -18,9 +18,11 @@ Copy the archive to your Ubuntu computer and extract it in an empty folder. The 
 
 ### Get the installer from Docker Compose
 
-Choose **Add computer** or **Manage computer** → **Set up an Ubuntu worker**. Run `uname -m` on the worker. Choose the download only if the processor matches. ARM64 appears as `aarch64` and x64 appears as `x86_64`.
+Choose **Add computer** or **Manage computer** → **Set up an Ubuntu worker**. If you see **Download Ubuntu installer** with no processor name, use it on either supported processor. The [universal Compose build](COMPOSE.md#include-both-ubuntu-worker-types) picks the program automatically.
 
-Copy the archive to the worker and extract it in an empty folder. It contains the same program as your manager, a setup script and a service file. Keep your private dashboard link on the manager. You can reuse the archive for more workers of the same type. Continue at [Install on Ubuntu](#install-on-ubuntu).
+If the button names a processor, run `uname -m` on the worker. Choose the download only if the processor matches. ARM64 appears as `aarch64` and x64 appears as `x86_64`.
+
+Copy the archive to the worker and extract it in an empty folder. It includes the worker software, setup script and service file. Keep your private dashboard link on the manager. You can reuse the archive for more workers of the same type. Continue at [Install on Ubuntu](#install-on-ubuntu).
 
 ### Build the installer yourself
 

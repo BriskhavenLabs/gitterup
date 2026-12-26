@@ -1,7 +1,9 @@
 # Guided GitHub App setup. Use this file independently of compose.yaml.
 name: gitterup-app
 x-common: &common
-  build: .
+  build:
+    context: .
+    target: manager-${GITTERUP_UBUNTU:-native}
   image: gitterup-app:local
   read_only: true
   cap_drop: [ALL]

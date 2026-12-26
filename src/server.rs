@@ -106,6 +106,9 @@ async fn protect(
 // Only the Compose image includes a package. Never accept a path from the browser.
 fn ubuntu_worker(manager: &Manager) -> Option<&'static str> {
     manager.computers.published?;
+    if std::path::Path::new("/opt/universal.tar.gz").is_file() {
+        return Some("universal");
+    }
     match std::env::consts::ARCH {
         "aarch64" => Some("ARM64"),
         "x86_64" => Some("x64"),
@@ -117,7 +120,12 @@ async fn download_worker(axum::Extension(app): axum::Extension<App>) -> Response
     let Some(arch) = ubuntu_worker(&app.manager) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let Ok(data) = tokio::fs::read("/opt/worker.tar.gz").await else {
+    let path = if arch == "universal" {
+        "/opt/universal.tar.gz"
+    } else {
+        "/opt/worker.tar.gz"
+    };
+    let Ok(data) = tokio::fs::read(path).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let filename = format!("attachment; filename=gitterup-ubuntu-{arch}.tar.gz");

@@ -158,8 +158,13 @@
     {#if ubuntuWorker && !pairing.code && !removing}
       <details>
         <summary>Set up an Ubuntu worker</summary>
-        <p>For Ubuntu 24.04 on {ubuntuWorker} only. On the worker, run <code>uname -m</code> to check. It should say <code>{ubuntuWorker==='ARM64'?'aarch64':'x86_64'}</code>.</p>
-        <button class="subtle" disabled={pending} onclick={download}>Download Ubuntu installer · {ubuntuWorker}</button>
+        {#if ubuntuWorker==='universal'}
+          <p>One installer for Ubuntu 24.04. It detects ARM64 or x64 automatically. Support for x64 is experimental.</p>
+          <button class="subtle" disabled={pending} onclick={download}>Download Ubuntu installer</button>
+        {:else}
+          <p>For Ubuntu 24.04 on {ubuntuWorker} only. On the worker, run <code>uname -m</code> to check. It should say <code>{ubuntuWorker==='ARM64'?'aarch64':'x86_64'}</code>.</p>
+          <button class="subtle" disabled={pending} onclick={download}>Download Ubuntu installer · {ubuntuWorker}</button>
+        {/if}
         <p>Copy the archive to the worker, extract it and open a terminal in <code>gitterup-worker</code>. Run <code>./install-worker.sh</code> as your regular user. For an existing worker, pause it first and use <code>./install-worker.sh --update</code>.</p>
         <p>For a new worker, wait for “Build computer verified” before creating a code here.</p>
       </details>
