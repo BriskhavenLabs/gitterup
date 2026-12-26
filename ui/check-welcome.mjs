@@ -140,7 +140,10 @@ try{
       const update=await browser.newPage({viewport:{width,height:780}})
       update.setDefaultTimeout(5000)
       const actions=[]
+      let connected=false
+      let assigned=false
       await update.exposeFunction('desktop',async (name,{action})=>{
+        if(action==='worker_connection')return {running:true,connected,assigned}
         actions.push(action)
         if(action==='update'&&actions.length===1)throw Error('Finish cleanup before updating.')
         if(action==='worker_state')return true
@@ -156,12 +159,26 @@ try{
       await click('Update this Mac')
       await update.getByRole('alert').waitFor()
       await click('Update this Mac')
-      if(worker)await update.getByRole('heading',{name:'Worker started'}).waitFor()
+      if(worker){
+        await update.getByRole('heading',{name:'Waiting for the manager'}).waitFor()
+        connected=true
+        assigned=true
+        await update.getByRole('heading',{name:'Worker connected'}).waitFor()
+        await update.getByText(/A check or cleanup is in progress/).waitFor()
+        assert.ok(await update.getByRole('button',{name:'Disconnect this Mac'}).isDisabled())
+        assert.ok(await update.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+        assigned=false
+      }
       else await update.getByText('Opening GitterUp').waitFor()
       assert.deepEqual(actions,worker?['update','update']:['update','update','reopen'])
       await update.goto(url)
       await click('Keep current version')
-      if(worker)await update.getByRole('heading',{name:'Worker started'}).waitFor()
+      if(worker){
+        await update.getByRole('heading',{name:'Worker connected'}).waitFor()
+        assert.ok(await update.getByRole('button',{name:'Disconnect this Mac'}).isEnabled())
+        connected=false
+        await update.getByRole('heading',{name:'Waiting for the manager'}).waitFor()
+      }
       else await update.getByText('Opening GitterUp').waitFor()
       assert.equal(actions.at(-1),worker?'worker_state':'reopen')
       await update.close()

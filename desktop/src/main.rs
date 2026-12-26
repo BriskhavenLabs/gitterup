@@ -215,6 +215,24 @@ fn worker_running(dir: &Path) -> Result<bool> {
             .lines()
             .any(|line| line.trim() == "state = running"))
 }
+// Only a worker that answered a manager heartbeat holds the exclusive lock.
+// Check the login service PID too, so an old marker cannot imply a connection.
+fn worker_connection(dir: &Path, target: &str) -> Result<Value> {
+    let assigned = dir.join("assigned-guest").try_exists()?;
+    let running = update::ready(dir, true, target);
+    let connected = if let Some(pid) = running {
+        use std::io::Read;
+        let mut file = fs::File::open(dir.join("service.ready"))?;
+        let mut marker = String::new();
+        file.read_to_string(&mut marker)?;
+        marker == format!("worker {pid}")
+            && matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock))
+    } else {
+        false
+    };
+    Ok(json!({"connected":connected,"assigned":assigned,"running":running.is_some()}))
+}
+
 fn forget_worker(dir: &Path) -> Result<()> {
     let folder = dirs::home_dir()
         .context("Home folder unavailable")?
@@ -384,6 +402,7 @@ impl Setup {
                 forget_worker(dir)?;
                 Ok(Value::Null)
             }
+            "worker_connection" => worker_connection(dir, &update::target(true)?),
             "worker_state" => Ok(Value::Bool(worker_running(dir)?)),
             "start_worker" => {
                 ensure!(
@@ -794,6 +813,91 @@ mod service_test {
         for role in [Role::Manager, Role::ManagerOnly] {
             check_login(role);
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "Starts a temporary worker service in the current graphical login"]
+    fn isolated_worker_connection() -> Result<()> {
+        use std::os::unix::fs::DirBuilderExt;
+        let root = std::env::temp_dir().join(format!("gu-worker-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&root)?;
+        let dir = root.join("worker");
+        let host = root.join("manager");
+        fs::create_dir(&dir)?;
+        let binary = install_binary(Path::new("../target/release/gitterup"), &dir)?;
+        let address = std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?;
+        let invite = manager(&binary, &host)
+            .args([
+                "invite",
+                "--listen",
+                &address.to_string(),
+                "--name",
+                "Trial",
+            ])
+            .output()?;
+        ensure!(
+            invite.status.success(),
+            "Unable to invite the temporary worker"
+        );
+        let mut join = manager(&binary, &dir)
+            .arg("join")
+            .stdin(Stdio::piped())
+            .spawn()?;
+        join.stdin.take().unwrap().write_all(&invite.stdout)?;
+        ensure!(
+            join.wait()?.success(),
+            "Could not save the temporary pairing"
+        );
+        let mut settings: Value = plist::from_bytes(&service(&dir, Role::Worker)?)?;
+        let label = format!("app.gitterup.test.worker.{}", std::process::id());
+        settings["Label"] = json!(label);
+        let file = root.join("worker.plist");
+        plist::to_file_xml(&file, &settings)?;
+        let domain = update::target(true)?
+            .strip_suffix(WORKER)
+            .unwrap()
+            .trim_end_matches('/')
+            .to_owned();
+        ensure!(
+            Command::new("/bin/launchctl")
+                .args(["bootstrap", &domain])
+                .arg(file)
+                .status()?
+                .success(),
+            "Could not start test worker"
+        );
+        let agent = TestAgent {
+            target: format!("{domain}/{label}"),
+        };
+        let wait = |connected: bool| -> Result<()> {
+            for _ in 0..100 {
+                let state = worker_connection(&dir, &agent.target)?;
+                if state["running"] == true && state["connected"] == connected {
+                    ensure!(state["assigned"] == false, "Unexpected assignment");
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            bail!("Expected connection state {connected}")
+        };
+        wait(false)?;
+        for _ in 0..2 {
+            let mut process = manager(&binary, &host)
+                .env("GH_TOKEN", "offline")
+                .env("GITTERUP_PROJECT", "example/project")
+                .args(["serve", "--manager-only", "--port", "0"])
+                .stdout(Stdio::null())
+                .spawn()?;
+            let result = wait(true);
+            let _ = process.kill();
+            process.wait()?;
+            result?;
+            wait(false)?;
+        }
+        drop(agent);
+        fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     fn check_role(url: &tauri::Url, role: Role) {

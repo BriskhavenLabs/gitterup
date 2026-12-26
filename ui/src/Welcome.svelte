@@ -16,6 +16,23 @@
   let code=$state('')
   let address=$state('')
   let manager=$state('')
+  type WorkerStatus={connected:boolean;assigned:boolean;running:boolean}
+  let workerStatus=$state<WorkerStatus|null>(null)
+  let workerTitle=$derived(!workerStatus?'Checking connection':workerStatus.connected?'Worker connected':workerStatus.running?'Waiting for the manager':'Checking worker startup')
+  $effect(()=>{
+    if(step!=='joined')return
+    let closed=false
+    let next:number
+    async function refresh(){
+      let status:WorkerStatus|null
+      try{status=await send<WorkerStatus>('worker_connection')}catch{status=null}
+      if(closed)return
+      workerStatus=status
+      next=window.setTimeout(refresh,4000)
+    }
+    refresh()
+    return ()=>{closed=true;clearTimeout(next);workerStatus=null}
+  })
   let advanced=$state(false)
   let report=$state<Report|null>(null)
   let org=$state('')
@@ -28,7 +45,7 @@
   let setupLink=$state('')
   const stages=$derived(['This Mac',joining?'Pair':'GitHub','Finish'])
   const index=$derived(['start','worker','joined'].includes(step)?2:['connect','waiting','enroll','approval'].includes(step)?1:0)
-  const title=$derived(step==='update'?'Update this Mac?':step==='enroll'?'Connect to your dashboard':step==='approval'?'Check your dashboard':step==='worker'?'Start this worker':step==='joined'?'Worker started':step==='welcome'?'Welcome to GitterUp':step==='inspect'?report?.cleanupPending?'Finish interrupted setup':report?.issue?'One thing to fix':'Prepare this Mac':step==='connect'?'Connect GitHub':step==='waiting'?'Choose your project':'Ready to open')
+  const title=$derived(step==='update'?'Update this Mac?':step==='enroll'?'Connect to your dashboard':step==='approval'?'Check your dashboard':step==='worker'?'Start this worker':step==='joined'?workerTitle:step==='welcome'?'Welcome to GitterUp':step==='inspect'?report?.cleanupPending?'Finish interrupted setup':report?.issue?'One thing to fix':'Prepare this Mac':step==='connect'?'Connect GitHub':step==='waiting'?'Choose your project':'Ready to open')
   const send=<T,>(action:string,org:string|null=null)=>invoke<T>('first_run',{action,org})
   function failure(e:unknown){error=String(e);busy=''}
   async function inspect(){
@@ -142,7 +159,7 @@
 <div class="wrap welcome">
   <header class="flex items-center justify-between">
     <div class="flex items-center gap-2 brand"><span class="mark"><ArrowUp strokeWidth={3.4} size={21}/></span>GitterUp</div>
-    <span class="connection flex items-center gap-2"><Monitor size={16}/>{step==='update'?'Mac update':'Mac setup'}</span>
+    <span class="connection flex items-center gap-2"><Monitor size={16}/>{step==='update'?'Mac update':step==='joined'?'Mac worker':'Mac setup'}</span>
   </header>
   <section class="hero">
     <div class="content">
@@ -214,10 +231,25 @@
         <p>In your dashboard, check the name is <b>{name}</b>, then choose <b>Confirm computer</b>.</p>
         <button class="quiet" onclick={cancelPair}>Cancel pairing</button>
       {:else if step==='worker'}
-        <p>{manager?'Connected to '+manager+'. ':''}This Mac can run checks for the paired manager in isolated Linux computers. The worker starts at login. It doesn’t need a GitHub sign-in.</p>
+        <p>{manager?'Paired with '+manager+'. ':''}This Mac can run checks for the paired manager in isolated Linux computers. The worker starts at login. It doesn’t need a GitHub sign-in.</p>
         <button disabled={!!busy} onclick={startWorker}>Start worker at login</button>
       {:else if step==='joined'}
-        <p>In your dashboard, allow this Mac to run checks for a trusted project. Once it’s online, select it and run a machine check. You can close this window.</p>
+        <div role="status">
+          {#if workerStatus?.connected}
+            <p>This Mac is connected to {manager||'your manager'}. You can close this window.</p>
+            {#if !workerStatus.assigned}
+              <p class="hint">To run a check, allow this Mac for a trusted project in your dashboard and select it under <b>Run on</b>.</p>
+            {/if}
+          {:else if workerStatus?.running}
+            <p>Check that the manager is running and reachable. This Mac will keep trying.</p>
+            <p class="hint">Using an older worker? Check the connection in your dashboard.</p>
+          {:else}
+            <p>Checking this Mac again shortly. If it stays here, check Login Items in System Settings.</p>
+          {/if}
+          {#if workerStatus?.assigned}
+            <p class="hint">A check or cleanup is in progress. Wait for it to finish before disconnecting.</p>
+          {/if}
+        </div>
       {:else if step==='connect'}
         <p>{registered?'Continue with the private GitHub App you created.':'Connect a personal account or an organization. You’ll choose which private projects to share in your browser.'}</p>
         {#if !registered}
@@ -249,15 +281,15 @@
       {#if step==='worker'||step==='joined'}
         {#if disconnecting}
           <p class="hint">First remove this computer on the manager. Disconnecting stops the worker, removes its login service and deletes this pairing. The Linux image stays here.</p>
-          <button class="quiet" disabled={!!busy} onclick={forgetWorker}>Confirm disconnection</button>
+          <button class="quiet" disabled={!!busy||!!workerStatus?.assigned} onclick={forgetWorker}>Confirm disconnection</button>
           <button class="quiet" onclick={()=>disconnecting=false}>Stay connected</button>
         {:else}
-          <button class="quiet" disabled={!!busy} onclick={()=>disconnecting=true}>Disconnect this Mac</button>
+          <button class="quiet" disabled={!!busy||!!workerStatus?.assigned} onclick={()=>disconnecting=true}>Disconnect this Mac</button>
         {/if}
       {/if}
       {#if busy}<p class="waiting" role="status"><LoaderCircle class="motion-safe:animate-spin" size={18}/>{busy}…</p>{/if}
     </div>
-    <div class="art"><Machine running={!!busy||step==='waiting'||step==='approval'} passed={step==='start'||step==='joined'}/></div>
+    <div class="art"><Machine running={!!busy||step==='waiting'||step==='approval'} passed={step==='start'||(step==='joined'&&!!workerStatus?.connected)}/></div>
   </section>
 </div>
 

@@ -58,6 +58,10 @@ try{
       if(result===false)throw Error('Pairing failed')
       return result
     }
+    if(action==='worker_connection'){
+      const status=await fetch(new URL('/api/status',url),{headers:{'X-GitterUp':new URL(url).hash.slice(1)}})
+      return {running:true,assigned:false,connected:!!(await status.json()).worker?.online}
+    }
     if(action==='start_worker'){launch('worker',['agent']);return}
     throw Error('Unexpected desktop request')
   })
@@ -90,8 +94,9 @@ try{
   assert.ok(await worker.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
   assert.equal(await button(worker,'Start worker at login').count(),0)
   await button(main,'Confirm computer').click()
-  await worker.getByText(/Connected to Example manager/).waitFor()
+  await worker.getByText(/Paired with Example manager/).waitFor()
   await button(worker,'Start worker at login').click()
+  await worker.getByRole('heading',{name:'Worker connected'}).waitFor()
   await main.getByText('Connected. Allow this computer to read and run code from example/project?').waitFor()
   await main.getByText(/cores · .* GiB free/).waitFor()
   const state=async()=>await (await fetch(new URL('/api/status',url),{headers:{'X-GitterUp':new URL(url).hash.slice(1)}})).json()
