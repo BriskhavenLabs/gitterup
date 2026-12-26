@@ -462,7 +462,7 @@
   choose={switchProject}/>
 {#if data.addOrganization || (data.container && data.addProject)}
   <Organizations compose={!!data.container} projects={data.projects||[]} desktop={!!data.desktop} {online}
-    connect={async name=>(await api('organizations/'+encodeURIComponent(name),'POST')).json()}
+    connect={async (name,linkOnly)=>(await api('organizations/'+encodeURIComponent(name)+(linkOnly?'/link':''),'POST')).json()}
     choose={switchProject}/>
 {/if}
 {#if data.watch || (permitted && project && !data.checksDisabled && !reviewing && !busy && !blocked && (!data.managerOnly||data.worker))}

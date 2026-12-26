@@ -226,6 +226,7 @@ async function visit(service,setupHost="setup"){
     assert.ok(status.container && status.managerOnly && !status.watch)
     assert.ok(status.addProject && !status.addOrganization)
     assert.equal((await call('/api/organizations/another','{}')).code,403)
+    assert.equal((await call('/api/organizations/another/link','{}')).code,403)
     assert.deepEqual(status.projects,[project])
     assert.equal((await call('/api/status?project=example/other')).code,403)
     writeFileSync('/tmp/discovery','paused')

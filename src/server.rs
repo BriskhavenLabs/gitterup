@@ -431,6 +431,21 @@ async fn organization(
     axum::Extension(app): axum::Extension<App>,
     Path(org): Path<String>,
 ) -> Result<Json<serde_json::Value>, Error> {
+    begin_organization(app, org, true).await
+}
+
+async fn organization_link(
+    axum::Extension(app): axum::Extension<App>,
+    Path(org): Path<String>,
+) -> Result<Json<serde_json::Value>, Error> {
+    begin_organization(app, org, false).await
+}
+
+async fn begin_organization(
+    app: App,
+    org: String,
+    open_default: bool,
+) -> Result<Json<serde_json::Value>, Error> {
     if app.manager.computers.published.is_some() {
         return Err((
             StatusCode::FORBIDDEN,
@@ -464,7 +479,7 @@ async fn organization(
         url
     };
     drop(pending);
-    if app.desktop {
+    if app.desktop && open_default {
         // Only the explicit Open default browser button requests this handoff.
         let opened = tokio::process::Command::new("/usr/bin/open")
             .arg(&url)
@@ -639,6 +654,7 @@ fn routes(app: App) -> Router {
         .route("/api/projects/checks/{mode}", post(projects::access))
         .route("/api/projects/computers", post(projects::computers))
         .route("/api/organizations/{name}", post(organization))
+        .route("/api/organizations/{name}/link", post(organization_link))
         .route("/api/organizations/{name}/load", post(load_organization))
         .route("/api/ubuntu-worker", get(download_worker))
         .route("/api/computers", get(networks).post(change))

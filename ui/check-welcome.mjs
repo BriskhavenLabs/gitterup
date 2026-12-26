@@ -14,6 +14,8 @@ try{
     const page=await browser.newPage({viewport:{width,height:780}})
     page.setDefaultTimeout(6000)
     const calls=[]
+    const exampleLink='http://127.0.0.1:12345/'+'a'.repeat(32)
+    let pendingLink=false
     let interrupted=false
     let attempts=0
     await page.exposeFunction('desktop',async (name,{action,org})=>{
@@ -27,6 +29,13 @@ try{
       if(action==='inspect'&&interrupted)return {cleanupPending:true,system:'Apple Silicon Mac',cores:8,memory:16,free:2,virtualization:true,template:false,lima:true,issue:'Free more space'}
       if(action==='inspect')return {system:'Apple Silicon Mac',cores:8,memory:16,free:calls.length===1?9:80,virtualization:true,template:false,lima:false,brew:true,issue:calls.length===1?'Free more space':null}
       if(action==='prepare'||action==='manage_only')return {connected:false,registered:false}
+      if(action==='connect_link'){
+        assert.equal(org,'example')
+        pendingLink=true
+        return {url:exampleLink}
+      }
+      if(action==='cancel_connect'){pendingLink=false;return null}
+      if(action==='connected'&&pendingLink)return {connected:false,running:true}
       if(action==='connect')assert.equal(org,'example')
       if(action==='connected')return {connected:true,running:false}
       return null
@@ -56,6 +65,28 @@ try{
     await button('Start at login and open').click()
     await page.getByRole('status').waitFor()
     assert.deepEqual(calls,['inspect','inspect','prepare','connect','connected','start'])
+    calls.length=0
+    await page.goto(server.resolvedUrls.local[0]+'?welcome&profile')
+    await page.getByText('Advanced setup').click()
+    await button('Manage other computers only').click()
+    await button('Organization').click()
+    assert.ok(await button('Use another browser').isDisabled())
+    await page.getByLabel('Organization name').fill('example')
+    await button('Use another browser').click()
+    await verify('Copy setup link')
+    assert.equal(await page.getByLabel('Private setup link').count(),0)
+    await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async value=>{window.copied=value}}}))
+    await button('Copy setup link').click()
+    await button('Link copied').waitFor()
+    assert.equal(await page.evaluate(()=>window.copied),exampleLink)
+    await page.evaluate(()=>navigator.clipboard.writeText=async()=>{throw Error('Clipboard disabled')})
+    await button('Link copied').click()
+    assert.equal(await page.getByLabel('Private setup link').inputValue(),exampleLink)
+    await verify('Try again')
+    await button('Try again').click()
+    await verify('Open default browser')
+    assert.equal(await page.getByLabel('Private setup link').count(),0)
+    assert.deepEqual(calls.filter(c=>c!=='connected'),['manage_only','connect_link','cancel_connect'])
     calls.length=0
     interrupted=true
     await page.goto(server.resolvedUrls.local[0]+'?welcome&cleanup')

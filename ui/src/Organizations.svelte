@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SetupLink from './SetupLink.svelte'
   import {ArrowUpRight, Plus, X} from '@lucide/svelte'
 
   let {projects, desktop, online, connect, choose, compose}:{
@@ -6,7 +7,7 @@
     projects:string[]
     desktop:boolean
     online:boolean
-    connect:(org:string)=>Promise<{url?:string;opened?:boolean}>
+    connect:(org:string,linkOnly:boolean)=>Promise<{url?:string;opened?:boolean}>
     choose:(project:string)=>void
   }=$props()
   let expanded=$state(false)
@@ -28,7 +29,7 @@
   let error=$state('')
   const added=$derived(waiting ? projects.find(name=>name.split('/')[0].toLowerCase()===waiting.toLowerCase()) : undefined)
 
-  async function start(){
+  async function start(linkOnly=false){
     const name=org.trim()
     if(!/^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i.test(name)){
       error='Use the organization name only, without a link.'
@@ -46,7 +47,7 @@
     }
     busy=true;error='';link=''
     try{
-      const result=await connect(name)
+      const result=await connect(name,linkOnly)
       waiting=name
       link=result.url||''
     }catch(e){error=(e as Error).message}finally{busy=false}
@@ -68,14 +69,19 @@
       {:else}
         <p>Choose trusted private projects to share with this manager. Everyone using this dashboard can manage access and run checks.</p>
         <form onsubmit={e=>{e.preventDefault();start()}}>
-          <label>Organization name<input bind:value={org} oninput={()=>{if(compose){waiting='';error='';copied=false}}} disabled={busy} placeholder="example" maxlength="39" autocomplete="off" /></label>
+          <label>Organization name<input bind:value={org} oninput={()=>{waiting='';error='';copied=false;link=''}} disabled={busy} placeholder="example" maxlength="39" autocomplete="off" /></label>
           <button disabled={busy||!online||!org.trim()}>{compose?'Show setup command':desktop?'Open default browser':'Prepare private link'}</button>
+          {#if desktop&&!compose}
+            <button type="button" disabled={busy||!online||!org.trim()} onclick={()=>start(true)}>Use another browser</button>
+          {/if}
         </form>
         {#if compose && waiting}
           <p>On the computer running Docker, open a terminal in your GitterUp folder. Run this command and open the private link it prints within ten minutes. Current builds can continue.</p>
           <code>{command}</code>
           <button onclick={copyCommand}>{copied?'Copied':'Copy command'}</button>
           <p>After setup, your projects will appear here.</p>
+        {:else if link && desktop}
+          {#key link}<SetupLink url={link}/>{/key}
         {:else if link}
           <a href={link} target="_blank" rel="noopener noreferrer">Continue setup for {waiting} <ArrowUpRight size={16}/></a>
         {/if}

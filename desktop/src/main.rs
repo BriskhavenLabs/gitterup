@@ -464,7 +464,11 @@ impl Setup {
                     json!({"worker":dir.join("worker-link.json").is_file(),"connected":dir.join("project.json").is_file(),"registered":dir.join("app.json").is_file()}),
                 )
             }
-            "connect" => {
+            "cancel_connect" => {
+                self.stop();
+                Ok(Value::Null)
+            }
+            "connect" | "connect_link" => {
                 ensure!(
                     self.manager_role.is_some(),
                     "Choose how to use this Mac first."
@@ -494,6 +498,9 @@ impl Setup {
                 reader.read_line(&mut line)?;
                 let url = local(&line, true)
                     .context("Couldn’t start setup. Close other setup windows and retry.")?;
+                if action == "connect_link" {
+                    return Ok(json!({"url":url.as_str()}));
+                }
                 // The owner clicked the button naming the browser handoff.
                 ensure!(
                     Command::new("/usr/bin/open")
@@ -621,6 +628,49 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "Runs a temporary setup server using a built manager"]
+    fn private_setup_stays_local_and_can_be_cancelled() {
+        use std::io::Read;
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/debug/gitterup");
+        let dir = std::env::temp_dir().join(format!("gu-profile-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let mut setup = Setup {
+            manager_role: Some(Role::ManagerOnly),
+            child: None,
+        };
+        for org in [None, Some("example".to_string())] {
+            let result = setup
+                .action("connect_link", org.clone(), None, &dir, &source)
+                .unwrap();
+            let url = local(result["url"].as_str().unwrap(), true).unwrap();
+            let port = url.port().unwrap();
+            let mut socket = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            write!(
+                socket,
+                "GET {} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n",
+                url.path()
+            )
+            .unwrap();
+            let mut body = String::new();
+            socket.read_to_string(&mut body).unwrap();
+            assert!(body.starts_with("HTTP/1.1 200"));
+            assert_eq!(
+                body.contains("organizations/example/settings/apps/new"),
+                org.is_some()
+            );
+            setup
+                .action("cancel_connect", None, None, &dir, &source)
+                .unwrap();
+            assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+            assert!(!dir.join("app.json").exists() && !dir.join("project.json").exists());
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn only_expected_local_links() {
         let key = "a".repeat(32);

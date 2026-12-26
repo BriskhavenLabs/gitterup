@@ -1,14 +1,16 @@
 /**
  * Verify two saved organizations with two real dashboard tabs at phone
  * width. Uses a temporary database and fictional registrations. No GitHub calls.
+ * Pass --profile on macOS to verify private links from a desktop manager.
  * Exit nonzero on a scope, authorization, status stream or layout mismatch.
  */
 import assert from 'node:assert/strict'
 import {spawn,execFileSync} from 'node:child_process'
 import {once} from 'node:events'
-import {mkdir,mkdtemp,writeFile,rm} from 'node:fs/promises'
+import {mkdir,mkdtemp,readFile,writeFile,rm} from 'node:fs/promises'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
+import {setTimeout as delay} from 'node:timers/promises'
 import {chromium} from 'playwright'
 
 const root=await mkdtemp(join(tmpdir(),'gu-projects-'))
@@ -21,11 +23,21 @@ const extra=join(root,'organizations','another')
 await mkdir(extra,{recursive:true})
 const third='another/Alpha'
 await writeFile(join(extra,'project.json'),JSON.stringify({app:{id:2,slug:'other',owner:{login:'another'}},installation:2,project:third,ids:{[third]:33}}))
-const service=spawn('../target/debug/gitterup',['--data',root,'serve','--port','0'],{env})
+const desktop=process.argv.includes('--profile')
+const service=spawn('../target/debug/gitterup',['--data',root,'serve','--port','0',...(desktop?['--desktop']:[])],{env})
 let browser
 try {
+  async function dashboard(){
+    if(!desktop)return once(service.stdout,'data').then(([chunk])=>String(chunk).trim())
+    for(let i=0;i<100&&service.exitCode===null;i++){
+      try{return await readFile(join(root,'dashboard.url'),'utf8')}
+      catch(e){if(e.code!=='ENOENT')throw e}
+      await delay(100)
+    }
+    throw Error('No desktop dashboard')
+  }
   const url=await Promise.race([
-    once(service.stdout,'data').then(([chunk])=>String(chunk).trim()),
+    dashboard(),
     once(service,'exit').then(()=>{throw Error('Manager stopped')})
   ])
   const {origin,hash}=new URL(url)
@@ -218,8 +230,8 @@ try {
   await first.locator('.eyebrow b').getByText('Alpha').waitFor()
   await first.getByText('Manager connected').waitFor()
   if(process.platform==='darwin'){
-    assert.equal((await request('organizations/ANOTHER?project='+a,'POST')).status,409)
-    assert.equal((await request('organizations/bad_name?project='+a,'POST')).status,409)
+    assert.equal((await request('organizations/ANOTHER/link?project='+a,'POST')).status,409)
+    assert.equal((await request('organizations/bad_name/link?project='+a,'POST')).status,409)
     const projects=[{name:'example/new',id:'44'}]
     await first.route('**/api/projects/available?*',r=>r.fulfill({json:projects}))
     let attempts=0
@@ -238,10 +250,24 @@ try {
     await button(first,'Close project settings').click()
     await button(first,'Add organization').click()
     await first.getByLabel('Organization name').fill('third')
-    await button(first,'Prepare private link').click()
-    const link=first.getByRole('link',{name:'Continue setup for third'})
-    await link.waitFor()
-    const setup=new URL(await link.getAttribute('href'))
+    let setup
+    if(desktop){
+      // Never invoke the default browser in this trial.
+      await first.route('**/api/organizations/third?*',r=>r.abort())
+      await first.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async value=>{window.copied=value}}}))
+      await button(first,'Use another browser').click()
+      await button(first,'Copy setup link').click()
+      await button(first,'Link copied').waitFor()
+      setup=new URL(await first.evaluate(()=>window.copied))
+      assert.equal((await request('organizations/fourth/link?project='+a,'POST')).status,409)
+      await first.getByLabel('Organization name').fill('fourth')
+      assert.equal(await button(first,'Link copied').count(),0)
+    }else{
+      await button(first,'Prepare private link').click()
+      const link=first.getByRole('link',{name:'Continue setup for third'})
+      await link.waitFor()
+      setup=new URL(await link.getAttribute('href'))
+    }
     assert.equal(setup.hostname,'127.0.0.1')
     assert.equal(setup.search,'')
     const local=await fetch(setup)
@@ -253,6 +279,6 @@ try {
   console.log('Two organizations passed · activity, search, waiting, separate history and access controls')
 }finally{
   await browser?.close()
-  if(service.exitCode===null){service.kill();await once(service,'exit')}
+  if(service.exitCode===null && service.signalCode===null){service.kill();await once(service,'exit')}
   await rm(root,{recursive:true,force:true})
 }

@@ -2,6 +2,7 @@
   import {onMount} from 'svelte'
   import {invoke} from '@tauri-apps/api/core'
   import {ArrowUp, ArrowUpRight, Check, LoaderCircle, CircleAlert, Monitor} from '@lucide/svelte'
+  import SetupLink from './SetupLink.svelte'
   import Machine from './Machine.svelte'
 
   type Report={cleanupPending?:boolean;system:string;cores:number;memory:number;free:number;virtualization:boolean;lima:boolean;template:boolean;issue:string|null}
@@ -23,6 +24,8 @@
   let busy=$state('')
   let error=$state('')
   let timer:number
+  let session=0
+  let setupLink=$state('')
   const stages=$derived(['This Mac',joining?'Pair':'GitHub','Finish'])
   const index=$derived(['start','worker','joined'].includes(step)?2:['connect','waiting','enroll','approval'].includes(step)?1:0)
   const title=$derived(step==='update'?'Update this Mac?':step==='enroll'?'Join your manager':step==='approval'?'Check the other Mac':step==='worker'?'Start this worker':step==='joined'?'Worker started':step==='welcome'?'Welcome to GitterUp':step==='inspect'?report?.cleanupPending?'Finish interrupted setup':report?.issue?'One thing to fix':'Prepare this Mac':step==='connect'?'Connect GitHub':step==='waiting'?'Choose your project':'Ready to open')
@@ -55,13 +58,15 @@
       step=result.worker?'worker':result.connected?'start':joining?'enroll':'connect';busy=''
     }catch(e){failure(e)}
   }
-  async function poll(){
+  async function poll(id:number){
+    if(id!==session)return
     try{
       const result=await send<{connected:boolean;running:boolean}>('connected')
-      if(result.connected){step='start';return}
-      if(!result.running){step='connect';error='The connection closed. Start again to continue.';return}
-      timer=window.setTimeout(poll,1500)
-    }catch(e){step='connect';failure(e)}
+      if(id!==session)return
+      if(result.connected){setupLink='';step='start';return}
+      if(!result.running){setupLink='';step='connect';error='The connection closed. Start again to continue.';return}
+      timer=window.setTimeout(()=>poll(id),1500)
+    }catch(e){if(id===session){setupLink='';step='connect';failure(e)}}
   }
   async function enroll(){
     error='';busy='Looking for the manager'
@@ -93,11 +98,21 @@
     busy='Starting the worker';error=''
     try{await send('start_worker');busy='';step='joined'}catch(e){failure(e)}
   }
-  async function connect(){
-    busy='Opening your default browser';error=''
+  async function retryConnection(){
+    session++
+    clearTimeout(timer)
+    setupLink=''
+    busy='Closing the private link';error=''
+    try{await send('cancel_connect');step='connect';busy=''}catch(e){failure(e)}
+  }
+  async function connect(linkOnly=false){
+    if(busy)return
+    busy=linkOnly?'Preparing a private link':'Opening your default browser';error=''
+    const id=++session
     try{
-      await send('connect',organization&&!registered?org.trim():null)
-      step='waiting';busy='';timer=window.setTimeout(poll,1000)
+      const result=await send<{url:string}|null>(linkOnly?'connect_link':'connect',organization&&!registered?org.trim():null)
+      setupLink=result?.url||''
+      step='waiting';busy='';timer=window.setTimeout(()=>poll(id),1000)
     }catch(e){failure(e)}
   }
   async function open(action:string){
@@ -211,11 +226,13 @@
           {/if}
         {/if}
         <p class="hint">GitHub groups temporary computer registration under repository administration. Choose only a trusted test project. The private key stays in Keychain.</p>
-        <button disabled={!!busy||organization&&!org.trim()} onclick={connect}>Open default browser <ArrowUpRight size={18}/></button>
+        <button disabled={!!busy||organization&&!org.trim()} onclick={()=>connect()}>Open default browser <ArrowUpRight size={18}/></button>
+        <button class="quiet" disabled={!!busy||organization&&!org.trim()} onclick={()=>connect(true)}>Use another browser</button>
       {:else if step==='waiting'}
+        {#if setupLink}<SetupLink url={setupLink}/>{/if}
         <p>Finish connecting GitHub in your browser. Return here after you’ve chosen a private project.</p>
         <p class="hint">The link expires in ten minutes. If your organization needs approval, you can finish later.</p>
-        <button class="quiet" onclick={()=>{clearTimeout(timer);step='connect'}}>Try again</button>
+        <button class="quiet" disabled={!!busy} onclick={retryConnection}>Try again</button>
       {:else if step==='start'}
         <p>GitterUp will start at login and keep checks running when you close the window. The dashboard stays on this Mac.</p>
         {#if managerOnly}
