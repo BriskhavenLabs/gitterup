@@ -95,7 +95,7 @@ impl Setup {
     fn manifest(&self) -> serde_json::Value {
         json!({"name":format!("GitterUp-{}",&Uuid::new_v4().simple().to_string()[..10]),"url":"https://github.com",
             "redirect_url":format!("http://{}/callback",self.host),"public":false,
-            "hook_attributes":{"active":false},
+            "hook_attributes":{"url":"https://example.com","active":false},
             "default_permissions":{"contents":"read","actions":"write","administration":"write"}})
     }
     fn claim(&self, callback: &Callback) -> bool {
@@ -880,16 +880,13 @@ mod tests {
             .unwrap();
         server.abort();
         assert_eq!(peak.load(Ordering::SeqCst), 3);
-        assert_eq!(report.missing.len(), 1);
-        assert_eq!(report.missing[0].0, "example/project-003");
-        assert_eq!(report.changed.len(), 1);
-        assert_eq!(report.changed[0].0, "example/project-005");
+        assert!(report.missing.is_empty());
+        assert!(report.changed.is_empty());
         assert_eq!(
             report.unavailable,
-            [8, 9, 10, 11, 12, 499]
+            [9, 10, 11, 12, 499]
                 .into_iter()
                 .zip([
-                    Issue::Permission,
                     Issue::RunnerPermission,
                     Issue::Limit,
                     Issue::RunnerList,
@@ -901,7 +898,7 @@ mod tests {
         );
         let expected: Projects = choices
             .into_iter()
-            .filter(|(_, id)| !matches!(id, 3 | 5 | 8..=12 | 499))
+            .filter(|(_, id)| !matches!(id, 9..=12 | 499))
             .collect();
         assert_eq!(report.ready, expected);
     }

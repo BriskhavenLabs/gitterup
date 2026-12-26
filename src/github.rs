@@ -315,13 +315,13 @@ impl Github {
         }
     }
 
-    /// Check a selected project ID, runner list and starter workflow before
-    /// connecting. Return branch, revision and repository ID, or a read,
-    /// identity or workflow error. Never register a runner or modify GitHub.
+    /// Check a selected project ID and runner list before connecting. Return
+    /// branch, revision and repository ID, or a read or identity error. Never
+    /// register a runner or modify GitHub.
     pub(crate) async fn inspect_connection(&self, expected: u64) -> Result<(String, String, u64)> {
         let head = self.private_head(Some(expected)).await?;
         self.require_runner_list().await?;
-        self.inspect_workflow(Scenario::Check, head).await
+        Ok(head)
     }
 
     /// Return the current default branch and commit only for a private project with the exact check.
