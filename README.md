@@ -468,7 +468,7 @@ Run `node check-pairing.mjs --occupied` to test the address instructions when an
 
 ## Share one-time checks across paired workers
 
-1. Allow a primary worker for the project. In **Manage computer**, choose a different paired computer you trust with the same code and select **Allow one-time checks**. This permission stays until you remove it. Queued and automatic checks keep their existing settings.
+1. Allow a primary worker for the project. In **Manage computer**, choose a different paired computer you trust with the same code and select **Allow one-time checks**. This permission stays until you remove it. Existing requests and automatic checks keep their settings.
 2. Select a specific worker under **Run on**, or choose **Run check on a free worker**. For project tests choose **Test project on a free worker**. Each click starts a separate check. The manager tries the primary worker first, then the extra workers. It skips offline, paused, occupied or undersized computers. If none is ready, nothing is queued.
 3. Follow the chosen computer on the dashboard. Use **Run on** to switch between running checks. Once cleanup finishes, choose **Remove one-time access** in **Manage computer** to revoke that worker’s permission.
 
@@ -488,7 +488,9 @@ This action leaves automatic checks unchanged. Use the main button to run only o
 
 If a paired computer restarts just as a check begins, the manager waits up to 15 seconds for it to answer before creating a build machine. Only this connection check is retried. Once preparation begins, losing the connection requires cleanup before another check can run.
 
-If a computer is busy, paused or offline, choose **Queue project tests** or **Queue machine check**. By default, the request waits for the computer selected under **Run on**. If both computers are allowed, select **Allow either computer for this check** to let the first available one take it. This choice applies only to this request. A dashboard-only installation uses its paired worker. There is room for one waiting request per project. It survives a window close or manager restart and needs no running guest while it waits.
+If a computer is busy, paused or offline, choose **Queue project tests** or **Queue machine check**. By default, a request on the primary worker or this computer waits for that computer. If both computers are allowed, select **Allow either computer for this check** to let the first available one take it. This choice applies only to this request. A dashboard-only installation requires paired workers. There is room for one waiting request per project. It survives a window close or manager restart and needs no running guest while it waits.
+
+With extra workers allowed, choose **Use the first free paired worker**. When viewing an extra worker, choose **Queue on first free worker**. Check the names before submitting. The manager saves this list with the revision and never adds another computer to that request. Removing one of those workers’ permissions cancels the request. The manager itself is excluded.
 
 Choose **Cancel request** to remove it before it starts. Turning off checks for the project also clears the request. If the pairing changes, cancel the old request and choose again. If the default branch, repository identity or commit changes before the check starts, the check stops. Review the latest code before starting a new check. Look for **Queued here** in recent checks after a computer takes the job.
 
@@ -501,7 +503,7 @@ gitterup --selected example/widgets queue add project --on paired
 gitterup --selected example/widgets queue show
 ```
 
-Choose `check` instead of `project` for a machine check. The required `--on` choice accepts `local`, `paired`, `either` or the permitted paired ID from `machines list`. Choose `either` only if both computers may run this code.
+Choose `check` instead of `project` for a machine check. The required `--on` choice accepts `local`, `paired`, `either`, `available` or the primary paired ID from `machines list`. Choose `available` to queue on the first free paired worker from the currently allowed list. Choose `either` only if both the primary worker and the local computer may run this code.
 
 `queue show` displays the waiting time, revision, request ID and computer status. For example, an offline computer needs to reconnect. An idle computer may be waiting for the next scheduling pass. To withdraw a waiting request, replace `REQUEST_ID` below with its full ID.
 

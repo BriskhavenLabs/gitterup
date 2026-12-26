@@ -11,6 +11,9 @@ pub(crate) struct Waiting {
     id: Uuid,
     scenario: Scenario,
     worker: Option<Uuid>,
+    // Keep legacy request bytes stable for the atomic compare-and-delete.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    extras: Vec<Uuid>,
     local: bool,
     branch: String,
     sha: String,
@@ -41,9 +44,10 @@ impl Manager {
         scenario: Scenario,
         local: bool,
         worker: Option<Uuid>,
+        extras: Vec<Uuid>,
     ) -> Result<Waiting> {
         self.require_checks()?;
-        self.require_allowed(local, worker)?;
+        self.require_queue_targets(local, worker, &extras)?;
         ensure!(
             self.waiting()?.is_none(),
             "A check is already waiting for this project."
@@ -57,6 +61,7 @@ impl Manager {
             scenario,
             local,
             worker,
+            extras,
             branch,
             sha,
             repo,
@@ -66,10 +71,28 @@ impl Manager {
         Ok(item)
     }
 
+    // Compare the complete displayed set before inspection and again under
+    // the reservation lock. An existing request never inherits later grants.
+    fn require_queue_targets(
+        &self,
+        local: bool,
+        worker: Option<Uuid>,
+        extras: &[Uuid],
+    ) -> Result<()> {
+        self.require_allowed(local, worker)?;
+        if !extras.is_empty() {
+            ensure!(
+                !local && worker.is_some() && extras == self.additional()?,
+                "The allowed workers changed. Review the computers before queuing."
+            );
+        }
+        Ok(())
+    }
+
     fn store_waiting(&self, item: &Waiting) -> Result<()> {
         let _lock = self.active.lock().unwrap();
         self.require_checks()?;
-        self.require_allowed(item.local, item.worker)?;
+        self.require_queue_targets(item.local, item.worker, &item.extras)?;
         ensure!(
             !item.local || !self.manager_only,
             "Choose the paired computer."
@@ -101,34 +124,56 @@ impl Manager {
         Ok(())
     }
 
+    // Selection is a hint. Reservation rechecks the chosen worker and promotion
+    // rechecks the original request under the lock before either write commits.
+    fn waiting_target(&self, item: &Waiting) -> Result<Option<Target>> {
+        let free = |id: Option<Uuid>| -> Result<bool> {
+            Ok(!self.is_paused(id)?
+                && !self.occupancy()?.contains_key(&computer_key(id))
+                && !self.active.lock().unwrap().contains_key(&id))
+        };
+        let mut target = None;
+        if let Some(primary) = item.worker {
+            let approved = self.additional()?;
+            if self.allowed()?.worker != Some(primary)
+                || item.extras.iter().any(|id| !approved.contains(id))
+            {
+                return Ok(None);
+            }
+            for id in std::iter::once(primary).chain(item.extras.iter().copied()) {
+                if free(Some(id))?
+                    && self
+                        .paired(id)?
+                        .capacity()
+                        .is_some_and(|info| info.available())
+                {
+                    target = Some(Target::Worker(id));
+                    break;
+                }
+            }
+        }
+        if target.is_none()
+            && item.local
+            && !self.manager_only
+            && free(None)?
+            && Capacity::current(false).available()
+        {
+            target = Some(Target::Local);
+        }
+        Ok(target)
+    }
+
     /// Reserve an eligible computer for one pending request. Return false when no
     /// slot is available. Report errors before starting any external work.
     pub(crate) fn run_waiting(&self) -> Result<bool> {
         let Some(item) = self.waiting()? else {
             return Ok(false);
         };
-        let free = |id: Option<Uuid>| -> Result<bool> {
-            Ok(!self.is_paused(id)?
-                && !self.occupancy()?.contains_key(&computer_key(id))
-                && !self.active.lock().unwrap().contains_key(&id))
-        };
-        let mut remote = false;
-        if let Some(id) = item.worker {
-            let Ok(pair) = self.paired(id) else {
-                return Ok(false);
-            };
-            remote = free(Some(id))? && pair.capacity().is_some_and(|info| info.available());
-        }
-        if !remote
-            && !(item.local
-                && !self.manager_only
-                && free(None)?
-                && Capacity::current(false).available())
-        {
+        let target = self.waiting_target(&item)?;
+        let Some(target) = target else {
             return Ok(false);
-        }
-        let (job, rx) =
-            self.reserve_request(item.scenario, Target::fixed(remote), None, Some(&item))?;
+        };
+        let (job, rx) = self.reserve_request(item.scenario, target, None, Some(&item))?;
         let manager = self.clone();
         tokio::spawn(async move {
             if let Err(error) = manager.drive(job, rx).await {
@@ -141,13 +186,20 @@ impl Manager {
     /// Transfer one request to history under the existing reservation lock.
     /// Reject stale requests and unapproved computers. Roll back both writes on failure.
     pub(super) fn promote(&self, item: &Waiting, job: &mut Job) -> Result<()> {
-        if let Some(id) = item.worker {
-            self.paired(id)?;
+        self.require_allowed(item.local, item.worker)?;
+        if !item.extras.is_empty() {
+            let approved = self.additional()?;
+            ensure!(
+                !item.local
+                    && item.worker.is_some()
+                    && item.extras.iter().all(|id| approved.contains(id)),
+                "The queued workers changed."
+            );
         }
         ensure!(
             item.scenario == job.scenario
                 && match job.worker_id {
-                    Some(id) => item.worker == Some(id),
+                    Some(id) => item.worker == Some(id) || item.extras.contains(&id),
                     None => item.local && !self.manager_only,
                 },
             "The queued computer changed."
@@ -184,12 +236,105 @@ mod tests {
             id: Uuid::new_v4(),
             scenario: Scenario::Project,
             worker: None,
+            extras: vec![],
             local: true,
             branch: "main".into(),
             sha: "abc".into(),
             repo: 12,
             requested: now(),
         }
+    }
+
+    #[test]
+    fn a_queued_pool_survives_restart_without_gaining_new_workers() {
+        let path = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let mut m = fixture();
+        m.manager_only = true;
+        m.db = crate::database(&path).unwrap();
+        let primary = m.computers.add_ready_worker();
+        let second = m.computers.add_ready_worker();
+        let third = m.computers.add_ready_worker();
+        m.set_allowed(crate::placement::Allowed {
+            local: false,
+            worker: Some(primary),
+        })
+        .unwrap();
+        let item = Waiting {
+            local: false,
+            worker: Some(primary),
+            extras: vec![second],
+            ..request()
+        };
+        assert!(m.store_waiting(&item).is_err());
+        m.change_manual(primary, second, true).unwrap();
+        m.set_paused(&primary.to_string(), true).unwrap();
+        m.set_paused(&second.to_string(), true).unwrap();
+        m.store_waiting(&item).unwrap();
+        m.change_manual(primary, third, true).unwrap();
+        m.db = crate::database(&path).unwrap();
+        let saved = m.waiting().unwrap().unwrap();
+        assert_eq!(saved.id, item.id);
+        assert!(m.waiting_target(&saved).unwrap().is_none());
+        assert!(
+            m.reserve_request(saved.scenario, Target::Worker(third), None, Some(&saved))
+                .is_err()
+        );
+        m.set_paused(&second.to_string(), false).unwrap();
+        let target = m.waiting_target(&saved).unwrap().unwrap();
+        let job = m
+            .reserve_request(saved.scenario, target, None, Some(&saved))
+            .unwrap()
+            .0;
+        assert_eq!(job.worker_id, Some(second));
+        assert_eq!(job.waiting_id, Some(item.id));
+        assert_eq!(job.sha, item.sha);
+        assert!(m.waiting().unwrap().is_none());
+        assert_eq!(m.jobs().unwrap().len(), 1);
+        drop(m);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn revocation_cancels_only_affected_requests_and_cannot_revive_them() {
+        let m = fixture();
+        let primary = m.computers.add_ready_worker();
+        let second = m.computers.add_ready_worker();
+        m.set_allowed(crate::placement::Allowed {
+            local: true,
+            worker: Some(primary),
+        })
+        .unwrap();
+        m.change_manual(primary, second, true).unwrap();
+        let item = Waiting {
+            local: false,
+            worker: Some(primary),
+            extras: vec![second],
+            ..request()
+        };
+        assert!(
+            m.store_waiting(&Waiting {
+                local: true,
+                ..item.clone()
+            })
+            .is_err()
+        );
+        m.store_waiting(&item).unwrap();
+        m.change_manual(primary, second, false).unwrap();
+        m.change_manual(primary, second, true).unwrap();
+        assert!(m.waiting().unwrap().is_none());
+        assert!(
+            m.reserve_request(item.scenario, Target::Worker(second), None, Some(&item))
+                .is_err()
+        );
+        let pinned = Waiting {
+            extras: vec![],
+            ..item
+        };
+        m.store_waiting(&pinned).unwrap();
+        m.change_manual(primary, second, false).unwrap();
+        assert_eq!(m.waiting().unwrap().unwrap().id, pinned.id);
+        assert!(!serde_json::to_string(&pinned).unwrap().contains("extras"));
+        assert!(m.jobs().unwrap().is_empty());
     }
 
     #[test]
@@ -286,7 +431,10 @@ mod tests {
             worker: Some(id),
         })
         .unwrap();
-        let item = m.enqueue(Scenario::Check, false, Some(id)).await.unwrap();
+        let item = m
+            .enqueue(Scenario::Check, false, Some(id), vec![])
+            .await
+            .unwrap();
         assert_eq!(item.sha, "original");
         let (mut job, stop) = m
             .reserve_request(Scenario::Check, Target::Paired, None, Some(&item))

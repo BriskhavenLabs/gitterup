@@ -66,16 +66,27 @@ impl Project {
         // computer can make progress, no intervention is needed.
         let reasons = |request: &Request, missing: &'static str| {
             let mut warnings = Vec::new();
-            if let Some(id) = request.worker {
+            let mut progressing = false;
+            for id in request
+                .worker
+                .into_iter()
+                .chain(request.extras.iter().copied())
+            {
                 let Some(worker) = workers.iter().find(|w| w.id == id) else {
                     return vec![missing];
                 };
                 let Some(reason) =
                     problem(&id.to_string(), worker.online, worker.capacity.as_ref())
                 else {
-                    return Vec::new();
+                    progressing = true;
+                    continue;
                 };
-                warnings.push(reason);
+                if !warnings.contains(&reason) {
+                    warnings.push(reason);
+                }
+            }
+            if progressing {
+                return Vec::new();
             }
             if request.local {
                 let Some(reason) = problem("local", true, local) else {
@@ -124,6 +135,8 @@ impl Project {
 
 #[derive(Serialize)]
 struct Request {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    extras: Vec<Uuid>,
     local: bool,
     worker: Option<Uuid>,
 }
@@ -148,7 +161,7 @@ SELECT p.key, disabled.project IS NOT NULL, json_extract(w.body,'$.warning') IS 
        json_extract(last.body,'$.result'), json_extract(last.body,'$.worker_id'),
        active.name, json_extract(active.body,'$.stage'), json_extract(active.body,'$.cleanup'),
        json_extract(active.body,'$.worker_id'), w.project IS NOT NULL,
-       json_extract(w.body,'$.worker'), json_extract(w.body,'$.either')
+       json_extract(w.body,'$.worker'), json_extract(w.body,'$.either'),json_extract(q.body,'$.extras')
 FROM json_each(?1) p
 LEFT JOIN disabled_projects disabled ON disabled.project=p.value
 LEFT JOIN watches w ON w.project=p.value
@@ -184,6 +197,11 @@ pub(super) fn read(catalog: &[Manager], reservations: &Active) -> anyhow::Result
                 Some(local) => Some(Request {
                     local,
                     worker: worker(4)?,
+                    extras: row
+                        .get::<_, Option<String>>(14)?
+                        .map(|v| serde_json::from_str(&v))
+                        .transpose()?
+                        .unwrap_or_default(),
                 }),
                 None => None,
             };
@@ -202,6 +220,7 @@ pub(super) fn read(catalog: &[Manager], reservations: &Active) -> anyhow::Result
             let automatic = if row.get::<_, bool>(11)? {
                 let worker = worker(12)?;
                 Some(Request {
+                    extras: vec![],
                     local: worker.is_none() || row.get::<_, Option<bool>>(13)?.unwrap_or(false),
                     worker,
                 })
@@ -343,6 +362,7 @@ mod tests {
             let mut projects = read(std::slice::from_ref(&m), &m.active).unwrap();
             let p = &mut projects[0];
             p.waiting = Some(Request {
+                extras: vec![],
                 local,
                 worker: Some(id),
             });
@@ -432,6 +452,32 @@ mod tests {
         let updated = read(&catalog, &m.active).unwrap();
         assert_eq!(updated[0].last.as_ref().unwrap().result, "passed");
         assert!(!updated[0].disabled && updated[1].disabled);
+    }
+
+    #[test]
+    fn a_ready_extra_worker_prevents_a_false_queue_warning() {
+        let m = crate::tests::fixture();
+        let primary = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        m.db.lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO waiting VALUES(?1,?2)",
+                [
+                    m.storage_key(),
+                    json!({"worker":primary,"local":false,"extras":[second]}).to_string(),
+                ],
+            )
+            .unwrap();
+        let workers = [
+            Worker::from(crate::link::Link::reported(primary, false, 30, false)),
+            Worker::from(crate::link::Link::reported(second, true, 30, false)),
+        ];
+        let mut view = read(std::slice::from_ref(&m), &m.active).unwrap();
+        view[0].check_queue(None, &workers, &[], |_| false);
+        assert!(view[0].alerts.is_empty());
+        view[0].check_queue(None, &workers, &[second.to_string()], |_| false);
+        assert_eq!(view[0].alerts.len(), 2);
     }
 
     #[test]

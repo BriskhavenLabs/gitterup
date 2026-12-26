@@ -435,6 +435,23 @@ try {
       await button('Cancel request').click()
       await flexible.check()
     }
+    const extraWorker={...worker,id:'worker-2',name:'Second computer',online:false}
+    state.additional=[extraWorker.id]
+    state.workers=[worker,extraWorker]
+    update()
+    await page.getByLabel('Use the first free paired worker').check()
+    await page.getByText(/Wait for Build Mac or Second computer/).waitFor()
+    await button('Queue project tests').click()
+    await page.getByText('Build Mac · Second computer',{exact:true}).waitFor()
+    assert.deepEqual(state.waiting.extras,[extraWorker.id])
+    assert.equal(state.waiting.local,false)
+    assert.equal(state.waiting.worker,worker.id)
+    await page.getByText(/Second computer is offline/).waitFor()
+    await button('Cancel request').click()
+    await button('Queue project tests').waitFor()
+    delete state.additional
+    delete state.workers
+    update()
     await runOn.selectOption('local')
     assert.ok(!await flexible.isChecked())
     await flexible.check()

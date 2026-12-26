@@ -145,10 +145,22 @@ impl Manager {
                     .any(|j| j.worker_id == Some(worker) && j.cleanup != "clean"),
                 "Finish this check and cleanup before removing access."
             );
-            self.db.lock().unwrap().execute(
+            let mut db = self.db.lock().unwrap();
+            let tx = db.transaction()?;
+            let key = self.storage_key();
+            let id = worker.to_string();
+            tx.execute(
                 "DELETE FROM manual_workers WHERE project=?1 AND worker=?2",
-                params![self.storage_key(), worker.to_string()],
+                params![key, id],
             )?;
+            // Revoking access must also invalidate any saved permission to
+            // run on this computer, even if the operator grants it again.
+            tx.execute(
+                "DELETE FROM waiting WHERE project=?1 AND EXISTS (
+                SELECT 1 FROM json_each(waiting.body,'$.extras') WHERE value=?2)",
+                params![key, id],
+            )?;
+            tx.commit()?;
         }
         Ok(())
     }
@@ -261,7 +273,7 @@ mod tests {
                 .is_err()
         );
         assert!(
-            m.enqueue(Scenario::Check, true, Some(id))
+            m.enqueue(Scenario::Check, true, Some(id), vec![])
                 .await
                 .unwrap_err()
                 .to_string()

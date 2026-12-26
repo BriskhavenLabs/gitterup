@@ -257,6 +257,19 @@ impl Computers {
             })),
         }
     }
+    /// Add an online, idle worker with a new identity to a test registry.
+    /// Return its ID without opening a listener. No recoverable errors.
+    #[cfg(test)]
+    pub(crate) fn add_ready_worker(&self) -> Uuid {
+        let id = Uuid::new_v4();
+        self.state
+            .lock()
+            .unwrap()
+            .workers
+            .push((PathBuf::new(), Link::reported(id, true, 30, false)));
+        id
+    }
+
     /// Reopen the original pairing and additional listeners under root.
     /// Return the registry, or fail if a saved identity cannot be restored.
     pub(crate) async fn restore(root: PathBuf, published: Option<SocketAddrV4>) -> Result<Self> {

@@ -1,4 +1,4 @@
-export type RequestTarget = {local:boolean; worker:string|null}
+export type RequestTarget = {local:boolean; worker:string|null; extras?:string[]}
 export type Summary = {
   name:string
   disabled:boolean
@@ -61,13 +61,17 @@ export function flexibleStatus(data:Computers,id:string):string{
  */
 export function waitReason(request:RequestTarget,data:Computers):string{
   const reasons:string[]=[]
-  const worker=data.workers?.find(w=>w.id===request.worker)??data.worker
-  if(request.worker && request.worker!==worker?.id)return 'The paired computer changed. Cancel this request and choose again.'
   const check=(reason:string)=>{
     if(reason)reasons.push(reason)
     return !reason
   }
-  const paired=request.worker && worker && check(computerProblem(data,worker.id,worker.name,worker.capacity,worker.online))
+  let paired=false
+  for(const id of [request.worker,...(request.extras??[])]){
+    if(!id)continue
+    const worker=data.workers?.find(w=>w.id===id)??data.worker
+    if(worker?.id!==id)return 'The paired computer changed. Cancel this request and choose again.'
+    if(check(computerProblem(data,worker.id,worker.name,worker.capacity,worker.online)))paired=true
+  }
   const local=request.local && !data.managerOnly && check(computerProblem(data,'local','This computer',data.localCapacity))
   if(paired||local)return 'Waiting for the manager to assign a computer.'
   return reasons.length?reasons.join('. ')+'.':'Review the computers for this request.'

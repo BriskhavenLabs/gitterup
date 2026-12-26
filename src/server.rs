@@ -266,11 +266,13 @@ fn begin(app: App, scenario: Scenario, target: Target) -> Result<Json<Job>, Erro
     });
     Ok(Json(job))
 }
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-struct QueueChoice {
-    local: bool,
-    worker: Option<uuid::Uuid>,
+pub(crate) struct QueueChoice {
+    pub(crate) local: bool,
+    pub(crate) worker: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) extras: Vec<uuid::Uuid>,
 }
 async fn enqueue(
     axum::Extension(app): axum::Extension<App>,
@@ -278,7 +280,12 @@ async fn enqueue(
     Json(choice): Json<QueueChoice>,
 ) -> Result<Json<crate::waiting::Waiting>, Error> {
     app.manager
-        .enqueue(manual_kind(&kind)?, choice.local, choice.worker)
+        .enqueue(
+            manual_kind(&kind)?,
+            choice.local,
+            choice.worker,
+            choice.extras,
+        )
         .await
         .map(Json)
         .map_err(conflict)

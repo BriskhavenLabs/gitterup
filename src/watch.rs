@@ -504,7 +504,7 @@ mod tests {
         );
         assert!(m.watch().unwrap().is_none());
         assert!(
-            m.enqueue(Scenario::Project, false, Some(id))
+            m.enqueue(Scenario::Project, false, Some(id), vec![])
                 .await
                 .err()
                 .unwrap()
@@ -551,7 +551,10 @@ mod tests {
         m.poll(watch, &mut next).await.unwrap();
         assert_eq!(next.ready.unwrap().sha, "fixed");
         assert!(m.watch().unwrap().unwrap().warning.is_none());
-        let waiting = m.enqueue(Scenario::Project, false, Some(id)).await.unwrap();
+        let waiting = m
+            .enqueue(Scenario::Project, false, Some(id), vec![])
+            .await
+            .unwrap();
         assert_eq!(json!(waiting)["sha"], "fixed");
         server.abort();
     }

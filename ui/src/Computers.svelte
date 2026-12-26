@@ -3,7 +3,8 @@
   import { Monitor, Plus, X } from '@lucide/svelte'
   type Invitation={discoverable?:boolean;id?:string;code?:string;address?:string;name?:string;remaining?:number;candidate?:string;failed?:number;message?:string;committing?:boolean}
   type Worker={id:string;name:string;online:boolean;capacity?:{cores:number;free_gib:number;busy:boolean}|null}
-  let {manualAccess,additional=[],ubuntuWorker,project,allowWorker,ready,canWorker,container=false,pairing,worker:current,workers,occupied,busy:currentBusy,token}:{
+  let {waitingExtras,manualAccess,additional=[],ubuntuWorker,project,allowWorker,ready,canWorker,container=false,pairing,worker:current,workers,occupied,busy:currentBusy,token}:{
+    waitingExtras?:string[]
     manualAccess:(id:string,allow:boolean)=>Promise<void>;additional?:string[]
     ubuntuWorker?:string|null;project:string;allowWorker:(id:string)=>Promise<void>;ready:boolean;canWorker:boolean
     workers?:Worker[];occupied?:Record<string,string>;container?:boolean;pairing:Invitation;worker:Worker|null;busy:boolean;token:string
@@ -95,10 +96,11 @@
       <h2>{worker.name}</h2>
       {#if switching && !removing}
         {#if additional.includes(worker.id)}
-          <p>Allowed for one-time checks of <b>{project}</b>. Automatic and queued checks keep their original computers.</p>
+          <p>Allowed for one-time checks of <b>{project}</b>. Automatic checks keep their original computers.</p>
+          {#if waitingExtras?.includes(worker.id)}<p>Removing access will cancel this project’s waiting check.</p>{/if}
           <button disabled={busy||pending||!ready} onclick={()=>allow(worker!.id,false)}>Remove one-time access</button>
         {:else if worker.online}
-          <p>Let {worker.name} read and run code from <b>{project}</b> when you start a check. Keep {current?.name} for automatic and queued checks.</p>
+          <p>Let {worker.name} read and run code from <b>{project}</b> when you start or queue a one-time check. Keep {current?.name} for automatic checks.</p>
           <button disabled={!ready||pending} onclick={()=>allow(worker!.id,true)}>Allow one-time checks</button>
         {/if}
       {/if}

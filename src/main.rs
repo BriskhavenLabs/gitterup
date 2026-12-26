@@ -474,7 +474,9 @@ impl Manager {
         let manual = revision.is_none() && waiting.is_none();
         let chosen = match target {
             Target::Available(primary) if manual => Some(self.free_worker(primary, &lock)?),
-            Target::Worker(id) if manual && self.additional()?.contains(&id) => Some(id),
+            Target::Worker(id) if revision.is_none() && self.additional()?.contains(&id) => {
+                Some(id)
+            }
             _ => {
                 self.require_target(&target)?;
                 match target {

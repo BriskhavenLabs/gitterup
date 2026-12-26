@@ -15,7 +15,7 @@
   import Machine from './Machine.svelte'
 
   type Job = {manager_build?:Build;worker_build?:Build;local_wait?:number|null;github_wait?:number|null;prepare_seconds?:number|null;cleanup_seconds?:number|null;execution_seconds?:number|null;no_cleanup?:boolean;cleanup_help?:string|null;template?:string|null;failed_job?:number|null;waiting_id?:string|null;queued_job?:number|null;worker_id:string|null;automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
-  type Snapshot={additional?:string[];reserved?:string[];ubuntuWorker?:string|null;workers?:import('svelte').ComponentProps<typeof Computers>['workers'];allowed?:{local:boolean;worker:string|null};overview?:Summary[];localCapacity?:Hosts["localCapacity"];image?:import('svelte').ComponentProps<typeof BuildImage>['image']|null;waiting?:{id:string;worker:string|null;local:boolean;sha:string;scenario:string}|null;revision?:number;checksDisabled?:boolean;managerOnly?:boolean;container?:boolean;recovering?:string[];addProject?:boolean;addOrganization?:boolean;desktop?:boolean;paused?:string[];projects?:string[];occupancy?:Record<string,string>;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];lastScan?:number|null;watch:{review_run?:number;either?:boolean;worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
+  type Snapshot={additional?:string[];reserved?:string[];ubuntuWorker?:string|null;workers?:import('svelte').ComponentProps<typeof Computers>['workers'];allowed?:{local:boolean;worker:string|null};overview?:Summary[];localCapacity?:Hosts["localCapacity"];image?:import('svelte').ComponentProps<typeof BuildImage>['image']|null;waiting?:{extras?:string[];id:string;worker:string|null;local:boolean;sha:string;scenario:string}|null;revision?:number;checksDisabled?:boolean;managerOnly?:boolean;container?:boolean;recovering?:string[];addProject?:boolean;addOrganization?:boolean;desktop?:boolean;paused?:string[];projects?:string[];occupancy?:Record<string,string>;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];lastScan?:number|null;watch:{review_run?:number;either?:boolean;worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
   const token=location.hash.slice(1)||sessionStorage.getItem('session')||''
   if(location.hash){sessionStorage.removeItem('project');sessionStorage.setItem('session',token);history.replaceState(null,'',location.pathname)}
   let scope=locationScope()
@@ -191,7 +191,7 @@
   let reviewHost=$state<{id:string;resume:boolean}|null>(null)
   let hostName=$derived(remote?chosen?.name:'This computer')
   let automaticIssue=$derived(data?.overview?.find(item=>item.name===data?.project)?.automaticIssue)
-  let waitingCount=$derived(data?.overview?.filter(p=>p.waiting && (remote?p.waiting.worker===computerId:p.waiting.local)).length)
+  let waitingCount=$derived(data?.overview?.filter(p=>p.waiting && (remote?p.waiting.worker===computerId||p.waiting.extras?.includes(computerId):p.waiting.local)).length)
   let pauseStatus=$derived.by(()=>{
     if(!online||!data?.reserved)return 'Reconnect to the manager to verify that checks have stopped.'
     if(offline)return 'Reconnect the computer so GitterUp can verify that checks have stopped.'
@@ -455,18 +455,21 @@
       {#if otherId && !data.managerOnly && data.paused?.includes(otherId) && (remote?data.waiting.local:data.waiting.worker===otherId)}
         <button class="quiet" disabled={pending} onclick={()=>chooseComputer(otherId!)}>View {remote?'this computer':otherName}</button>
       {/if}
-      {#if !data.waiting.worker || data.waiting.worker===data.worker?.id}
+      {#if data.waiting.extras?.length}
+        <p>Runs once on the first free worker from this list. You can close this window.</p>
+        <p>{[data.waiting.worker,...data.waiting.extras].map(id=>data?.workers?.find(w=>w.id===id)?.name??'Removed computer').join(' · ')}</p>
+      {:else if !data.waiting.worker || data.waiting.worker===data.worker?.id}
         <p>Starts once when {data.waiting.worker?(data.worker?.name+(data.waiting.local?' or this computer':'')):'this computer'} is available. You can close this window.</p>
       {/if}
     </div>
     <button disabled={pending||!online} onclick={cancelWaiting(data.waiting.id)}>Cancel request</button>
   </section>
-{:else if !extra && permitted && !data.checksDisabled && !reviewing && (busy||occupied||paused||offline||limit) && (!data.managerOnly||data.worker)}
-  {#key JSON.stringify([data.project,computerId,data.worker?.id,both,project])}
-    <QueueCheck worker={data.worker} {remote} {both} {project} disabled={pending||!online} submit={queueCheck}/>
+{:else if permitted && !data.checksDisabled && !reviewing && (busy||occupied||paused||offline||limit) && (!data.managerOnly||data.worker)}
+  {#key JSON.stringify([data.project,computerId,data.worker?.id,both,project,data.additional])}
+    <QueueCheck worker={data.worker} {extras} poolOnly={!!extra} {remote} {both} {project} disabled={pending||!online} submit={queueCheck}/>
   {/key}
 {/if}
-{#if data.pairing}<Computers {manualAccess} additional={data.additional} ubuntuWorker={data.ubuntuWorker} project={data.project} {allowWorker} ready={online&&!pending} {canWorker} container={!!data.container} pairing={data.pairing} worker={data.worker} workers={data.workers} occupied={data.occupancy} busy={!!(data.worker && data.occupancy?.[data.worker.id])} {token}/>{/if}
+{#if data.pairing}<Computers waitingExtras={data.waiting?.extras} {manualAccess} additional={data.additional} ubuntuWorker={data.ubuntuWorker} project={data.project} {allowWorker} ready={online&&!pending} {canWorker} container={!!data.container} pairing={data.pairing} worker={data.worker} workers={data.workers} occupied={data.occupancy} busy={!!(data.worker && data.occupancy?.[data.worker.id])} {token}/>{/if}
 {#if data.image}
   <BuildImage free={data.localCapacity?.free_gib} image={data.image} {online} change={async ({action,info})=>{
     await api('image/'+action,'POST',{current:info.current,previous:info.previous})

@@ -1,6 +1,6 @@
 //! Manage saved manual requests without changing automatic checks.
 use super::{Session, Summary, text};
-use crate::placement::Allowed;
+use crate::server::QueueChoice;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use std::{path::Path, time::Duration};
@@ -15,7 +15,7 @@ pub(crate) enum Action {
         /// Use check for a machine check or project to run repository tests.
         #[arg(value_parser=["check","project"])]
         kind: String,
-        /// Allow local, paired, either or one exact ID from machines list.
+        /// Allow local, paired, either, available or one exact ID from machines list.
         #[arg(long)]
         on: String,
     },
@@ -31,9 +31,11 @@ struct Request {
     sha: String,
     local: bool,
     worker: Option<Uuid>,
+    #[serde(default)]
+    extras: Vec<Uuid>,
 }
 
-fn choose(state: &Summary, on: &str) -> Result<Allowed> {
+fn choose(state: &Summary, on: &str) -> Result<QueueChoice> {
     let allowed = state
         .allowed
         .context("Update the manager to check permissions.")?;
@@ -49,12 +51,20 @@ fn choose(state: &Summary, on: &str) -> Result<Allowed> {
             .worker
             .context("Allow a paired computer for this project first.")?;
         ensure!(
-            matches!(on, "paired" | "either") || on == id.to_string(),
-            "Choose local, paired, either or this project's allowed computer ID."
+            matches!(on, "paired" | "either" | "available") || on == id.to_string(),
+            "Choose local, paired, either, available or this project's allowed computer ID."
         );
         Some(id)
     };
-    Ok(Allowed { local, worker })
+    Ok(QueueChoice {
+        local,
+        worker,
+        extras: if on == "available" {
+            state.additional.clone()
+        } else {
+            vec![]
+        },
+    })
 }
 
 // A running job can release space during cleanup. Wait for its next report
@@ -128,7 +138,7 @@ impl Request {
                 progressing = true;
             }
         };
-        if let Some(id) = self.worker {
+        for id in self.worker.into_iter().chain(self.extras.iter().copied()) {
             let Some(w) = state.computers().iter().find(|w| w.id == id.to_string()) else {
                 return (
                     vec![],
@@ -196,7 +206,7 @@ fn describe(state: &Summary, item: &Request) -> Result<String> {
     if item.local {
         lines.push(format!("This computer · {}", state.computer("local", None)));
     }
-    if let Some(id) = item.worker {
+    for id in item.worker.into_iter().chain(item.extras.iter().copied()) {
         let key = id.to_string();
         lines.push(match state.computers().iter().find(|w| w.id == key) {
             Some(worker) => format!(
@@ -252,8 +262,8 @@ pub(crate) async fn run(root: &Path, selected: Option<&str>, action: Action) -> 
         .request(reqwest::Method::POST, &path)
         .query(&[("project", &state.project)])
         .timeout(Duration::from_secs(90));
-    if let Some(value) = body {
-        request = request.json(&value);
+    if let Some(value) = &body {
+        request = request.json(value);
     }
     let response = request
         .send()
@@ -275,7 +285,9 @@ pub(crate) async fn run(root: &Path, selected: Option<&str>, action: Action) -> 
             .await
             .context("Cannot verify request. Check queue show and status --live.")?;
         ensure!(
-            item.local == choice.local && item.worker == choice.worker,
+            item.local == choice.local
+                && item.worker == choice.worker
+                && item.extras == choice.extras,
             "Unexpected computer choice. Check the dashboard."
         );
         println!(
@@ -293,6 +305,28 @@ pub(crate) async fn run(root: &Path, selected: Option<&str>, action: Action) -> 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn available_queues_only_the_displayed_workers_and_reports_all_choices() {
+        let primary = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let state:Summary=serde_json::from_value(json!({
+            "project":"example/site","projects":["example/site"],"managerOnly":true,
+            "checksDisabled":false,"occupancy":{},"paused":[],"jobs":[],"recovering":[],
+            "allowed":{"local":false,"worker":primary},"additional":[second],
+            "workers":[{"id":primary,"name":"First","online":false},{"id":second,"name":"Second","online":true}]
+        })).unwrap();
+        let choice = choose(&state, "available").unwrap();
+        assert!(!choice.local);
+        assert_eq!(choice.worker, Some(primary));
+        assert_eq!(choice.extras, [second]);
+        assert!(choose(&state, "paired").unwrap().extras.is_empty());
+        let request = json!({"id":Uuid::new_v4(),"scenario":"project","requested":100,"sha":"abc","local":false,"worker":primary,"extras":[second]});
+        assert_eq!(
+            brief(&state, &request, 110),
+            ["Project tests · waiting 10s · First or Second"]
+        );
+    }
 
     #[test]
     fn waiting_advice_only_when_all_choices_need_help() {
