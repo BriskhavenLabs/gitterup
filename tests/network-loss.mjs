@@ -2,6 +2,8 @@
  * Run from the repository root with --live, a release build, a prepared image,
  * GH_TOKEN and one authorized private GITTERUP_PROJECT. Uses two temporary
  * profiles on the same host. Interrupts one machine check and runs another.
+ * Add --during-build for a trusted project with tests lasting at least a minute.
+ * This interrupts a running project check and then runs the project again.
  * Exits nonzero on failure and preserves the private profiles for recovery.
  */
 import assert from 'node:assert/strict'
@@ -14,7 +16,9 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {setTimeout as sleep} from 'node:timers/promises'
 
-assert.deepEqual(process.argv.slice(2), ['--live'], 'Pass --live to interrupt a private test run')
+const active=process.argv[3]==='--during-build'
+assert.deepEqual(process.argv.slice(2),active?['--live','--during-build']:['--live'],'Pass --live and optionally --during-build')
+const kind=active?'project':'check'
 const {GH_TOKEN,GITTERUP_PROJECT}=process.env
 assert.ok(GH_TOKEN && /^[\w.-]+\/[\w.-]+$/.test(GITTERUP_PROJECT || ''), 'Provide one test project and credential')
 const bin='target/release/gitterup'
@@ -92,10 +96,39 @@ async function verify(job,expected){
   assert.equal(run.head_sha,job.sha)
   assert.equal(run.run_attempt,1)
   assert.equal(run.conclusion,expected)
+  assert.equal(run.event,'workflow_dispatch')
+  const jobs=await github('/actions/runs/'+run.id+'/attempts/1/jobs')
+  assert.equal(jobs.total_count,1)
+  if(active || expected==='success'){
+    assert.equal(jobs.jobs[0].runner_name,job.name)
+    assert.equal(jobs.jobs[0].runner_id,job.runner_id)
+  }
+  if(active)assert.ok(jobs.jobs[0].steps.some(step=>step.name==='Run project tests'&&step.started_at&&step.conclusion!=='skipped'))
   for(let page=1; ;page++){
     const {runners}=await github('/actions/runners?per_page=100&page='+page)
     assert.ok(!runners.some(item=>item.name===job.name || item.id===job.runner_id),'Test runner still registered')
     if(runners.length<100)break
+  }
+}
+
+// A second dispatch can have a new run ID even when the original has one
+// attempt. Count all matching tickets on each revision after recovery.
+async function verifyDispatches(jobs){
+  for(const sha of new Set(jobs.map(j=>j.sha))){
+    const runs=[]
+    for(let page=1; ;page++){
+      const response=await github('/actions/runs?event=workflow_dispatch&head_sha='+encodeURIComponent(sha)+'&per_page=100&page='+page)
+      assert.ok(response.total_count<=1000,'Too many runs to verify every ticket on this revision')
+      runs.push(...response.workflow_runs)
+      if(runs.length>=response.total_count){
+        assert.equal(new Set(runs.map(r=>r.id)).size,response.total_count)
+        break
+      }
+      assert.equal(response.workflow_runs.length,100,'Incomplete GitHub run list')
+    }
+    for(const job of jobs.filter(j=>j.sha===sha)){
+      assert.deepEqual(runs.filter(r=>r.display_title==='GitterUp '+job.name).map(r=>r.id),[job.run_id])
+    }
   }
 }
 
@@ -127,23 +160,32 @@ try{
     return s.worker?.online && s.worker.id
   },30)
   await api('projects/computers','POST',{previous:(await api()).allowed,next:{local:false,worker:peer}})
-  const first=await api('remote/'+peer+'/check','POST')
+  const first=await api('remote/'+peer+'/'+kind,'POST')
   assert.equal(first.worker_id,peer)
-  await until('prepared machine',async()=>{
+  const started=await until(active?'project tests running':'prepared machine',async()=>{
     const job=(await api()).jobs[0]
+    assert.equal(job.name,first.name)
+    if(active){
+      assert.ok(!job.finished,'Check ended before the project test step was observed')
+      return job.stage==='running' && job.step_name==='Run project tests' && job
+    }
     assert.ok(['checking','preparing','dispatching'].includes(job.stage),'Missed the dispatch window')
-    return job.stage==='dispatching' && job.name===first.name
-  },240)
+    return job.stage==='dispatching' && job
+  },300)
   cut=true
   assert.equal(await readFile(marker,'utf8'),first.name)
   assert.ok(guests().includes(first.name))
-  console.log('Traffic stopped after guest preparation')
+  if(active)assert.ok(started.run_id && started.runner_id)
+  console.log(active?'Traffic stopped during project tests':'Traffic stopped after guest preparation')
   const blocked=await until('worker timeout and isolated cleanup',async()=>{
     const s=await api()
     assert.equal(s.jobs.length,1)
     assert.equal(s.occupancy[peer],s.project)
-    return s.jobs[0].stage==='reconnect' && s
-  },160)
+    assert.equal(s.jobs[0].name,first.name)
+    if(active)assert.equal(s.jobs[0].run_id,started.run_id)
+    assert.notEqual(s.jobs[0].stage,'attention','Runner cleanup needs review')
+    return s.jobs[0].stage==='reconnect' && !existsSync(marker) && s
+  },active?540:160)
   assert.ok(!blocked.worker.online && !existsSync(marker))
   assert.ok(!guests().includes(first.name))
   assert.equal(blocked.jobs[0].result,'error')
@@ -163,11 +205,11 @@ try{
   assert.equal(original.result,'error')
   await verify(original,'cancelled')
   console.log('Reconciled original run',original.run_id)
-  const second=await api('remote/'+peer+'/check','POST')
-  const done=await until('new machine check',async()=>{
+  const second=await api('remote/'+peer+'/'+kind,'POST')
+  const done=await until('new '+kind+' check',async()=>{
     const s=await api()
     return s.jobs[0].finished && !s.occupancy[peer] && s
-  },600)
+  },active?1200:600)
   assert.equal(done.jobs.length,2)
   const last=done.jobs[0]
   assert.equal(last.name,second.name)
@@ -177,17 +219,20 @@ try{
   assert.equal(last.cleanup,'clean')
   assert.ok(!existsSync(marker) && !guests().includes(last.name))
   await verify(last,'success')
+  await verifyDispatches([original,last])
+  assert.deepEqual((await api()).jobs.map(j=>j.name),[last.name,original.name])
   console.log('Fresh check passed after reconnection',last.run_id)
   passed=true
 }finally{
   cut=false
   if(!passed && api){
-    // Restore communication and allow cleanup before stopping the test services.
+    // Discard broken relay connections so a new session can confirm cleanup.
+    closeConnections()
     try{
       await until('safe shutdown',async()=>{
         const s=await api()
         return !Object.keys(s.occupancy).length && !existsSync(marker)
-      },180)
+      },540)
     }catch{console.error('Review cleanup before using this worker again.')}
   }
   for(const child of processes.reverse()){

@@ -291,7 +291,15 @@ cargo build --release --locked
 node tests/network-loss.mjs --live
 ```
 
-This starts a temporary manager and worker on the same host. A local relay drops traffic after the first guest starts. Both services stay running. Expect one interrupted GitHub check and one successful check. The test verifies that the worker removes its guest while isolated, the manager holds its slot until reconnection, and the same worker can take a new job. It checks both results and looks for leftover test runners on GitHub. It leaves your network settings and normal pairing unchanged.
+This starts a temporary manager and worker on the same computer. A local relay stops traffic between them after the first guest starts, before it runs project code. Both services keep running. The relay leaves your network settings, GitHub access and normal pairing unchanged.
+
+To test a disconnect **while project code is running**, use a trusted private test project with both workflows installed and a project test step that runs for at least a minute. Run this separately. It deliberately interrupts real tests and then runs them again. Use disposable test data and keep personal credentials out of the guest.
+
+```sh
+node tests/network-loss.mjs --live --during-build
+```
+
+Each trial expects one cancelled GitHub run and one successful new run. The worker must remove its guest while disconnected. The manager holds the slot until it verifies cleanup after reconnection. GitHub can take several minutes to release a busy runner. The test checks GitHub for duplicate dispatches, retries and leftover test runners. If it fails, it prints the location of the private test profiles. Review cleanup before repeating the trial.
 
 On success the test removes its temporary profiles. On failure it prints the location of the private profiles. Keep these files private. Check for unfinished cleanup and review the test project's runs and runners before trying again.
 
