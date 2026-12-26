@@ -1,6 +1,7 @@
 <script lang="ts">
   import {onMount} from 'svelte'
-  import {ArrowUpRight, ArrowUp, Check, ChevronDown, Clock3, CircleAlert, CircleStop, LoaderCircle, Monitor, ShieldCheck} from '@lucide/svelte'
+  import GitHubLink from './GitHubLink.svelte'
+  import {ArrowUp, Check, ChevronDown, Clock3, CircleAlert, CircleStop, LoaderCircle, Monitor, ShieldCheck} from '@lucide/svelte'
   import ServiceBuilds, {type Build} from './ServiceBuilds.svelte'
   import CheckReport from './CheckReport.svelte'
   import Activity from './Activity.svelte'
@@ -393,9 +394,7 @@
         <div class="result-info">
           {#if current.cleanup==='clean'}<span><ShieldCheck size={16}/> {current.no_cleanup?'No cleanup needed':'Cleanup verified'}</span>{/if}
           {#if current.run_id && current.result!=='success'}
-            <a href={runUrl(current)} target="_blank" rel="noreferrer">
-              {current.failed_job?'View failed job':'View GitHub run'} <ArrowUpRight size={15}/>
-            </a>
+            <GitHubLink href={runUrl(current)} label={current.failed_job?'View failed job':'View GitHub run'}/>
           {/if}
         </div>
       {/if}
@@ -522,7 +521,7 @@
         <b>{data.watch.queue?'GitHub queue on':'Automatic checks on'} · {data.watch.computer}</b>
         <p>{watchStatus}</p>
         {#if data.watch.queue && data.watch.review_run && data.watch.warning}
-          <a href={'https://github.com/'+data.project+'/actions/runs/'+data.watch.review_run} target="_blank" rel="noreferrer">Review waiting run on GitHub <ArrowUpRight size={14}/></a>
+          <GitHubLink href={'https://github.com/'+data.project+'/actions/runs/'+data.watch.review_run} label="Review waiting run on GitHub"/>
         {/if}
         {#if data.watch.extras?.length}
           <p>Only the workers listed above can take these automatic checks. Turn off and choose again to change the list.</p>
@@ -596,7 +595,7 @@
         <span>Cleanup · {j.no_cleanup?'Not needed':j.cleanup==='clean'?'Verified':j.stage==='reconnect'?'Waiting to reconnect':j.cleanup==='blocked'?'Needs attention':'Pending'}</span>
         {#if j.template}<span>Image · {j.template}</span>{/if}
         {#if j.sha}<span>Commit · {j.sha.slice(0,8)}</span>{/if}
-        {#if j.run_id}<a href={runUrl(j)} target="_blank" rel="noreferrer">{j.failed_job?'View failed job':'View GitHub run'} <ArrowUpRight size={14}/></a>{/if}
+        {#if j.run_id}<GitHubLink href={runUrl(j)} label={j.failed_job?'View failed job':'View GitHub run'}/>{/if}
         {#if j.result==='failure'}<span>{failureHelp(j)}</span>{/if}
         {#if j.detail}<span>{j.detail}</span>{/if}
         {#if j.manager_build||j.worker_build}
@@ -624,8 +623,7 @@
   .anywhere:hover{background:none;color:#132d25}
   .content .outcome{font-weight:750;color:#233831;margin-bottom:6px}
   .result-info{display:flex;flex-wrap:wrap;gap:8px 20px;font-size:14px;margin-top:12px;color:#40594d}
-  .result-info :is(a,span){display:inline-flex;align-items:center;gap:5px}
-  .result-info a{font-weight:750;text-decoration:underline;text-underline-offset:3px}
+  .result-info span{display:inline-flex;align-items:center;gap:5px}
   .detail span{overflow-wrap:anywhere;min-width:0}
   @media(max-width:660px){.result-info{justify-content:center}}
   .content .preference{font-size:14px;margin-top:4px}

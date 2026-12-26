@@ -14,6 +14,7 @@ try {
   for(const width of [390,1100]){
     const page = await browser.newPage({viewport:{width,height:844}})
     page.setDefaultTimeout(5000)
+    if(width===1100)await page.addInitScript(()=>{window.isTauri=true})
     const project='example/sample'
     const managerBuild={version:'0.1.0-dev',os:'macos',arch:'aarch64',sha256:'a'.repeat(64)}
     const workerBuild={...managerBuild,os:'linux',arch:'x86_64',sha256:'b'.repeat(64)}
@@ -21,7 +22,7 @@ try {
     const worker={id:'worker-1',name:'Build Mac',online:true}
     const state={image,worker,project,platform:'Linux',jobs:[],watch:null}
     const job={worker_id:worker.id,name:'test',worker_name:worker.name,project,scenario:'project',stage:'queued',started:123,finished:null,automatic:true,cleanup:'pending'}
-    let review={state:'missing',source:'sample file',file:'.github/workflows/gitterup-project.yml',editor:'https://github.com/example/sample/new/main'}
+    let review={state:'missing',source:'sample file',file:'.github/workflows/gitterup-project.yml',editor:'https://github.com/example/sample/new/main?filename=.github%2Fworkflows%2Fgitterup-project.yml&value=sample+file'}
     const calls=[]
     let denied=true
     let socket
@@ -172,6 +173,9 @@ try {
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
     assert.equal(await button('Test project').count(),0)
     await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async value=>{window.copiedFile=value}}}))
+    await button('Copy link').click()
+    await button('Link copied').waitFor()
+    assert.equal(await page.evaluate(()=>window.copiedFile),review.editor)
     await button('Copy instructions').click()
     await page.getByText('Copied.',{exact:true}).waitFor()
     assert.equal(await page.evaluate(()=>window.copiedFile),review.source)
@@ -183,6 +187,10 @@ try {
     const existing=page.getByRole('link',{name:'View existing file on GitHub'})
     assert.equal(await existing.getAttribute('href'),review.existing)
     assert.equal(await existing.getAttribute('rel'),'noopener noreferrer')
+    assert.equal(await existing.getAttribute('target'),width===1100?'_self':'_blank')
+    await button('Copy link').click()
+    await button('Link copied').waitFor()
+    assert.equal(await page.evaluate(()=>window.copiedFile),review.existing)
     assert.equal(await page.getByText('Copied.',{exact:true}).count(),0)
     review={state:'tests_missing',message:'Ask the maintainer to add package-lock.json.'}
     await button('Check again').click()
@@ -205,8 +213,14 @@ try {
     await button('Copy instructions').click()
     await page.getByText(/Text selected/).waitFor()
     assert.ok(await instructions.evaluate(el=>el.selectionStart===0&&el.selectionEnd===el.value.length))
+    await button('Copy link').click()
+    const linkField=page.getByLabel('GitHub link',{exact:true})
+    assert.equal(await linkField.inputValue(),'https://github.com/example/sample/new/main?value=apps/site/web')
+    assert.ok(await linkField.evaluate(el=>el.selectionStart===0&&el.selectionEnd===el.value.length))
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
     await folder.selectOption('stale')
     await page.getByText(/The project changed/).waitFor()
+    assert.equal(await linkField.count(),0)
     assert.equal(await page.getByRole('link',{name:'Review on GitHub'}).count(),0)
     review={state:'tests_missing',folders:['web'],options:[{folder:'web',source:'npm test',editor:'https://github.com/example/sample/new/main'}]}
     await button('Check again').click()
@@ -395,6 +409,8 @@ try {
     await hero.getByText('Cleanup verified').waitFor()
     const failed=hero.getByRole('link',{name:'View failed job'})
     assert.equal(await failed.getAttribute('href'),'https://github.com/example/sample/actions/runs/71/job/83')
+    await hero.getByRole('button',{name:'Copy link'}).click()
+    assert.equal(await hero.getByLabel('GitHub link').inputValue(),await failed.getAttribute('href'))
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
     await row.click()
     await page.getByText('Local job time · Unavailable').waitFor()

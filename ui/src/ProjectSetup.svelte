@@ -1,6 +1,6 @@
 <script lang="ts">
   import SetupFile from './SetupFile.svelte'
-  import {ArrowUpRight} from '@lucide/svelte'
+  import GitHubLink from './GitHubLink.svelte'
   type Folder={folder:string;source:string;editor:string}
   let {info,project,retry,choose,online,machine=false}:{
     machine?:boolean
@@ -30,7 +30,7 @@
         <p>This setup installs dependencies and runs the npm tests in <b>{choice.folder}</b> only. Review the project’s code before running it.</p>
         <p>Save these instructions as <code>.gitterup/check.sh</code> on the default branch. You’ll review the change on GitHub before saving. If the editor is empty, copy the text below.</p>
         {#key info}<SetupFile label="Folder test instructions" source={choice.source} rows={4}/>{/key}
-        <a href={choice.editor} rel="noopener noreferrer" target="_blank">Review on GitHub <ArrowUpRight size={16}/></a>
+        <GitHubLink href={choice.editor} label="Review on GitHub" primary/>
       {:else}
         <p>{#if info.selected}<b>{info.selected}</b> · {/if}{info.message}</p>
       {/if}
@@ -45,7 +45,7 @@
       {:else}
         <p>The test file in {project} differs from the one this version expects. {info.message??''} Compare it with the preview before making changes. Your file is untouched.</p>
         {#if info.existing}
-          <a href={info.existing} rel="noopener noreferrer" target="_blank">View existing file on GitHub <ArrowUpRight size={16}/></a>
+          <GitHubLink href={info.existing} label="View existing file on GitHub" primary/>
         {/if}
       {/if}
       {#if machine}
@@ -59,7 +59,7 @@
         {#key info}<SetupFile label="Test file" source={info.source??''} rows={9}/>{/key}
       </details>
       {#if info.editor}
-        <a href={info.editor} rel="noopener noreferrer" target="_blank">Review on GitHub <ArrowUpRight size={16}/></a>
+        <GitHubLink href={info.editor} label="Review on GitHub" primary/>
       {/if}
     {/if}
     <button disabled={!online} onclick={retry}>Check again</button>
@@ -73,7 +73,6 @@
   select{display:block;margin-top:6px;padding:10px;border:1px solid #ccd9ce;border-radius:10px;max-width:100%;font:inherit;background:white}
   details{margin:16px 0}
   summary{cursor:pointer;font-weight:600}
-  a,button{display:inline-flex;align-items:center;gap:6px;font-weight:600;padding:11px 14px;border-radius:12px;margin:5px 10px 0 0}
-  a{background:#183e35;color:white}
+  button{display:inline-flex;align-items:center;gap:6px;font-weight:600;padding:11px 14px;border-radius:12px;margin:5px 10px 0 0}
   button{background:#e3eee7;color:#193d32;cursor:pointer}
 </style>

@@ -30,6 +30,11 @@ try{
     await once(server,'listening')
     return server
   }
+  // A second loopback server must never replace the dashboard. Use a
+  // real click in the Mac window, with no external site or browser launcher.
+  const other=await address()
+  let crossed=false
+  other.on('request',(_,res)=>{crossed=true;res.end('Unexpected navigation')})
   const visit=async server=>{
     const key=randomUUID().replaceAll('-','')
     const link='http://127.0.0.1:'+server.address().port+'/#'+key
@@ -39,7 +44,14 @@ try{
       res.setHeader('Cache-Control','no-store')
       if(req.url==='/ready'){ready=true;res.end();return}
       res.setHeader('Content-Type','text/html')
-      res.end(`<title>Test connection</title><script>if(location.hash==='#${key}')fetch('/ready')</script>`)
+      res.end(`<title>Test connection</title>
+        <a id="link" href="http://127.0.0.1:${other.address().port}/blocked" target="_self" rel="noopener noreferrer">Other origin</a>
+        <script>
+          if(window.isTauri && location.hash==='#${key}'){
+            document.getElementById('link').click()
+            setTimeout(()=>fetch('/ready'),250)
+          }
+        </script>`)
     })
     await writeFile(join(data,'next'),link,{mode:0o600})
     await rename(join(data,'next'),join(data,'dashboard.url'))
@@ -51,6 +63,7 @@ try{
       assert.equal(child.exitCode,null)
       await delay(100)
     }
+    assert.equal(crossed,false,'The dashboard left its local origin')
     assert.ok(ready,'The desktop window did not load the new local session')
   }
   const first=await address()

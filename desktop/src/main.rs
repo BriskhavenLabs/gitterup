@@ -1,4 +1,5 @@
 //! Open the existing dashboard, or guide the owner through a first installation.
+mod github_links;
 mod login;
 mod resume;
 mod ubuntu;
@@ -75,9 +76,10 @@ fn show(app: &tauri::AppHandle, mut url: tauri::Url) -> Result<()> {
         .inner_size(1000., 770.)
         .min_inner_size(380., 560.)
         .on_navigation(move |target| {
-            origin
+            let local = origin
                 .lock()
-                .is_ok_and(|current| target.origin() == *current)
+                .is_ok_and(|current| target.origin() == *current);
+            github_links::navigate(local, target)
         })
         .build()?;
     let app = app.clone();
