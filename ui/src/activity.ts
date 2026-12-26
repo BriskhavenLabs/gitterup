@@ -1,0 +1,51 @@
+export type RequestTarget = {local:boolean; worker:string|null}
+export type Summary = {
+  name:string
+  disabled:boolean
+  warning:boolean
+  waiting:RequestTarget|null
+  last:{result:'passed'|'failed'|'stopped'|'interrupted';worker:string|null}|null
+  work:{worker:string|null;stage:string}[]
+}
+type Capacity={cores:number;free_gib:number;busy:boolean}
+export type Computers={
+  worker:{id:string;name:string;online:boolean;capacity?:Capacity|null}|null
+  localCapacity?:Capacity|null
+  paused?:string[]
+  occupancy?:Record<string,string>
+  managerOnly?:boolean
+}
+
+/**
+ * Describe why a saved request is waiting on its approved computers.
+ * Uses the dashboard snapshot only. Missing capacity means readiness is unknown.
+ * Returns a message without making requests or throwing errors.
+ */
+export function waitReason(request:RequestTarget,data:Computers):string{
+  const reasons:string[]=[]
+  const worker=data.worker
+  if(request.worker && request.worker!==worker?.id)return 'The paired computer changed. Cancel this request and choose again.'
+  function check(id:string,name:string,capacity?:Capacity|null){
+    if(data.paused?.includes(id))reasons.push(name+' is paused')
+    else if(data.occupancy?.[id])reasons.push(name+' is busy with '+data.occupancy[id])
+    else if(id!=='local'&&!worker?.online)reasons.push(name+' is offline')
+    else if(capacity?.busy)reasons.push(name+' is busy')
+    else if(capacity&&capacity.free_gib<15)reasons.push(name+' needs 15 GiB free on the build drive')
+    else if(capacity&&capacity.cores<4)reasons.push(name+' needs four processor cores')
+    else return true
+    return false
+  }
+  const paired=request.worker && worker && check(worker.id,worker.name,worker.capacity)
+  const local=request.local && !data.managerOnly && check('local','This computer',data.localCapacity)
+  if(paired||local)return 'Waiting for the manager to assign a computer.'
+  return reasons.length?reasons.join('. ')+'.':'Review the computers for this request.'
+}
+
+/**
+ * Return whether this project has a failed check, unresolved cleanup, or
+ * automatic check warning. No external state or errors.
+ */
+export function attention(item:Summary):boolean{
+  return item.warning || item.work.some(w=>['blocked','saving','reconnect'].includes(w.stage))
+    || item.last?.result==='failed' || item.last?.result==='interrupted'
+}

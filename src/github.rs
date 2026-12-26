@@ -691,3 +691,38 @@ async fn rejected_app_credentials_retry_reads_once_and_never_replay_writes() {
         ]
     );
 }
+
+#[tokio::test]
+async fn shared_transport_keeps_authorization_on_the_correct_request() {
+    use axum::{Router, http::HeaderMap, routing::get};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut first = Github::new("first/example", "fixture-one".into()).unwrap();
+    let mut second = Github::new("second/example", "fixture-two".into()).unwrap();
+    first.use_test_server(port);
+    second.use_test_server(port);
+    let routes = Router::new()
+        .route(
+            "/one",
+            get(|h: HeaderMap| async move {
+                axum::Json(json!(
+                    h["authorization"] == "Bearer fixture-one" && !h.contains_key("cookie")
+                ))
+            }),
+        )
+        .route(
+            "/two",
+            get(|h: HeaderMap| async move {
+                axum::Json(json!(
+                    h["authorization"] == "Bearer fixture-two" && !h.contains_key("cookie")
+                ))
+            }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    assert_eq!(first.get("/one").await.unwrap(), true);
+    assert_eq!(second.get("/two").await.unwrap(), true);
+    let (one, two) = tokio::join!(first.get("/one"), second.get("/two"));
+    assert_eq!(one.unwrap(), true);
+    assert_eq!(two.unwrap(), true);
+    server.abort();
+}

@@ -1,4 +1,5 @@
 //! Loopback dashboard. The local launcher supplies a random secret in a URL fragment.
+mod overview;
 mod projects;
 use crate::{Job, Manager, Scenario, Target};
 use axum::{
@@ -456,8 +457,13 @@ fn snapshot(app: &App) -> anyhow::Result<serde_json::Value> {
     };
     let catalog = app.projects.read().unwrap();
     let projects = catalog.iter().map(|m| &m.project).collect::<Vec<_>>();
+    let overview = overview::read(&catalog, &m.active)?;
+    let waiting = m.waiting()?;
+    let local_capacity = (!m.manager_only
+        && (waiting.is_some() || overview.iter().any(|p| p.waiting_here())))
+    .then(|| crate::link::Capacity::current(false));
     Ok(
-        json!({"image":image,"revision":revision,"checksDisabled":m.checks_disabled()?,"managerOnly":m.manager_only,"container":m.computers.published.is_some(),"recovering":recovering,"addOrganization":app.connections.is_some(),"desktop":app.desktop,"paused":m.paused()?,"projects":projects,"waiting":m.waiting()?,"occupancy":m.occupancy()?,"watch":watch,"lastScan":last_scan,"pairing":m.computers.status(),"worker":m.computers.worker().map(|w|json!({"id":w.id,"name":w.name,"online":w.online(),"capacity":w.capacity()})),"project":m.project,"jobs":jobs,"platform":"Ubuntu"}),
+        json!({"image":image,"revision":revision,"checksDisabled":m.checks_disabled()?,"managerOnly":m.manager_only,"container":m.computers.published.is_some(),"recovering":recovering,"addOrganization":app.connections.is_some(),"desktop":app.desktop,"paused":m.paused()?,"projects":projects,"overview":overview,"localCapacity":local_capacity,"waiting":waiting,"occupancy":m.occupancy()?,"watch":watch,"lastScan":last_scan,"pairing":m.computers.status(),"worker":m.computers.worker().map(|w|json!({"id":w.id,"name":w.name,"online":w.online(),"capacity":w.capacity()})),"project":m.project,"jobs":jobs,"platform":"Ubuntu"}),
     )
 }
 async fn state(

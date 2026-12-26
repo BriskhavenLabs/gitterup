@@ -307,9 +307,13 @@ impl Manager {
     fn jobs(&self) -> Result<Vec<Job>> {
         let db = self.db.lock().unwrap();
         let mut stmt = db.prepare(
-            "SELECT body FROM jobs WHERE project=?1 AND
-            (json_extract(body,'$.cleanup') IS NOT 'clean' OR rowid IN
-                (SELECT rowid FROM jobs WHERE project=?1 ORDER BY rowid DESC LIMIT 50))
+            // Keep the latest project result reachable even after many machine checks.
+            "SELECT body FROM jobs WHERE rowid IN (
+                SELECT rowid FROM jobs WHERE project=?1 AND json_extract(body,'$.cleanup') IS NOT 'clean'
+                UNION SELECT rowid FROM (SELECT rowid FROM jobs WHERE project=?1 ORDER BY rowid DESC LIMIT 50)
+                UNION SELECT rowid FROM (SELECT rowid FROM jobs WHERE project=?1
+                    AND json_extract(body,'$.scenario')='project' AND json_extract(body,'$.finished') IS NOT NULL
+                    ORDER BY rowid DESC LIMIT 1))
             ORDER BY rowid DESC",
         )?;
         let rows = stmt.query_map([self.storage_key()], |r| r.get::<_, String>(0))?;
@@ -926,6 +930,9 @@ fn database(path: &std::path::Path) -> Result<Arc<Mutex<Connection>>> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS waiting(project TEXT PRIMARY KEY, body TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS disabled_projects(project TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS paused(computer TEXT PRIMARY KEY);CREATE TABLE IF NOT EXISTS watches(project TEXT PRIMARY KEY, body TEXT NOT NULL);CREATE TABLE IF NOT EXISTS jobs(name TEXT PRIMARY KEY, project TEXT NOT NULL, body TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS jobs_by_project ON jobs(project);
+        CREATE INDEX IF NOT EXISTS jobs_latest_project ON jobs(project)
+            WHERE json_extract(body,'$.scenario')='project' AND json_extract(body,'$.finished') IS NOT NULL;
         CREATE INDEX IF NOT EXISTS jobs_unfinished ON jobs(project) WHERE json_extract(body,'$.cleanup') IS NOT 'clean';")?;
     Ok(Arc::new(Mutex::new(db)))
 }

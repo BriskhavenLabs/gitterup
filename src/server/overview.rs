@@ -1,0 +1,250 @@
+//! Read only summary fields for projects connected to this manager. No GitHub
+//! requests and no job logs, revision IDs or registration details in the output.
+use crate::{Active, Manager};
+use serde::Serialize;
+use uuid::Uuid;
+
+#[derive(Serialize)]
+pub(super) struct Project {
+    name: String,
+    disabled: bool,
+    warning: bool,
+    waiting: Option<Request>,
+    last: Option<Outcome>,
+    work: Vec<Work>,
+}
+
+impl Project {
+    /// Return whether a queued request allows this computer. No I/O or errors.
+    pub(super) fn waiting_here(&self) -> bool {
+        self.waiting.as_ref().is_some_and(|q| q.local)
+    }
+}
+
+#[derive(Serialize)]
+struct Request {
+    local: bool,
+    worker: Option<Uuid>,
+}
+
+#[derive(Serialize)]
+struct Outcome {
+    worker: Option<Uuid>,
+    result: &'static str,
+}
+
+#[derive(Serialize)]
+struct Work {
+    worker: Option<Uuid>,
+    stage: &'static str,
+}
+
+// Each lookup is indexed by the full authorization key. The latest *project*
+// check is independent of machine diagnostics and of work still in progress.
+const SQL:&str = "
+SELECT p.key, disabled.project IS NOT NULL, json_extract(w.body,'$.warning') IS NOT NULL,
+       json_extract(q.body,'$.local'), json_extract(q.body,'$.worker'),
+       json_extract(last.body,'$.result'), json_extract(last.body,'$.worker_id'),
+       active.name, json_extract(active.body,'$.stage'), json_extract(active.body,'$.cleanup'),
+       json_extract(active.body,'$.worker_id')
+FROM json_each(?1) p
+LEFT JOIN disabled_projects disabled ON disabled.project=p.value
+LEFT JOIN watches w ON w.project=p.value
+LEFT JOIN waiting q ON q.project=p.value
+LEFT JOIN jobs last ON last.rowid=(
+    SELECT rowid FROM jobs WHERE project=p.value AND json_extract(body,'$.scenario')='project'
+    AND json_extract(body,'$.finished') IS NOT NULL ORDER BY rowid DESC LIMIT 1)
+LEFT JOIN jobs active ON active.project=p.value AND json_extract(active.body,'$.cleanup') IS NOT 'clean'
+ORDER BY p.key,active.rowid DESC";
+
+/// Summarize the supplied catalog in its existing order. Overlay in-memory
+/// recovery and save states. Propagate database and malformed record errors.
+pub(super) fn read(catalog: &[Manager], reservations: &Active) -> anyhow::Result<Vec<Project>> {
+    if catalog.len() < 2 {
+        return Ok(Vec::new());
+    }
+    let keys = catalog.iter().map(Manager::storage_key).collect::<Vec<_>>();
+    let active = reservations.lock().unwrap();
+    let db = catalog[0].db.lock().unwrap();
+    let mut query = db.prepare_cached(SQL)?;
+    let mut rows = query.query([serde_json::to_string(&keys)?])?;
+    let mut projects = Vec::with_capacity(keys.len());
+    while let Some(row) = rows.next()? {
+        let i: usize = row.get(0)?;
+        let worker = |column: usize| -> anyhow::Result<Option<Uuid>> {
+            Ok(row
+                .get::<_, Option<String>>(column)?
+                .map(|v| Uuid::parse_str(&v))
+                .transpose()?)
+        };
+        if projects.len() == i {
+            let waiting = match row.get::<_, Option<bool>>(3)? {
+                Some(local) => Some(Request {
+                    local,
+                    worker: worker(4)?,
+                }),
+                None => None,
+            };
+            let last = match row.get::<_, Option<String>>(5)? {
+                Some(value) => Some(Outcome {
+                    worker: worker(6)?,
+                    result: match value.as_str() {
+                        "success" => "passed",
+                        "failure" => "failed",
+                        "cancelled" => "stopped",
+                        _ => "interrupted",
+                    },
+                }),
+                None => None,
+            };
+            projects.push(Project {
+                name: catalog[i].project.clone(),
+                disabled: row.get(1)?,
+                warning: row.get(2)?,
+                waiting,
+                last,
+                work: Vec::new(),
+            });
+        }
+        if let Some(name) = row.get::<_, Option<String>>(7)? {
+            let worker = worker(10)?;
+            let reservation = active
+                .get(&worker)
+                .filter(|r| r.job == name && r.project_key == keys[i]);
+            let stage = row.get::<_, Option<String>>(8)?.unwrap_or_default();
+            let blocked = row.get::<_, Option<String>>(9)?.as_deref() == Some("blocked");
+            let stage = match stage.as_str() {
+                _ if reservation.is_some_and(|r| r.saving) => "saving",
+                _ if reservation.is_some_and(|r| r.stop.is_none()) => "cleaning",
+                "reconnect" if blocked => "reconnect",
+                _ if blocked => "blocked",
+                "cleaning" | "releasing" => "cleaning",
+                "queued" | "connecting" => "github",
+                "running" => "running",
+                "cancelling" => "stopping",
+                "confirming" => "confirming",
+                _ => "preparing",
+            };
+            projects[i].work.push(Work { worker, stage });
+        }
+    }
+    Ok(projects)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Job, Scenario};
+    use serde_json::json;
+
+    #[test]
+    fn project_checks_do_not_mix_with_diagnostics_or_other_installations() {
+        let m = crate::tests::fixture();
+        let mut other = m.clone();
+        other.project = "other/project".into();
+        let catalog = vec![m.clone(), other.clone()];
+        let mut job = Job::new(&m.project, Scenario::Project);
+        job.result = Some("failure".into());
+        job.detail = Some("private message".into());
+        job.sha = "private revision".into();
+        job.finished = Some(100);
+        job.cleanup = "clean".into();
+        m.save(&job).unwrap();
+        for _ in 0..55 {
+            let mut diagnostic = Job::new(&m.project, Scenario::Check);
+            diagnostic.result = Some("success".into());
+            diagnostic.finished = Some(101);
+            diagnostic.cleanup = "clean".into();
+            m.save(&diagnostic).unwrap();
+        }
+        m.db.lock().unwrap().execute("INSERT INTO jobs VALUES('prior','app:99:9:9:example/project',?1)",[json!({"scenario":"project","finished":102,"result":"success","cleanup":"clean"}).to_string()]).unwrap();
+        let overview = read(&catalog, &m.active).unwrap();
+        assert_eq!(overview[0].last.as_ref().unwrap().result, "failed");
+        assert!(overview[1].last.is_none());
+        let history = m.jobs().unwrap();
+        assert_eq!(history.len(), 51);
+        assert_eq!(history.last().unwrap().name, job.name);
+        assert!(
+            !serde_json::to_string(&overview)
+                .unwrap()
+                .contains("private")
+        );
+        let mut next = Job::new(&m.project, Scenario::Project);
+        next.finished = Some(104);
+        next.cleanup = "clean".into();
+        next.result = Some("success".into());
+        m.save(&next).unwrap();
+        other.set_checks(false).unwrap();
+        let updated = read(&catalog, &m.active).unwrap();
+        assert_eq!(updated[0].last.as_ref().unwrap().result, "passed");
+        assert!(!updated[0].disabled && updated[1].disabled);
+    }
+
+    #[test]
+    fn concurrent_work_and_cleanup_stay_visible_together() {
+        let m = crate::tests::fixture();
+        let mut other = m.clone();
+        other.project = "another/site".into();
+        let catalog = vec![m.clone(), other];
+        let (local, _) = m.start(Scenario::Check, false).unwrap();
+        let mut remote = Job::new(&m.project, Scenario::Project);
+        remote.worker_id = Some(Uuid::new_v4());
+        remote.stage = "reconnect".into();
+        remote.cleanup = "blocked".into();
+        remote.finished = Some(10);
+        remote.result = Some("success".into());
+        m.save(&remote).unwrap();
+        let db = m.db.lock().unwrap();
+        db.execute(
+            "INSERT INTO waiting VALUES(?1,?2)",
+            [
+                m.storage_key(),
+                json!({"worker":remote.worker_id,"local":true,"sha":"private"}).to_string(),
+            ],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO watches VALUES(?1,?2)",
+            [m.storage_key(), json!({"warning":"private"}).to_string()],
+        )
+        .unwrap();
+        drop(db);
+        m.active.lock().unwrap().get_mut(&None).unwrap().saving = true;
+        let list = read(&catalog, &m.active).unwrap();
+        let row = &list[0];
+        assert_eq!(row.work.len(), 2);
+        assert_eq!(row.work[0].stage, "reconnect");
+        assert_eq!(row.work[0].worker, remote.worker_id);
+        assert_eq!(row.work[1].stage, "saving");
+        assert!(row.warning && row.waiting_here());
+        assert!(list[1].work.is_empty() && !list[1].warning && !list[1].waiting_here());
+        assert!(!serde_json::to_string(&list).unwrap().contains("private"));
+        m.release(&local);
+    }
+
+    #[test]
+    fn large_catalog_uses_indexed_lookups() {
+        let m = crate::tests::fixture();
+        let catalog = (0..500)
+            .map(|i| Manager {
+                project: format!("sample/item-{i}"),
+                ..m.clone()
+            })
+            .collect::<Vec<_>>();
+        let db = m.db.lock().unwrap();
+        let plan = db
+            .prepare(&format!("EXPLAIN QUERY PLAN {SQL}"))
+            .unwrap()
+            .query_map(["[]"], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+            .join("\n");
+        assert!(
+            plan.contains("jobs_latest_project") && plan.contains("jobs_unfinished"),
+            "{plan}"
+        );
+        drop(db);
+        assert_eq!(read(&catalog, &m.active).unwrap().len(), 500);
+    }
+}

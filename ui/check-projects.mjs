@@ -97,6 +97,66 @@ try {
   assert.equal(await second.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true)
   assert.equal((await (await request('status?project='+a)).json()).jobs.length,0)
   assert.equal((await (await request('status?project='+third)).json()).jobs.length,0)
+  // A machine diagnostic must not mask a failure of the project's tests.
+  // Keep the local machine paused while the synthetic request is in the queue.
+  const snapshot=async()=>await (await request('status?project='+a)).json()
+  const db=sql=>execFileSync('sqlite3',['-cmd','.timeout 4000',join(root,'jobs.sqlite'),sql])
+  const failed={...job,name:'failed-code',scenario:'project',result:'failure',detail:'private-project-detail'}
+  db(`BEGIN;
+      INSERT INTO jobs VALUES('failed-code','app:1:1:22:example/beta','${JSON.stringify(failed)}');
+      INSERT INTO jobs VALUES('later-machine','app:1:1:22:example/beta','${JSON.stringify({...job,name:'later-machine'})}');
+      INSERT INTO jobs VALUES('previous','app:1:9:22:example/beta','${JSON.stringify({...failed,name:'previous',result:'success'})}');
+      INSERT INTO paused VALUES ('local');
+      INSERT INTO waiting VALUES ('app:2:2:33:another/Alpha','${JSON.stringify({id:'00000000-0000-4000-8000-000000000099',scenario:'check',worker:null,local:true,branch:'main',sha:'private-revision',repo:33,requested:1})}');
+      COMMIT;`)
+  const overview=first.getByRole('region',{name:'Project overview'})
+  await overview.getByText('1 needs attention').waitFor()
+  await overview.getByText('1 waiting').waitFor()
+  await overview.getByRole('button',{name:/View all/}).click()
+  const rows=overview.locator('button.row')
+  assert.deepEqual(await rows.locator('.name').allTextContents(),[third,a,b])
+  await overview.getByText(/This computer is paused/).waitFor()
+  await overview.getByText('Last project test · Failed').waitFor()
+  assert.doesNotMatch(JSON.stringify(await snapshot()),/private-project-detail|private-revision|failed-code/)
+  assert.ok(await first.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  if(process.env.CAPTURE_DIR)await overview.screenshot({path:join(process.env.CAPTURE_DIR,'overview.png')})
+  const filter=overview.getByLabel('Show projects')
+  await filter.selectOption('Waiting')
+  assert.deepEqual(await rows.locator('.name').allTextContents(),[third])
+  await filter.selectOption('All')
+  const search=overview.getByRole('searchbox')
+  await search.fill('ALPHA')
+  assert.deepEqual(await rows.locator('.name').allTextContents(),[third,a])
+  await search.clear()
+  db(`BEGIN;
+      DELETE FROM waiting;
+      DELETE FROM paused;
+      INSERT INTO jobs VALUES('active','app:2:2:33:another/Alpha','${JSON.stringify({...job,project:third,name:'active',stage:'running',result:null,finished:null,cleanup:'pending'})}');
+      COMMIT;`)
+  await overview.getByText('Running · This computer').waitFor()
+  await filter.selectOption('Active')
+  assert.deepEqual(await rows.locator('.name').allTextContents(),[third])
+  db("UPDATE jobs SET body=json_set(body,'$.cleanup','blocked','$.stage','attention','$.finished',4,'$.result','success') WHERE name='active'")
+  await overview.getByText('No projects match this view.').waitFor()
+  await filter.selectOption('Needs attention')
+  await overview.getByText('Cleanup needs attention · This computer').waitFor()
+  await overview.getByText('2 need attention').waitFor()
+  await overview.getByText('1 active').waitFor({state:'detached'})
+  await filter.selectOption('All')
+  await first.setViewportSize({width:1100,height:900})
+  assert.ok(await first.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  if(process.env.CAPTURE_DIR)await overview.screenshot({path:join(process.env.CAPTURE_DIR,'overview-wide.png')})
+  await first.setViewportSize({width:390,height:844})
+  db("DELETE FROM jobs WHERE name='active'")
+  await overview.getByText('1 needs attention').waitFor()
+  await filter.selectOption('Needs attention')
+  assert.deepEqual(await rows.locator('.name').allTextContents(),[b])
+  await rows.first().click()
+  await first.getByRole('heading',{name:'The check failed'}).waitFor()
+  assert.equal(await first.getByRole('combobox',{name:'Project'}).inputValue(),b)
+  await first.getByRole('combobox',{name:'Project'}).selectOption(a)
+  await first.locator('.eyebrow b').getByText('Alpha').waitFor()
+  await first.getByText('Manager connected').waitFor()
   if(process.platform==='darwin'){
     assert.equal((await request('organizations/ANOTHER?project='+a,'POST')).status,409)
     assert.equal((await request('organizations/bad_name?project='+a,'POST')).status,409)
@@ -130,7 +190,7 @@ try {
     assert.equal((await request('status?project=third/site')).status,403)
     assert.equal(await first.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true)
   }
-  console.log('Two organizations passed · separate history, rejected requests, shared pause and guided setup')
+  console.log('Two organizations passed · activity, search, waiting, separate history and access controls')
 }finally{
   await browser?.close()
   if(service.exitCode===null){service.kill();await once(service,'exit')}

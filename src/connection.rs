@@ -63,13 +63,20 @@ fn key(_: u64) -> Result<Vec<u8>> {
     anyhow::bail!("Keychain requires macOS")
 }
 
-/// Build an API client that refuses redirects and times out on stalled requests.
+/// Reuse the GitHub transport and system trust store across this process.
+/// The client has no default credentials or cookies. Each request supplies
+/// its own authorization. Return setup errors so a later call can retry.
 pub(crate) fn client() -> Result<Client> {
-    Ok(Client::builder()
+    static TRANSPORT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
+    if let Some(existing) = TRANSPORT.get() {
+        return Ok(existing.clone());
+    }
+    let transport = Client::builder()
         .user_agent("gitterup-local")
         .timeout(Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none())
-        .build()?)
+        .build()?;
+    Ok(TRANSPORT.get_or_init(|| transport).clone())
 }
 
 fn claims(id: u64, time: u64) -> Value {

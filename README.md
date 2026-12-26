@@ -87,6 +87,16 @@ If installation approval takes longer, run the same command to resume. The priva
 
 Start `./target/release/gitterup serve` without setting `GITTERUP_PROJECT` or passing `--project`. An explicit `--project` selects the developer credential path below. For a development dashboard, pass a comma-separated list such as `--project example/site,example/docs`. This preview has local setup tests. Registration and a live check through a new GitHub App still need verification.
 
+### Find a project that needs attention
+
+With two or more connected projects, choose **View all** under the project selector. Search by project or organization, or filter the list.
+
+- **Needs attention** includes a failed or interrupted project test, an automatic check warning, a result waiting to be saved or cleanup that needs help. A successful machine check does not clear a failed project test.
+- **Active** shows projects with work in progress, including normal cleanup.
+- **Waiting** shows requests queued here and explains what is holding them up. Look for a busy, paused or offline computer, a changed pairing or too little free space.
+
+The counts refer to projects. A project can have a check running and another waiting. Choose a row to open that project. This does not start a build. The overview reads the manager’s local records. Only the selected project loads detailed results, including the latest project test even if it falls outside the 50 most recent checks.
+
 ### Manage projects
 
 Choose **Manage projects** to change which projects can run checks. These settings apply to everyone using this manager.
@@ -135,7 +145,7 @@ Use `gitterup status --live` on the Mac running the desktop manager. If you buil
 
 The short report shows the project, computer availability, automatic checks, waiting requests, active work and the latest result. A successful build can still need cleanup. If multiple projects are connected, the report defaults to the dashboard’s first project. Use `gitterup --selected example/site status --live` to choose another. Replace `example/site` with the name shown in the dashboard.
 
-This command reads the local dashboard through its private session. It needs no GitHub sign-in and starts no work. Use the dashboard for setup, full history and actions. Plain `gitterup status` still prints saved job history as JSON for the configured project.
+This command reads the local dashboard through its private session. It needs no GitHub sign-in and starts no work. Use the dashboard for setup, recent results and actions. Plain `gitterup status` still prints saved job history as JSON for the configured project.
 
 For terminal use, stop the idle dashboard service and run `gitterup run` from the build directory. Use `status` to inspect recent runs or `recover` after an interrupted check. Recovery reconciles the existing job without dispatching it again. Restarting the manager also runs recovery for the configured project.
 
@@ -155,7 +165,11 @@ node check-selection.mjs
 node check-live.mjs
 ```
 
-`node check-projects.mjs` uses the debug manager and the sqlite3 command to verify three projects across two organizations in separate tabs with fictional local data. `check-welcome.mjs` simulates the first-run screens without installing anything. `check-dashboard.mjs` exercises a phone and desktop view with simulated job events. It needs no credentials or virtual machines. `check-setup.mjs` tests local forms on macOS without connecting to GitHub. `check-selection.mjs` renders the actual setup pages with fictional projects and verifies the two choices for a partially ready group. `check-live.mjs` dispatches a real check using the configured private repository. It verifies request authentication, mode switching, duplicate prevention, dashboard reconnection, a narrow screen and completed cleanup. To run the same browser test against the project workflow in a trusted private project, use `node check-live.mjs --project`. To exercise failure and cancellation reporting, use `gitterup run --scenario failure` or `gitterup run --scenario cancellation`. These deliberately produce unsuccessful checks and a nonzero exit status.
+`node check-projects.mjs` uses the debug manager and the sqlite3 command to verify three projects across two organizations in separate tabs with fictional local data. It verifies overview search and filters, isolation after a connection changes and navigation from a failed project test. `check-welcome.mjs` simulates the first-run screens without installing anything. `check-dashboard.mjs` exercises a phone and desktop view with simulated job events. It needs no credentials or virtual machines. `check-setup.mjs` tests local forms on macOS without connecting to GitHub. `check-selection.mjs` renders the actual setup pages with fictional projects and verifies the two choices for a partially ready group. `check-live.mjs` dispatches a real check using the configured private repository. It verifies request authentication, mode switching, duplicate prevention, dashboard reconnection, a narrow screen and completed cleanup. To run the same browser test against the project workflow in a trusted private project, use `node check-live.mjs --project`. To exercise failure and cancellation reporting, use `gitterup run --scenario failure` or `gitterup run --scenario cancellation`. These deliberately produce unsuccessful checks and a nonzero exit status.
+
+### Test a large project list
+
+After building the release manager, run `python3 tests/overview.py` from the project root. It creates a temporary local manager with 500 fictional projects across 20 organizations, inserts 50,000 synthetic checks, and times 25 dashboard reads. It verifies the failure count and checks that each response contains detailed job records for the selected project only. This test needs no GitHub account, worker or virtual machine.
 
 ### Test a full drive
 

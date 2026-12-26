@@ -1,6 +1,8 @@
 <script lang="ts">
   import {onMount} from 'svelte'
   import {ArrowUpRight, ArrowUp, Check, ChevronDown, Clock3, CircleAlert, CircleStop, LoaderCircle, Monitor, ShieldCheck} from '@lucide/svelte'
+  import Activity from './Activity.svelte'
+  import {waitReason,type Summary,type Computers as Hosts} from './activity'
   import Organizations from './Organizations.svelte'
   import Computers from './Computers.svelte'
   import BuildImage from './BuildImage.svelte'
@@ -9,7 +11,7 @@
   import Machine from './Machine.svelte'
 
   type Job = {template?:string|null;failed_job?:number|null;waiting_id?:string|null;queued_job?:number|null;worker_id:string|null;automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
-  type Snapshot={image?:import('svelte').ComponentProps<typeof BuildImage>['image']|null;waiting?:{id:string;worker:string|null;local:boolean;sha:string;scenario:string}|null;revision?:number;checksDisabled?:boolean;managerOnly?:boolean;container?:boolean;recovering?:string[];addOrganization?:boolean;desktop?:boolean;paused?:string[];projects?:string[];occupancy?:Record<string,string>;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];lastScan?:number|null;watch:{either?:boolean;worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
+  type Snapshot={overview?:Summary[];localCapacity?:Hosts["localCapacity"];image?:import('svelte').ComponentProps<typeof BuildImage>['image']|null;waiting?:{id:string;worker:string|null;local:boolean;sha:string;scenario:string}|null;revision?:number;checksDisabled?:boolean;managerOnly?:boolean;container?:boolean;recovering?:string[];addOrganization?:boolean;desktop?:boolean;paused?:string[];projects?:string[];occupancy?:Record<string,string>;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];lastScan?:number|null;watch:{either?:boolean;worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
   const token=location.hash.slice(1)||sessionStorage.getItem('session')||''
   if(location.hash){sessionStorage.removeItem('project');sessionStorage.setItem('session',token);history.replaceState(null,'',location.pathname)}
   let scope=locationScope()
@@ -20,6 +22,16 @@
   function switchProject(name:string){
     sessionStorage.setItem('project',name)
     location.reload()
+  }
+  function openActivity(item:Summary){
+    const work=item.work.find(w=>['blocked','reconnect','saving'].includes(w.stage))??item.work[0]
+    const focus=work??item.last
+    if(focus){
+      const id=focus.worker||'local'
+      sessionStorage.setItem('computer/'+item.name,id)
+      if(!work)sessionStorage.setItem('showProject',item.name)
+    }
+    switchProject(item.name)
   }
   let data=$state<Snapshot|null>(null)
   let owners=$derived([...new Set((data?.projects||[]).map(name=>name.split('/')[0]))])
@@ -194,6 +206,10 @@
         data=await (await api('status')).json()
         if(stopped)return
         if(data && target===null){
+          if(sessionStorage.getItem('showProject')===data.project){
+            selected='project'
+            sessionStorage.removeItem('showProject')
+          }
           const saved=sessionStorage.getItem('computer/'+data.project)
           const latest=data.jobs.find(j=>!j.finished||j.cleanup==='blocked')??data.jobs[0]
           target=saved??latest?.worker_id??'local'
@@ -227,6 +243,9 @@
       {/each}
     </select>
   </label>
+  {#if data.overview?.length}
+    <Activity items={data.overview} {data} {pending} choose={openActivity}/>
+  {/if}
 {/if}
 {#if occupied && !activeJob}
   <p class="alert" role="status">Waiting for {occupied} to finish its check and cleanup.</p>
@@ -313,9 +332,8 @@
   <section class="watch" aria-label="Waiting check">
     <div>
       <b>{data.waiting.scenario==='project'?'Project tests':'Machine check'} waiting · {data.waiting.sha.slice(0,8)}</b>
-      {#if data.waiting.worker && data.waiting.worker!==data.worker?.id}
-        <p>The paired computer changed. Cancel this request and choose again.</p>
-      {:else}
+      <p>{waitReason(data.waiting,data)}</p>
+      {#if !data.waiting.worker || data.waiting.worker===data.worker?.id}
         <p>Starts once when {data.waiting.worker?(data.worker?.name+(data.waiting.local?' or this computer':'')):'this computer'} is available. You can close this window.</p>
       {/if}
     </div>

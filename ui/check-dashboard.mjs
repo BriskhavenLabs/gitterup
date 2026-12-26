@@ -259,6 +259,31 @@ try {
     await page.getByText('Project tests waiting · abcde123').waitFor()
     assert.equal(await button('Queue project tests').count(),0)
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+    const waiting=page.getByRole('region',{name:'Waiting check'})
+    await waiting.getByText('Build Mac is busy with example/other. This computer is busy with example/busy.').waitFor()
+    const occupied=state.occupancy
+    state.occupancy={}
+    state.localCapacity={free_gib:9,cores:8,busy:false}
+    worker.online=false
+    update()
+    await waiting.getByText('Build Mac is offline. This computer needs 15 GiB free on the build drive.').waitFor()
+    worker.online=true
+    worker.capacity={free_gib:20,cores:2,busy:false}
+    state.paused=['local']
+    update()
+    await waiting.getByText('Build Mac needs four processor cores. This computer is paused.').waitFor()
+    worker.capacity.cores=8
+    update()
+    await waiting.getByText('Waiting for the manager to assign a computer.').waitFor()
+    state.waiting.worker='previous'
+    update()
+    await waiting.getByText(/The paired computer changed/).waitFor()
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+    state.waiting.worker=worker.id
+    state.paused=[]
+    state.occupancy=occupied
+    state.localCapacity=null
+    update()
     await button('Cancel request').click()
     await button('Queue project tests').waitFor()
     assert.equal(state.waiting,null)
