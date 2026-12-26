@@ -20,6 +20,10 @@ The [Windows lab experiment](windows/README.md) covers disposable guest testing 
 
 ### Resume an interrupted setup
 
+If GitHub registered your app but you’re waiting for approval or still choosing projects, reopen GitterUp and choose **Continue setup**. It remembers whether this Mac runs builds or only manages other computers. Check the account name and choose a browser to get a fresh link. If the old link expires while the app is open, choose a browser again. **Try again** closes the previous link and checks for progress saved in the meantime.
+
+If you already saved your project selection, GitterUp goes directly to **Start at login and open**. Continuing setup never starts a build. If the Mac needs preparation again, choose **Get started**. The GitHub registration stays saved.
+
 If setup stopped before removing its temporary computer, choose **Finish cleanup** on the welcome screen. GitterUp checks the drive again before offering to continue. Cleanup works even below the setup space requirement and leaves saved images in place. From a terminal, use `gitterup preflight --cleanup` with the same data directory and Lima settings as setup. This command never downloads an image. A retry with `gitterup preflight --prepare` also finishes pending cleanup before measuring available space.
 
 ### Install a local preview on an Apple Silicon Mac

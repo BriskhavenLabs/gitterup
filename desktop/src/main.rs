@@ -1,5 +1,6 @@
 //! Open the existing dashboard, or guide the owner through a first installation.
 mod login;
+mod resume;
 mod ubuntu;
 mod update;
 use anyhow::{Context, Result, bail, ensure};
@@ -355,7 +356,8 @@ impl Setup {
                     "Verify this Mac first."
                 );
                 ensure!(
-                    !dir.join("project.json").exists()
+                    !dir.join("app.json").exists()
+                        && !dir.join("project.json").exists()
                         && !dir.join("manager-link.json").exists()
                         && !dir.join("paired-workers").exists(),
                     "This Mac is already a manager."
@@ -432,28 +434,35 @@ impl Setup {
                 );
                 Ok(serde_json::from_slice(&result.stdout)?)
             }
-            "manage_only" => {
-                ensure!(
-                    !dir.join("worker-link.json").try_exists()?,
-                    "Disconnect this worker first."
-                );
-                ensure!(
-                    !dir.join("setup-guest").try_exists()?,
-                    "Finish cleaning up the previous setup first."
-                );
-                let plist = dirs::home_dir()
-                    .context("Home folder unavailable")?
-                    .join("Library/LaunchAgents")
-                    .join(format!("{LABEL}.plist"));
-                ensure!(
-                    !plist.try_exists()?
-                        || same_service(&plist, &service(dir, Role::ManagerOnly)?)?,
-                    "This Mac already has a different login service. Reconnect to your existing manager."
-                );
-                self.manager_role = Some(Role::ManagerOnly);
-                Ok(
-                    json!({"connected":dir.join("project.json").is_file(),"registered":dir.join("app.json").is_file()}),
-                )
+            "resume_connect" | "manage_only" => {
+                let role = if action == "resume_connect" {
+                    resume::check(dir, source)?
+                } else {
+                    Role::ManagerOnly
+                };
+                if role == Role::ManagerOnly {
+                    ensure!(
+                        !dir.join("worker-link.json").try_exists()?,
+                        "Disconnect this worker first."
+                    );
+                    ensure!(
+                        !dir.join("setup-guest").try_exists()?,
+                        "Finish cleaning up the previous setup first."
+                    );
+                    let plist = dirs::home_dir()
+                        .context("Home folder unavailable")?
+                        .join("Library/LaunchAgents")
+                        .join(format!("{LABEL}.plist"));
+                    ensure!(
+                        !plist.try_exists()?
+                            || same_service(&plist, &service(dir, Role::ManagerOnly)?)?,
+                        "This Mac already has a different login service. Reconnect to your existing manager."
+                    );
+                }
+                self.manager_role = Some(role);
+                let mut result = resume::progress(dir, false);
+                result["managerOnly"] = json!(role == Role::ManagerOnly);
+                Ok(result)
             }
             "cleanup_setup" => {
                 let result = manager(source, dir)
@@ -479,19 +488,18 @@ impl Setup {
                     bail!("{reason}")
                 }
                 self.manager_role = Some(Role::Manager);
-                Ok(
-                    json!({"worker":dir.join("worker-link.json").is_file(),"connected":dir.join("project.json").is_file(),"registered":dir.join("app.json").is_file()}),
-                )
+                let mut result = resume::progress(dir, false);
+                result["worker"] = json!(dir.join("worker-link.json").is_file());
+                Ok(result)
             }
             "cancel_connect" => {
                 self.stop();
-                Ok(Value::Null)
+                Ok(resume::progress(dir, false))
             }
             "connect" | "connect_link" => {
-                ensure!(
-                    self.manager_role.is_some(),
-                    "Choose how to use this Mac first."
-                );
+                let role = self
+                    .manager_role
+                    .context("Choose how to use this Mac first.")?;
                 self.stop();
                 let binary = install_binary(source, dir)?;
                 let mut cmd = manager(&binary, dir);
@@ -505,6 +513,7 @@ impl Setup {
                     );
                     cmd.args(["--org", &name]);
                 }
+                resume::remember(dir, role)?;
                 let mut child = cmd.stdout(Stdio::piped()).spawn()?;
                 let mut line = String::new();
                 let mut reader = BufReader::new(
@@ -536,9 +545,7 @@ impl Setup {
                 } else {
                     false
                 };
-                Ok(
-                    json!({"connected":!running && dir.join("project.json").is_file(),"running":running}),
-                )
+                Ok(resume::progress(dir, running))
             }
             _ => bail!("Unknown setup step"),
         }
@@ -578,7 +585,9 @@ async fn first_run(
                     .manager_role
                     .context("Choose how to use this Mac first.")?;
                 install_binary(&source, &dir)?;
-                start(&dir, role)?
+                let address = start(&dir, role)?;
+                let _ = resume::finish(&dir);
+                address
             } else {
                 dashboard(&dir).context("The manager is still unavailable.")?
             };
@@ -622,6 +631,8 @@ fn main() {
                         }
                     } else if dir.join("worker-link.json").is_file() {
                         "index.html?welcome&worker".into()
+                    } else if resume::pending(&dir).is_some() {
+                        "index.html?welcome&resume".into()
                     } else {
                         "index.html?welcome".into()
                     }),
@@ -651,18 +662,7 @@ mod tests {
     #[ignore = "Runs a temporary setup server using a built manager"]
     fn private_setup_stays_local_and_can_be_cancelled() {
         use std::io::Read;
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/debug/gitterup");
-        let dir = std::env::temp_dir().join(format!("gu-profile-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        let mut setup = Setup {
-            manager_role: Some(Role::ManagerOnly),
-            child: None,
-        };
-        for org in [None, Some("example".to_string())] {
-            let result = setup
-                .action("connect_link", org.clone(), None, &dir, &source)
-                .unwrap();
-            let url = local(result["url"].as_str().unwrap(), true).unwrap();
+        fn read_page(url: &tauri::Url) -> (u16, String) {
             let port = url.port().unwrap();
             let mut socket = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
             socket
@@ -677,6 +677,21 @@ mod tests {
             let mut body = String::new();
             socket.read_to_string(&mut body).unwrap();
             assert!(body.starts_with("HTTP/1.1 200"));
+            (port, body)
+        }
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/debug/gitterup");
+        let dir = std::env::temp_dir().join(format!("gu-profile-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let mut setup = Setup {
+            manager_role: Some(Role::ManagerOnly),
+            child: None,
+        };
+        for org in [None, Some("example".to_string())] {
+            let result = setup
+                .action("connect_link", org.clone(), None, &dir, &source)
+                .unwrap();
+            let url = local(result["url"].as_str().unwrap(), true).unwrap();
+            let (port, body) = read_page(&url);
             assert_eq!(
                 body.contains("organizations/example/settings/apps/new"),
                 org.is_some()
@@ -687,6 +702,39 @@ mod tests {
             assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
             assert!(!dir.join("app.json").exists() && !dir.join("project.json").exists());
         }
+        // Simulate GitHub having returned a registration before the user
+        // closed the original link. No key or GitHub access is needed here.
+        let previous = setup
+            .action("connect_link", Some("example".into()), None, &dir, &source)
+            .unwrap();
+        fs::write(
+            dir.join("app.json"),
+            br#"{"id":42,"owner":{"login":"example"},"slug":"example-check"}"#,
+        )
+        .unwrap();
+        let progress = setup
+            .action("cancel_connect", None, None, &dir, &source)
+            .unwrap();
+        assert_eq!(progress["owner"], "example");
+        assert_eq!(progress["connected"], false);
+        let role = resume::check(&dir, &source).unwrap();
+        assert!(role == Role::ManagerOnly);
+        let mut reopened = Setup {
+            manager_role: Some(role),
+            child: None,
+        };
+        let next = reopened
+            .action("connect_link", None, None, &dir, &source)
+            .unwrap();
+        assert_ne!(previous["url"], next["url"]);
+        let url = local(next["url"].as_str().unwrap(), true).unwrap();
+        let (_, body) = read_page(&url);
+        assert!(
+            body.contains("Find my projects")
+                && body.contains("/apps/example-check/installations/new")
+        );
+        assert!(!body.contains("settings/apps/new"));
+        reopened.stop();
         fs::remove_dir_all(dir).unwrap();
     }
 

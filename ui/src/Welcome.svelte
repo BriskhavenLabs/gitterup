@@ -37,7 +37,13 @@
   let report=$state<Report|null>(null)
   let org=$state('')
   let organization=$state(false)
+  type Progress={registered:boolean;owner?:string|null;connected:boolean;running:boolean}
   let registered=$state(false)
+  let owner=$state('')
+  function account(result:Progress){
+    registered=result.registered
+    owner=result.owner||''
+  }
   let busy=$state('')
   let error=$state('')
   let timer:number
@@ -59,29 +65,31 @@
       await inspect()
     }catch(e){failure(e)}
   }
-  async function manageOnly(){
+  async function managerSetup(resume=false){
     busy='Checking your installation';error=''
     try{
-      const result=await send<{connected:boolean;registered:boolean}>('manage_only')
-      managerOnly=true;joining=false;registered=result.registered
+      const result=await send<Progress & {managerOnly:boolean}>(resume?'resume_connect':'manage_only')
+      managerOnly=resume?result.managerOnly:true;joining=false;account(result)
       step=result.connected?'start':'connect';busy=''
     }catch(e){failure(e)}
   }
   async function prepare(){
     busy=report?.template?'Testing a temporary computer':'Downloading and testing Linux';error=''
     try{
-      const result=await send<{connected:boolean;registered:boolean;worker:boolean}>('prepare')
-      registered=result.registered
+      const result=await send<Progress & {worker:boolean}>('prepare')
+      account(result)
+      if(result.registered || result.connected)joining=false
       step=result.worker?'worker':result.connected?'start':joining?'enroll':'connect';busy=''
     }catch(e){failure(e)}
   }
   async function poll(id:number){
     if(id!==session)return
     try{
-      const result=await send<{connected:boolean;running:boolean}>('connected')
+      const result=await send<Progress>('connected')
       if(id!==session)return
+      account(result)
       if(result.connected){setupLink='';step='start';return}
-      if(!result.running){setupLink='';step='connect';error='The connection closed. Start again to continue.';return}
+      if(!result.running){setupLink='';step='connect';error=registered?'The link closed. Your registration is saved. Choose a browser to continue.':'The connection closed. Start again to continue.';return}
       timer=window.setTimeout(()=>poll(id),1500)
     }catch(e){if(id===session){setupLink='';step='connect';failure(e)}}
   }
@@ -120,7 +128,12 @@
     clearTimeout(timer)
     setupLink=''
     busy='Closing the private link';error=''
-    try{await send('cancel_connect');step='connect';busy=''}catch(e){failure(e)}
+    try{
+      const result=await send<Progress>('cancel_connect')
+      account(result)
+      step=result.connected?'start':'connect'
+      busy=''
+    }catch(e){failure(e)}
   }
   async function connect(linkOnly=false){
     if(busy)return
@@ -178,15 +191,22 @@
         <button disabled={!!busy} onclick={update}>Update this Mac</button>
         <button class="quiet" disabled={!!busy} onclick={keep}>Keep current version</button>
       {:else if step==='welcome'}
-        <p>Start here to run checks and see results on this Mac. The app includes the dashboard. You don’t need Docker.</p>
-        <button disabled={!!busy} onclick={()=>{joining=false;inspect()}}>Get started <ArrowUp size={19}/></button>
-        <p class="hint">Already have a dashboard on another Mac or in Docker? Join it to run checks here.</p>
-        <button class="quiet" disabled={!!busy} onclick={()=>{joining=true;inspect()}}>Join an existing installation</button>
-        <button class="quiet" disabled={!!busy} onclick={()=>open('reopen')}>Already set up? Reconnect</button>
+        {#if query.has('resume')}
+          <p>Your GitHub setup is saved on this Mac. Continue where you left off.</p>
+          <button disabled={!!busy} onclick={()=>managerSetup(true)}>Continue setup</button>
+        {:else}
+          <p>Start here to run checks and see results on this Mac. The app includes the dashboard. You don’t need Docker.</p>
+        {/if}
+        <button class={{quiet:query.has('resume')}} disabled={!!busy} onclick={()=>{joining=false;inspect()}}>Get started <ArrowUp size={19}/></button>
+        {#if !query.has('resume')}
+          <p class="hint">Already have a dashboard on another Mac or in Docker? Join it to run checks here.</p>
+          <button class="quiet" disabled={!!busy} onclick={()=>{joining=true;inspect()}}>Join an existing installation</button>
+          <button class="quiet" disabled={!!busy} onclick={()=>open('reopen')}>Already set up? Reconnect</button>
+        {/if}
         <details>
           <summary>Advanced setup</summary>
           <p class="hint">Keep the dashboard here and run checks on another computer. This skips the Linux download. You’ll need to pair a computer after setup.</p>
-          <button class="quiet" disabled={!!busy} onclick={manageOnly}>Manage other computers only</button>
+          <button class="quiet" disabled={!!busy} onclick={()=>managerSetup()}>Manage other computers only</button>
         </details>
       {:else if step==='inspect' && report}
         <p class="hint">{joining?'Join your existing dashboard. This Mac will run checks without a GitHub sign-in.':'Set up the dashboard and run checks on this Mac.'}</p>
@@ -208,7 +228,7 @@
           <button disabled={!!busy} onclick={inspect}>Check again</button>
           {#if !joining}
             <p class="hint">Have another computer for checks? You can keep just the dashboard here.</p>
-            <button class="quiet" disabled={!!busy} onclick={manageOnly}>Manage other computers only</button>
+            <button class="quiet" disabled={!!busy} onclick={()=>managerSetup()}>Manage other computers only</button>
           {/if}
         {:else}
           <p>{report.template?'We’ll test your existing Linux image and remove the temporary copy.':(report.lima?'':'We’ll download and verify a private copy of Lima (50 MB) for GitterUp. ')+'We’ll download Ubuntu and the tools for GitHub checks. Allow 24 GiB of free space and several minutes.'}</p>
@@ -251,7 +271,7 @@
           {/if}
         </div>
       {:else if step==='connect'}
-        <p>{registered?'Continue with the private GitHub App you created.':'Connect a personal account or an organization. You’ll choose which private projects to share in your browser.'}</p>
+        <p>{registered?(owner?'Continue with the private GitHub App for '+owner+'.':'Continue with the private GitHub App you created.'):'Connect a personal account or an organization. You’ll choose which private projects to share in your browser.'}</p>
         {#if !registered}
           <div class="mode" role="group" aria-label="GitHub account">
             <button aria-pressed={!organization} onclick={()=>organization=false}>Personal</button>
@@ -262,10 +282,11 @@
           {/if}
         {/if}
         <p class="hint">GitHub groups temporary computer registration under repository administration. Choose only a trusted test project. The private key stays in Keychain.</p>
-        <button disabled={!!busy||organization&&!org.trim()} onclick={()=>connect()}>Open default browser <ArrowUpRight size={18}/></button>
-        <button class="quiet" disabled={!!busy||organization&&!org.trim()} onclick={()=>connect(true)}>Use another browser</button>
+        <button disabled={!!busy||!registered&&organization&&!org.trim()} onclick={()=>connect()}>Open default browser <ArrowUpRight size={18}/></button>
+        <button class="quiet" disabled={!!busy||!registered&&organization&&!org.trim()} onclick={()=>connect(true)}>Use another browser</button>
       {:else if step==='waiting'}
         {#if setupLink}<SetupLink url={setupLink}/>{/if}
+        {#if registered && owner}<p>GitHub App saved for {owner}.</p>{/if}
         <p>Finish connecting GitHub in your browser. Return here after you’ve chosen a private project.</p>
         <p class="hint">The link expires in ten minutes. If your organization needs approval, you can finish later.</p>
         <button class="quiet" disabled={!!busy} onclick={retryConnection}>Try again</button>

@@ -19,6 +19,11 @@ try{
     let failInspection=false
     let interrupted=false
     let attempts=0
+    let saved=false
+    let expired=false
+    let completed=false
+    let dashboardOnly=true
+    const progress=()=>({registered:saved,owner:saved?'Example':null,connected:completed})
     await page.exposeFunction('desktop',async (name,{action,org})=>{
       assert.equal(name,'first_run')
       calls.push(action)
@@ -31,13 +36,14 @@ try{
       if(action==='inspect'&&interrupted)return {cleanupPending:true,system:'Apple Silicon Mac',cores:8,memory:16,free:2,virtualization:true,template:false,lima:true,issue:'Free more space'}
       if(action==='inspect')return {system:'Apple Silicon Mac',cores:8,memory:16,free:calls.length===1?9:80,virtualization:true,template:false,lima:false,issue:calls.length===1?'Free more space':null}
       if(action==='prepare'||action==='manage_only')return {connected:false,registered:false}
+      if(action==='resume_connect')return {...progress(),managerOnly:dashboardOnly}
       if(action==='connect_link'){
-        assert.equal(org,'example')
+        assert.equal(org,saved?null:'example')
         pendingLink=true
         return {url:exampleLink}
       }
-      if(action==='cancel_connect'){pendingLink=false;return null}
-      if(action==='connected'&&pendingLink)return {connected:false,running:true}
+      if(action==='cancel_connect'){pendingLink=false;return progress()}
+      if(action==='connected'&&pendingLink)return {...progress(),running:!expired}
       if(action==='connect')assert.equal(org,'example')
       if(action==='connected')return {connected:true,running:false}
       return null
@@ -91,6 +97,42 @@ try{
     assert.equal(await page.getByLabel('Private setup link').count(),0)
     assert.deepEqual(calls.filter(c=>c!=='connected'),['manage_only','connect_link','cancel_connect'])
     calls.length=0
+    saved=true
+    await page.goto(server.resolvedUrls.local[0]+'?welcome&resume')
+    await verify('Continue setup')
+    assert.deepEqual(calls,[])
+    await button('Continue setup').click()
+    await page.getByText(/private GitHub App for Example/).waitFor()
+    assert.equal(await button('Organization').count(),0)
+    await button('Use another browser').click()
+    await verify('Try again')
+    await button('Try again').click()
+    await page.getByText(/private GitHub App for Example/).waitFor()
+    assert.equal(await button('Personal').count(),0)
+    assert.deepEqual(calls.filter(c=>c!=='connected'),['resume_connect','connect_link','cancel_connect'])
+    expired=true
+    await button('Use another browser').click()
+    await page.getByText(/The link closed/).waitFor()
+    assert.equal(await button('Copy setup link').count(),0)
+    assert.equal(await button('Organization').count(),0)
+    expired=false
+    await button('Use another browser').click()
+    await verify('Try again')
+    completed=true
+    await button('Try again').click()
+    await verify('Start at login and open')
+    await page.getByText(/This Mac won’t run checks/).waitFor()
+    assert.ok(!calls.includes('start'))
+    calls.length=0
+    dashboardOnly=false
+    await page.goto(server.resolvedUrls.local[0]+'?welcome&resume')
+    await button('Continue setup').click()
+    await verify('Start at login and open')
+    await page.getByText(/Automatic checks start off/).waitFor()
+    assert.deepEqual(calls,['resume_connect'])
+    calls.length=0
+    saved=false
+    completed=false
     interrupted=true
     await page.goto(server.resolvedUrls.local[0]+'?welcome&cleanup')
     await button('Get started').click()
