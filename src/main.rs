@@ -848,19 +848,51 @@ impl Manager {
         }
         Ok(())
     }
+    // The dispatch can reach GitHub before the manager sees its reply.
+    // Read only, allowing a short delay for GitHub to list the new request.
+    // Persist the verified ID before attempting cancellation.
+    async fn recover_dispatch(&self, job: &mut Job) -> Result<()> {
+        if job.run_id.is_some() || job.stage != "dispatching" || job.queued_job.is_some() {
+            return Ok(());
+        }
+        for attempt in 0..3 {
+            if attempt > 0 {
+                sleep(Duration::from_secs(2)).await;
+            }
+            if let Some(run) = self.gh.run(job).await? {
+                job.run_id = Some(run["id"].as_u64().context("Missing recovery ID")?);
+                self.save(job)?;
+                return Ok(());
+            }
+        }
+        job.detail = Some(
+            "Check GitHub for the original request. GitterUp could not confirm cancellation."
+                .into(),
+        );
+        Ok(())
+    }
+
+    async fn cancel_failed_check(&self, job: &mut Job) -> Result<()> {
+        self.recover_dispatch(job).await?;
+        if job.run_id.is_some() {
+            self.gh.cancel_after_error(job).await?;
+        } else if job.stage == "dispatching" {
+            bail!("GitHub has not confirmed the original request");
+        }
+        Ok(())
+    }
+
     async fn drive(&self, mut j: Job, stop: tokio::sync::watch::Receiver<bool>) -> Result<Job> {
         if let Err(e) = self.execute(&mut j, stop).await {
             eprintln!("Check stopped: {e}");
             j.detail = Some(e.to_string());
-            j.result = Some("error".into());
-            if j.run_id.is_some()
-                && let Err(error) = self.gh.cancel_after_error(&j).await
-            {
+            if let Err(error) = self.cancel_failed_check(&mut j).await {
                 eprintln!("Could not confirm cancellation: {error}");
                 j.detail = Some(format!(
                     "{e} Check the run on GitHub. Cancellation could not be confirmed."
                 ));
             }
+            j.result = Some("error".into());
         }
         let result = self.finish(&mut j).await;
         self.release(&j);
@@ -907,7 +939,8 @@ impl Manager {
     async fn reconcile(&self, j: &mut Job) -> Result<()> {
         ensure!(j.project == self.project, "Project mismatch");
         if j.result.is_none() {
-            if (j.run_id.is_some() || j.stage == "dispatching")
+            self.recover_dispatch(j).await?;
+            if j.run_id.is_some()
                 && let Some(run) = self.gh.run(j).await?
             {
                 let id = run["id"].as_u64().context("Missing recovery ID")?;
@@ -1358,6 +1391,141 @@ mod tests {
             active: Default::default(),
             scans: Default::default(),
         }
+    }
+
+    // Explicit live trial only. Use an authorized private test project with
+    // the machine check. The workflow queues once without a matching runner.
+    #[tokio::test]
+    #[ignore = "dispatches and cancels a real GitHub machine check"]
+    async fn live_recover_missing_reply() -> Result<()> {
+        let project = std::env::var("GITTERUP_PROJECT")?;
+        let token = std::env::var("GH_TOKEN")?;
+        let root = std::env::temp_dir().join(format!("gu-recovery-{}", Uuid::new_v4()));
+        std::fs::create_dir(&root)?;
+        let reopen = || -> Result<Manager> {
+            Ok(Manager {
+                project: project.clone(),
+                gh: Github::new(&project, token.clone())?,
+                db: database(&root.join("jobs.sqlite"))?,
+                ..fixture()
+            })
+        };
+        let before = reopen()?;
+        let mut job = Job::new(&project, Scenario::Check);
+        let (branch, sha, _) = before.gh.inspect(job.scenario).await?;
+        job.sha = sha;
+        job.stage = "dispatching".into();
+        before.save(&job)?;
+        eprintln!("Trial {} at {}", job.name, root.display());
+        // Model a stop immediately after GitHub accepts the request. Leave
+        // only the persisted pre-dispatch record for the new manager.
+        before.gh.dispatch(&job, &branch).await?;
+        drop(before);
+        let after = reopen()?;
+        assert!(after.jobs()?[0].run_id.is_none());
+        after.recover().await?;
+        after.recover().await?;
+        let jobs = after.jobs()?;
+        assert_eq!(jobs.len(), 1);
+        let saved = &jobs[0];
+        assert_eq!(saved.name, job.name);
+        assert_eq!(saved.cleanup, "clean");
+        assert_eq!(saved.result.as_deref(), Some("interrupted"));
+        assert!(saved.runner_id.is_none());
+        let id = saved.run_id.context("Missing recovered request")?;
+        for _ in 0..30 {
+            let run = after.gh.run(saved).await?.context("Missing GitHub run")?;
+            if run["status"] == "completed" {
+                assert_eq!(run["conclusion"], "cancelled");
+                eprintln!("Verified cancellation of {id}");
+                drop(after);
+                std::fs::remove_dir_all(root)?;
+                return Ok(());
+            }
+            sleep(Duration::from_secs(2)).await;
+        }
+        bail!("Check cancellation on GitHub for run {id}")
+    }
+
+    #[tokio::test]
+    async fn lost_dispatch_reply_finds_original_ticket_without_resubmitting() {
+        use axum::{
+            Json, Router,
+            extract::Query,
+            routing::{get, post},
+        };
+        use serde_json::json;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let mut manager = fixture();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        manager
+            .gh
+            .use_test_server(listener.local_addr().unwrap().port());
+        let mut job = Job::new(&manager.project, Scenario::Project);
+        job.stage = "dispatching".into();
+        job.sha = "abc".into();
+        manager.save(&job).unwrap();
+        let ticket = json!({"id":78,"display_title":format!("GitterUp {}",job.name),
+            "run_attempt":1,"head_sha":"abc","event":"workflow_dispatch",
+            "path":".github/workflows/gitterup-project.yml","status":"queued"});
+        let listed = ticket.clone();
+        let writes = Arc::new(AtomicUsize::new(0));
+        let requests = writes.clone();
+        let stops = Arc::new(AtomicUsize::new(0));
+        let cancellations = stops.clone();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let lookups = reads.clone();
+        let routes = Router::new()
+            .route(
+                "/actions/workflows/gitterup-project.yml/dispatches",
+                post(move || {
+                    requests.fetch_add(1, Ordering::SeqCst);
+                    async { "incomplete response" }
+                }),
+            )
+            .route(
+                "/actions/workflows/gitterup-project.yml/runs",
+                get(move |Query(params): Query<HashMap<String, String>>| {
+                    let rows = if lookups.fetch_add(1, Ordering::SeqCst) == 0 {
+                        vec![]
+                    } else if params["page"] == "1" {
+                        vec![json!({"display_title":"another request"}); 100]
+                    } else {
+                        vec![listed.clone()]
+                    };
+                    async move { Json(json!({"workflow_runs":rows})) }
+                }),
+            )
+            .route("/actions/runs/78", get(move || async move { Json(ticket) }))
+            .route(
+                "/actions/runs/78/cancel",
+                post(move || {
+                    cancellations.fetch_add(1, Ordering::SeqCst);
+                    async { axum::http::StatusCode::NO_CONTENT }
+                }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        assert!(manager.gh.dispatch(&job, "main").await.is_err());
+        manager.cancel_failed_check(&mut job).await.unwrap();
+        let saved = manager.jobs().unwrap().remove(0);
+        assert_eq!(saved.run_id, Some(78));
+        assert!(saved.result.is_none());
+        assert_eq!(reads.load(Ordering::SeqCst), 3);
+        assert_eq!(stops.load(Ordering::SeqCst), 1);
+
+        // After a restart, an identical ticket on a different commit must
+        // never cause cancellation or be written as the original request.
+        job.run_id = None;
+        job.sha = "changed".into();
+        manager.save(&job).unwrap();
+        assert!(manager.recover_one(job).await.is_err());
+        let blocked = manager.jobs().unwrap().remove(0);
+        assert_eq!(blocked.cleanup, "blocked");
+        assert_eq!(blocked.run_id, None);
+        assert_eq!(stops.load(Ordering::SeqCst), 1);
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        server.abort();
     }
 
     #[tokio::test]

@@ -288,6 +288,18 @@ After building the release manager, run `python3 tests/overview.py` from the pro
 
 With Docker BuildKit running, use `sh tests/storage-pressure.sh` from the project root. This fills an 8 MiB memory drive inside the build container. Local test doubles stand in for the worker and GitHub. The test verifies that cleanup runs once, the computer remains reserved and the original result is saved after space returns. The regular Rust tests also exercise a read-only database.
 
+### Test a lost GitHub reply
+
+If the manager stops just as GitHub accepts a check, it may have the ticket but no GitHub run number. It looks for the original ticket before requesting cancellation. It verifies the workflow, revision and first attempt and saves the run number before cancelling. It never sends the build request again during recovery. If the dashboard says cancellation could not be confirmed, look for the ticket in the project's GitHub Actions history before starting another check.
+
+To test this, use a computer with Lima and one authorized, isolated private test project with the machine check. Set `GITTERUP_PROJECT` and `GH_TOKEN` as described above. This test deliberately queues **one real workflow** without starting a worker. It discards the reply, reopens a temporary database in a new manager instance, runs recovery twice and checks the cancellation on GitHub.
+
+```sh
+cargo test --locked --bin gitterup live_recover_missing_reply -- --ignored --nocapture
+```
+
+If the test fails, check the ticket printed in the terminal against GitHub Actions. The temporary database stays at the printed location for review. The offline test `cargo test --locked lost_dispatch_reply` covers a delayed listing, a ticket beyond the first 100 results and refusal to cancel a different revision.
+
 ### Test a network interruption
 
 Use a spare prepared computer, a single trusted private test project with the machine check, and the developer credential described above. Set `GITTERUP_PROJECT` and `GH_TOKEN` in your environment. Choose a time when no other checks will use this computer. From the repository root run

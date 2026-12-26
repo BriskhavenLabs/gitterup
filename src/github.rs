@@ -329,6 +329,30 @@ impl Github {
             .await?;
         Ok(reply["workflow_run_id"].as_u64())
     }
+    // A busy workflow can push the original ticket off the first page while
+    // the manager is offline. Limit reads to ten pages and allow clock skew.
+    async fn find_ticket(&self, file: &str, title: &str, started: u64) -> Result<Option<Value>> {
+        use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+        for page in 1..=10 {
+            let reply = self.get(&format!(
+                "/actions/workflows/{file}/runs?event=workflow_dispatch&per_page=100&page={page}"
+            )).await?;
+            let rows = reply["workflow_runs"].as_array().context("Missing runs")?;
+            if let Some(row) = rows.iter().find(|r| r["display_title"] == title) {
+                return Ok(Some(row.clone()));
+            }
+            let oldest = rows
+                .last()
+                .and_then(|row| row["created_at"].as_str())
+                .and_then(|stamp| OffsetDateTime::parse(stamp, &Rfc3339).ok())
+                .and_then(|stamp| u64::try_from(stamp.unix_timestamp()).ok());
+            if rows.len() < 100 || oldest.is_some_and(|t| t < started.saturating_sub(300)) {
+                return Ok(None);
+            }
+        }
+        bail!("Could not verify the original request in the latest 1,000 runs. Check GitHub.")
+    }
+
     /// Find a dispatch by its unique title and verify the commit before authorizing a worker.
     pub(crate) async fn run(&self, job: &Job) -> Result<Option<Value>> {
         let (file, _) = workflow(job.scenario);
@@ -336,20 +360,10 @@ impl Github {
         let run = if let Some(id) = job.run_id {
             self.get(&format!("/actions/runs/{id}")).await?
         } else {
-            let reply = self
-                .get(&format!(
-                    "/actions/workflows/{file}/runs?event=workflow_dispatch&per_page=50"
-                ))
-                .await?;
-            let Some(row) = reply["workflow_runs"]
-                .as_array()
-                .context("Missing runs")?
-                .iter()
-                .find(|r| r["display_title"] == title)
-            else {
+            let Some(row) = self.find_ticket(file, &title, job.started).await? else {
                 return Ok(None);
             };
-            row.clone()
+            row
         };
         if job.queued_job.is_some() {
             ensure!(queue::matches(job, &run), "The queued build changed");
