@@ -17,7 +17,7 @@ test -f /run/systemd/resolve/resolv.conf
 systemd-detect-virt --vm >/dev/null
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -qy build-essential curl git jq unzip zip ca-certificates libicu74 libkrb5-3 libssl3t64 zlib1g nftables
+apt-get install -qy build-essential curl git gh jq unzip zip ca-certificates libicu74 libkrb5-3 libssl3t64 zlib1g nftables
 useradd -m -s /bin/bash job
 install -d -o job -g job /home/job/actions /opt/hostedtoolcache
 cd /tmp
