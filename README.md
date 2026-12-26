@@ -393,6 +393,25 @@ If a computer is busy, paused or offline, choose **Queue project tests** or **Qu
 
 Choose **Cancel request** to remove it before it starts. Turning off checks for the project also clears the request. If the pairing changes, cancel the old request and choose again. If the default branch, repository identity or commit changes before the check starts, the check stops. Review the latest code before starting a new check. Look for **Queued here** in recent checks after a computer takes the job.
 
+### Use the queue from a terminal
+
+Run these commands on the manager. Replace `example/widgets` with a connected project. The first command saves a request for project tests on the permitted paired computer. **It can start immediately.**
+
+```sh
+gitterup --selected example/widgets queue add project --on paired
+gitterup --selected example/widgets queue show
+```
+
+Choose `check` instead of `project` for a machine check. The required `--on` choice accepts `local`, `paired`, `either` or the permitted paired ID from `machines list`. Choose `either` only if both computers may run this code.
+
+`queue show` displays the waiting time, revision, request ID and computer status. For example, an offline computer needs to reconnect. An idle computer may be waiting for the next scheduling pass. To withdraw a waiting request, replace `REQUEST_ID` below with its full ID.
+
+```sh
+gitterup --selected example/widgets queue cancel REQUEST_ID
+```
+
+Cancellation only affects that waiting request. If it already started or the connection dropped during submission, check `queue show` and `status --live` before trying again. Automatic checks and the GitHub queue have separate controls.
+
 ## Pause a computer
 
 Select the computer under **Run on** and choose **Pause**. This affects every project using that computer. An active job finishes and cleans up. New checks wait for **Resume** or you can select another available computer for a manual check. Closing the window or restarting the manager keeps the pause in effect. Existing automatic settings stay in place.

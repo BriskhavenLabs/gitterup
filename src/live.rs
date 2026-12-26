@@ -1,5 +1,6 @@
 //! Read the local dashboard without opening the job database or contacting GitHub.
 pub(crate) mod machines;
+pub(crate) mod queue;
 pub(crate) mod repos;
 pub(crate) mod run;
 use anyhow::{Context, Result, ensure};
@@ -22,7 +23,8 @@ struct Summary {
     workers: Option<Vec<Worker>>,
     watch: Option<Watch>,
     last_scan: Option<u64>,
-    waiting: Option<serde::de::IgnoredAny>,
+    waiting: Option<serde_json::Value>,
+    local_capacity: Option<Capacity>,
     jobs: Vec<crate::Job>,
     recovering: Vec<String>,
 }
@@ -99,22 +101,28 @@ impl Summary {
         if self.paused.iter().any(|item| item == id) {
             states.push("paused".into());
         }
-        if let Some(worker) = worker {
-            if !worker.online {
-                states.push("offline".into());
-            } else if let Some(info) = &worker.capacity {
-                if info.busy && !self.occupancy.contains_key(id) {
-                    states.push("busy".into());
-                }
-                if info.free_gib < 15 {
-                    states.push(format!("low disk space ({} GiB free)", info.free_gib));
-                }
-                if info.cores < 4 {
-                    states.push("needs four cores".into());
-                }
-            } else {
-                states.push("waiting for capacity".into());
+        if worker.is_some_and(|w| !w.online) {
+            states.push("offline".into());
+        }
+        let capacity = if id == "local" {
+            self.local_capacity.as_ref()
+        } else {
+            worker
+                .filter(|w| w.online)
+                .and_then(|w| w.capacity.as_ref())
+        };
+        if let Some(info) = capacity {
+            if info.busy && !self.occupancy.contains_key(id) {
+                states.push("busy".into());
             }
+            if info.free_gib < 15 {
+                states.push(format!("low disk space ({} GiB free)", info.free_gib));
+            }
+            if info.cores < 4 {
+                states.push("needs four cores".into());
+            }
+        } else if worker.is_some_and(|w| w.online) {
+            states.push("waiting for capacity".into());
         }
         if states.is_empty() {
             "idle".into()

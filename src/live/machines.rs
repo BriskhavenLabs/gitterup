@@ -20,7 +20,8 @@ pub(crate) enum Action {
 }
 
 impl Summary {
-    fn computers(&self) -> &[super::Worker] {
+    // Return the manager inventory or the single worker from a previous version.
+    pub(super) fn computers(&self) -> &[super::Worker] {
         self.workers.as_deref().unwrap_or(self.worker.as_slice())
     }
 

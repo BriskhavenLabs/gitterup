@@ -143,7 +143,72 @@ fn read_running_manager_without_credentials_or_writes() {
             .contains("drained and paused")
     );
     assert!(machines("example/two", &["list"], true).contains("This computer · paused"));
+    // Seed an isolated, paused request without a real GitHub connection.
+    let id = uuid::Uuid::new_v4().to_string();
+    let item = serde_json::json!({"id":id,"scenario":"project","requested":1,"sha":"0123456789abcdef",
+        "repo":1,"branch":"main","local":true,"worker":null});
+    let db = rusqlite::Connection::open(root.join("jobs.sqlite")).unwrap();
+    db.execute(
+        "INSERT INTO waiting VALUES('example/one',?1)",
+        [item.to_string()],
+    )
+    .unwrap();
+    let queue = |project: &str, args: &[&str]| {
+        cli()
+            .args(["--selected", project, "queue"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let other = queue("example/two", &["show"]);
+    assert!(
+        other.status.success()
+            && String::from_utf8_lossy(&other.stdout).contains("No manual request")
+    );
+    assert!(!queue("example/two", &["cancel", &id]).status.success());
+    assert!(
+        !queue(
+            "example/one",
+            &["cancel", &uuid::Uuid::new_v4().to_string()]
+        )
+        .status
+        .success()
+    );
+    let show = queue("example/one", &["show"]);
+    let summary = String::from_utf8_lossy(&show.stdout);
+    assert!(
+        show.status.success()
+            && summary.contains(&id)
+            && summary.contains("Project tests · 01234567")
+            && summary.contains("This computer · paused")
+    );
+    assert!(
+        !queue("example/one", &["add", "check", "--on", "local"])
+            .status
+            .success()
+    );
+    assert!(queue("example/one", &["cancel", &id]).status.success());
+    assert!(!queue("example/one", &["cancel", &id]).status.success());
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM waiting", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    drop(db);
     for (args, reason) in [
+        (vec!["queue", "show"], "Choose a project"),
+        (
+            vec![
+                "--selected",
+                "example/two",
+                "queue",
+                "add",
+                "check",
+                "--on",
+                "paired",
+            ],
+            "Allow a paired computer",
+        ),
         (vec!["run", "--live"], "Choose a project"),
         (
             vec![

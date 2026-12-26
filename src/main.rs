@@ -115,6 +115,11 @@ enum Action {
         #[command(subcommand)]
         action: live::repos::Action,
     },
+    /// Inspect, submit or cancel a waiting request on the running manager.
+    Queue {
+        #[command(subcommand)]
+        action: live::queue::Action,
+    },
     /// List, drain or resume build computers on the running manager.
     Machines {
         #[command(subcommand)]
@@ -1071,12 +1076,10 @@ async fn main() -> Result<()> {
         .data
         .or_else(|| dirs::data_local_dir().map(|p| p.join("gitterup")))
         .context("Choose a data directory")?;
-    if let Action::Run {
-        scenario,
-        live: true,
-        ref on,
-    } = opts.command
-    {
+    if matches!(
+        opts.command,
+        Action::Run { live: true, .. } | Action::Queue { .. }
+    ) {
         let selected = opts.selected.as_deref();
         ensure!(
             opts.project.is_empty()
@@ -1086,7 +1089,13 @@ async fn main() -> Result<()> {
         let project = selected.or_else(|| {
             (!opts.project.is_empty() && !opts.project.contains(',')).then_some(opts.project.trim())
         });
-        return live::run::submit(&root, project, scenario, on.as_deref()).await;
+        match opts.command {
+            Action::Queue { action } => return live::queue::run(&root, project, action).await,
+            Action::Run {
+                scenario, ref on, ..
+            } => return live::run::submit(&root, project, scenario, on.as_deref()).await,
+            _ => unreachable!(),
+        }
     }
     if let Action::Report { days, json } = opts.command {
         return live::report(&root, opts.selected.as_deref(), days, json).await;
@@ -1260,6 +1269,7 @@ async fn main() -> Result<()> {
         | Action::Report { .. }
         | Action::Alerts { .. }
         | Action::Repos { .. }
+        | Action::Queue { .. }
         | Action::Machines { .. }
         | Action::Worker => unreachable!(),
         Action::Recover => {
