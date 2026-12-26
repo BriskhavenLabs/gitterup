@@ -1072,9 +1072,6 @@ fn database(path: &std::path::Path) -> Result<Arc<Mutex<Connection>>> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let opts = Options::parse();
-    if matches!(opts.command, Action::Init) {
-        return machine::init().await;
-    }
     let root = opts
         .data
         .or_else(|| dirs::data_local_dir().map(|p| p.join("gitterup")))
@@ -1147,6 +1144,7 @@ async fn main() -> Result<()> {
         fs2::FileExt::try_lock_exclusive(&lock).context("Another manager is already running")?;
     }
     match opts.command {
+        Action::Init => return preflight::initialize(&root).await,
         Action::Preflight { prepare } => return preflight::run(&root, prepare).await,
         Action::Invite { listen, name } => return link::invite(&root, listen, name),
         Action::Enroll => return link::pairing::from_input(&root).await,

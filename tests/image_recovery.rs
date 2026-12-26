@@ -97,3 +97,85 @@ esac
     assert_eq!(fs::read_to_string(history).unwrap(), registry);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn failed_initial_download_does_not_claim_the_base_name() {
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir(&root).unwrap();
+    let cli = root.join("limactl");
+    // Like Lima, record the new machine before downloading its disk. The
+    // download then fails, leaving a stopped machine that must be removed.
+    fs::write(
+        &cli,
+        r#"#!/bin/sh
+set -eu
+case "$1" in
+  list)
+    for file in "$LAB"/*.machine; do
+      if test -f "$file"; then name=${file##*/}; echo "${name%.machine}"; fi
+    done ;;
+  start)
+    name=${3#--name=}
+    echo "$name" >> "$LAB/attempts"
+    echo "partial" > "$LAB/$name.machine"
+    exit 1 ;;
+  delete)
+    test "$2" = --force
+    test ! -f "$LAB/busy" || exit 1
+    /bin/rm "$LAB/$3.machine" ;;
+  *) exit 1 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    let attempt = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_gitterup"))
+            .arg("--data")
+            .arg(&root)
+            .arg("init")
+            .env("PATH", &root)
+            .env("LAB", &root)
+            .env("LIMA_HOME", &root)
+            .env_remove("GITTERUP_IMAGE")
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let base = root.join("gitterup-base.machine");
+    let marker = root.join("setup-guest");
+    let stale = "gu-aaaaaaaaaaaaaaaaaaaa";
+    let partial = root.join(format!("{stale}.machine"));
+    fs::write(&partial, "partial").unwrap();
+    fs::write(&marker, stale).unwrap();
+    fs::write(root.join("busy"), "").unwrap();
+    assert!(attempt().contains("Could not verify machine removal"));
+    assert!(marker.exists() && partial.exists());
+    fs::remove_file(root.join("busy")).unwrap();
+    if fs2::available_space(&root).unwrap() >= 24 * 1024 * 1024 * 1024 {
+        for _ in 0..2 {
+            let error = attempt();
+            assert!(
+                error.contains("Could not download or start Ubuntu"),
+                "{error}"
+            );
+            assert!(!marker.exists() && !base.exists() && !partial.exists());
+        }
+        let attempts = fs::read_to_string(root.join("attempts")).unwrap();
+        let names: Vec<_> = attempts.lines().collect();
+        assert_eq!(names.len(), 2);
+        assert_ne!(names[0], names[1]);
+        for name in names {
+            assert!(name.starts_with("gu-"));
+            assert!(!root.join(format!("{name}.machine")).exists());
+        }
+    } else {
+        assert!(attempt().contains("Free 24 GiB"));
+        assert!(!marker.exists() && !base.exists() && !partial.exists());
+    }
+    fs::write(&base, "saved").unwrap();
+    assert!(attempt().contains("already exists"));
+    assert_eq!(fs::read_to_string(&base).unwrap(), "saved");
+    fs::remove_dir_all(root).unwrap();
+}

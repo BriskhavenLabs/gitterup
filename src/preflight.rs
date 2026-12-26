@@ -185,12 +185,29 @@ pub(crate) async fn run(root: &Path, prepare: bool) -> Result<()> {
             "Lima could not be installed. Check your connection and retry."
         );
     }
+    prepare_image(root, false).await
+}
+
+/// Initialize a new base image using the installed Lima. The caller holds the
+/// manager lock for root. Return a collision, provisioning or cleanup error.
+pub(crate) async fn initialize(root: &Path) -> Result<()> {
+    prepare_image(root, true).await
+}
+
+// Both installation paths create a disposable staging guest first. Failed
+// downloads must never occupy the base name and prevent the next attempt.
+async fn prepare_image(root: &Path, new_only: bool) -> Result<()> {
     let marker = root.join("setup-guest");
     if marker.try_exists()? {
         machine::dispose(&std::fs::read_to_string(&marker)?).await?;
         std::fs::remove_file(&marker)?;
     }
-    if !machine::has_base().await? {
+    let exists = machine::has_base().await?;
+    ensure!(
+        !new_only || !exists,
+        "An image already exists. It was left unchanged."
+    );
+    if !exists {
         let staging = reserve(&marker).await?;
         let result = machine::stage_image(&staging).await;
         machine::dispose(&staging)
@@ -199,7 +216,11 @@ pub(crate) async fn run(root: &Path, prepare: bool) -> Result<()> {
         std::fs::remove_file(&marker)?;
         result?;
     }
-    let image = crate::images::selected(root, "gitterup-base")?;
+    let image = if new_only {
+        "gitterup-base".to_owned()
+    } else {
+        crate::images::selected(root, "gitterup-base")?
+    };
     machine::ready(&image).await?;
     let name = reserve(&marker).await?;
     let result = machine::prepare(&image, &name).await;

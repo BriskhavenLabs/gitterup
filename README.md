@@ -47,7 +47,11 @@ cargo build --locked --release
 ./target/release/gitterup init
 ```
 
-The installer creates a new Lima image named `gitterup-base`. It does not replace an existing template. Image preparation needs network access to download Ubuntu, packages and the pinned GitHub runner. The job account runs without administrator rights. The guest has no host directory mounts or forwarded SSH agent.
+Run `init` before starting the manager or worker. It prepares Ubuntu on a temporary machine, saves the finished image as `gitterup-base` and checks a disposable copy. It leaves an existing template alone. If the download fails, restore connectivity and run the same command again. Use the same data folder so a retry can finish any interrupted cleanup.
+
+If a previous version left an incomplete base, inspect it with `gitterup preflight --prepare` after stopping the service. This checks the existing image without replacing it. If verification fails, keep that image for inspection. Use `gitterup image update` to create and verify a separate replacement before selecting it.
+
+Image preparation needs network access to download Ubuntu, packages and the pinned GitHub runner. The job account runs without administrator rights. The guest has no host directory mounts or forwarded SSH agent.
 
 ### When a drive fills up
 

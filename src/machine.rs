@@ -237,11 +237,6 @@ fn rejects_other_guests() {
     }
 }
 
-/// Create a new, unmounted Linux template. Returns an error without replacing an existing image.
-pub(crate) async fn init() -> Result<()> {
-    create_image("gitterup-base").await
-}
-
 /// Provision an isolated staging guest with a unique name. If installation succeeds,
 /// clone it into the unused default image slot. The caller owns staging cleanup.
 pub(crate) async fn stage_image(name: &str) -> Result<()> {
@@ -310,7 +305,10 @@ pub(crate) async fn create_image(image: &str) -> Result<()> {
             .status(),
     )
     .await??;
-    ensure!(status.success(), "Could not create the image");
+    ensure!(
+        status.success(),
+        "Could not download or start Ubuntu. Check your internet connection and Lima, then retry."
+    );
     let result = async {
         let mut process = lima()
             .args(["shell", "--workdir=/", image, "sudo", "bash", "-s"])
