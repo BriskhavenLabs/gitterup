@@ -11,6 +11,10 @@ use std::{
 };
 use uuid::Uuid;
 
+// One successful lookup per project in this manager process. Keep idle polling
+// off disk and start with a blank status each time the manager restarts.
+pub(crate) type Scans = Arc<std::sync::Mutex<HashMap<String, (Uuid, u64)>>>;
+
 #[derive(Serialize, Deserialize, Clone)]
 pub(crate) struct Watch {
     #[serde(default)]
@@ -206,14 +210,32 @@ impl Manager {
             .execute("DELETE FROM watches WHERE project=?1", [self.storage_key()])?;
         Ok(())
     }
-    fn warn(&self, version: Uuid, message: Option<&str>) -> Result<()> {
+    /// Return the last successful GitHub scan time in Unix seconds for the supplied
+    /// setting, or None before the first scan. No disk access or errors.
+    pub(crate) fn last_scan(&self, setting: &Watch) -> Option<u64> {
+        self.scans
+            .lock()
+            .unwrap()
+            .get(&self.storage_key())
+            .filter(|(version, _)| *version == setting.version)
+            .map(|(_, time)| *time)
+    }
+
+    fn report_scan(&self, version: Uuid, message: Option<&str>) -> Result<()> {
         let _lock = self.active.lock().unwrap();
         if let Some(mut w) = self.watch()?
             && w.version == version
-            && w.warning.as_deref() != message
         {
-            w.warning = message.map(String::from);
-            self.write_watch(&w)?;
+            if message.is_none() {
+                self.scans
+                    .lock()
+                    .unwrap()
+                    .insert(self.storage_key(), (version, crate::now()));
+            }
+            if w.warning.as_deref() != message {
+                w.warning = message.map(String::from);
+                self.write_watch(&w)?;
+            }
         }
         Ok(())
     }
@@ -234,7 +256,7 @@ impl Manager {
                 .worker()
                 .is_some_and(|x| x.id == id && x.online())
         {
-            return self.warn(
+            return self.report_scan(
                 w.version,
                 Some("Waiting for the selected computer to reconnect."),
             );
@@ -242,7 +264,7 @@ impl Manager {
         let remote = if w.either {
             match self.choose_available(&w, crate::link::Capacity::current(false).available()) {
                 Ok(paired) => paired,
-                Err(error) => return self.warn(w.version, Some(&error.to_string())),
+                Err(error) => return self.report_scan(w.version, Some(&error.to_string())),
             }
         } else {
             w.worker.is_some()
@@ -254,19 +276,19 @@ impl Manager {
                 .filter(|x| Some(x.id) == w.worker)
                 .and_then(|x| x.capacity());
             if !capacity.is_some_and(|c| c.available()) {
-                return self.warn(w.version,Some("Waiting for the paired computer. Check that it is idle and has four cores and 15 GiB free on the build drive."));
+                return self.report_scan(w.version,Some("Waiting for the paired computer. Check that it is idle and has four cores and 15 GiB free on the build drive."));
             }
         } else if let Err(error) = crate::machine::ready(&self.current_image()?).await {
-            return self.warn(w.version, Some(&error.to_string()));
+            return self.report_scan(w.version, Some(&error.to_string()));
         }
         let Ok((branch, sha, repo)) = self.gh.inspect(Scenario::Project).await else {
-            return self.warn(
+            return self.report_scan(
                 w.version,
                 Some("Couldn’t verify the project. Check GitHub access and the project workflow."),
             );
         };
         if repo != w.repo || branch != w.branch {
-            return self.warn(w.version,Some("The project or its main branch changed. Review it before enabling checks again."));
+            return self.report_scan(w.version,Some("The project or its main branch changed. Review it before enabling checks again."));
         }
         let ticket = if w.queue {
             let Ok(next) = self
@@ -274,19 +296,19 @@ impl Manager {
                 .queued(repo, &branch, &sha, |id| self.claimed(id))
                 .await
             else {
-                return self.warn(
+                return self.report_scan(
                     w.version,
                     Some("Couldn’t check the GitHub queue. We’ll try again in a minute."),
                 );
             };
             if next.is_none() {
-                return self.warn(w.version, None);
+                return self.report_scan(w.version, None);
             }
             next
         } else {
             None
         };
-        self.warn(w.version, None)?;
+        self.report_scan(w.version, None)?;
         if !w.queue && sha == w.sha {
             return Ok(());
         }
@@ -375,6 +397,56 @@ mod tests {
     fn pair(m: &mut Manager, id: Uuid, online: bool, free: u64, busy: bool) {
         let worker = crate::link::Link::reported(id, online, free, busy);
         m.computers = crate::link::pairing::Computers::new(Default::default(), Some(worker), None);
+    }
+
+    #[tokio::test]
+    async fn dashboard_only_reports_successful_scans_for_the_current_watch() {
+        use axum::{Json, Router, routing::get};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut m = crate::tests::fixture();
+        m.gh.use_test_server(listener.local_addr().unwrap().port());
+        let routes=Router::new()
+            .route("/",get(|| async {Json(serde_json::json!({"private":true,"archived":false,"fork":false,"id":1,"default_branch":"main"}))}))
+            .route("/commits/HEAD",get(|| async {Json(serde_json::json!({"sha":"previous"}))}))
+            .route("/contents/.github/workflows/gitterup-project.yml",get(|| async {include_str!("../.github/workflows/gitterup-project.yml")}));
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        let id = Uuid::new_v4();
+        pair(&mut m, id, true, 20, false);
+        let mut w = either_watch(id);
+        w.either = false;
+        m.write_watch(&w).unwrap();
+        assert_eq!(m.last_scan(&w), None);
+        let writes = m.db.lock().unwrap().total_changes();
+        m.poll(w.clone(), &mut Turns::default()).await.unwrap();
+        let time = m.last_scan(&w).unwrap();
+        assert_eq!(m.db.lock().unwrap().total_changes(), writes);
+        assert!(m.jobs().unwrap().is_empty());
+        let mut other = m.clone();
+        other.project = "example/other".into();
+        assert_eq!(other.last_scan(&w), None);
+        pair(&mut m, id, false, 20, false);
+        m.poll(w.clone(), &mut Turns::default()).await.unwrap();
+        assert!(m.watch().unwrap().unwrap().warning.is_some());
+        assert_eq!(m.last_scan(&w), Some(time));
+        let old = w.version;
+        w.version = Uuid::new_v4();
+        m.write_watch(&w).unwrap();
+        m.report_scan(old, None).unwrap();
+        assert_eq!(m.last_scan(&w), None);
+        w.queue = true;
+        m.write_watch(&w).unwrap();
+        pair(&mut m, id, true, 20, false);
+        m.poll(w.clone(), &mut Turns::default()).await.unwrap();
+        assert!(
+            m.watch()
+                .unwrap()
+                .unwrap()
+                .warning
+                .unwrap()
+                .contains("queue")
+        );
+        assert_eq!(m.last_scan(&w), None);
+        server.abort();
     }
 
     #[tokio::test]

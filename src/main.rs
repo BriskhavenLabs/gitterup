@@ -222,6 +222,7 @@ struct Manager {
     project: String,
     image: String,
     active: Active,
+    scans: watch::Scans,
     computers: link::pairing::Computers,
 }
 impl Manager {
@@ -1055,6 +1056,7 @@ async fn main() -> Result<()> {
         project,
         image: opts.image,
         active: Default::default(),
+        scans: Default::default(),
     };
     let mut managers = vec![m.clone()];
     managers.extend(projects.into_iter().map(|(project, gh)| Manager {
@@ -1138,6 +1140,7 @@ mod tests {
             project: "example/project".into(),
             image: "test-image".into(),
             active: Default::default(),
+            scans: Default::default(),
         }
     }
 

@@ -9,7 +9,7 @@
   import Machine from './Machine.svelte'
 
   type Job = {template?:string|null;failed_job?:number|null;waiting_id?:string|null;queued_job?:number|null;worker_id:string|null;automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
-  type Snapshot={image?:import('svelte').ComponentProps<typeof BuildImage>['image']|null;waiting?:{id:string;worker:string|null;local:boolean;sha:string;scenario:string}|null;revision?:number;checksDisabled?:boolean;managerOnly?:boolean;container?:boolean;recovering?:string[];addOrganization?:boolean;desktop?:boolean;paused?:string[];projects?:string[];occupancy?:Record<string,string>;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];watch:{either?:boolean;worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
+  type Snapshot={image?:import('svelte').ComponentProps<typeof BuildImage>['image']|null;waiting?:{id:string;worker:string|null;local:boolean;sha:string;scenario:string}|null;revision?:number;checksDisabled?:boolean;managerOnly?:boolean;container?:boolean;recovering?:string[];addOrganization?:boolean;desktop?:boolean;paused?:string[];projects?:string[];occupancy?:Record<string,string>;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];lastScan?:number|null;watch:{either?:boolean;worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
   const token=location.hash.slice(1)||sessionStorage.getItem('session')||''
   if(location.hash){sessionStorage.removeItem('project');sessionStorage.setItem('session',token);history.replaceState(null,'',location.pathname)}
   let scope=locationScope()
@@ -60,6 +60,17 @@
   let otherName=$derived(remote?'This computer':data?.worker?.name)
   let paused=$derived(data?.paused?.includes(computerId))
   let watchPaused=$derived(data?.watch && !data.watch.either && data.paused?.includes(data.watch.worker||'local'))
+  let watchBusy=$derived(!!data?.watch && !!data?.occupancy?.[data.watch.worker||'local'])
+  let watchStatus=$derived.by(()=>{
+    const watch=data?.watch
+    if(!watch)return ''
+    if(watchPaused)return 'Waiting for '+watch.computer+' to resume.'
+    if(!watch.either && watchBusy)return 'Waiting for '+watch.computer+' to be free before checking again.'
+    if(!watch.either && watch.worker && (watch.worker!==data?.worker?.id||!data.worker.online))return 'Waiting for '+watch.computer+' to reconnect.'
+    if(watch.warning)return watch.warning
+    if(!data?.lastScan)return watch.queue?'Waiting for the first GitHub queue check.':'Waiting to check GitHub for new code.'
+    return (watch.queue?'Looking for requests on ':'Checking for new code on ')+watch.branch+' every minute when available.'
+  })
   let machine=$derived(busy?current?.worker_name:remote?data?.worker?.name:null)
   let offline=$derived(remote&&!data?.worker?.online)
   let blocked=$derived(current?.cleanup==='blocked')
@@ -345,8 +356,11 @@
     <div>
       {#if data.watch}
         <b>{data.watch.queue?'GitHub queue on':'Automatic checks on'} · {data.watch.computer}</b>
-        {#if watchPaused}<p>Waiting for {data.watch.computer} to resume.</p>
-        {:else}<p>{data.watch.warning || (data.watch.queue?'Looking for requests from GitHub on ':'Checking for changes to ')+data.watch.branch+' every minute. Turning this off keeps active jobs running.'}</p>{/if}
+        <p>{watchStatus}</p>
+        {#if data.lastScan}
+          <p>Last checked GitHub <time datetime={new Date(data.lastScan*1000).toISOString()}>{new Date(data.lastScan*1000).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit',second:'2-digit'})}</time></p>
+        {/if}
+        {#if busy || watchBusy}<p>Turning this off keeps active jobs running.</p>{/if}
       {:else}
         <label>Run automatically
           <select bind:value={trigger} disabled={pending} aria-label="Run automatically">

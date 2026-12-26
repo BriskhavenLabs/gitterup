@@ -54,7 +54,7 @@ try {
         return route.fulfill({json:placed})
       }
       if(path==='/api/watch/queue-either-worker-1')state.watch={branch:'main',computer:'Build Mac or this computer',worker:worker.id,queue:true,either:true}
-      if(path==='/api/watch/paired')state.watch={branch:'main',computer:worker.name}
+      if(path==='/api/watch/paired')state.watch={branch:'main',computer:worker.name,worker:worker.id}
       if(path==='/api/watch/queue-paired')state.watch={queue:true,branch:'main',computer:worker.name}
       if(path==='/api/watch/off')state.watch=null
       await route.fulfill({status:204})
@@ -117,13 +117,32 @@ try {
     assert.equal(await either.isChecked(),false)
     await button('Turn on').click()
     await page.getByText('GitHub queue on · Build Mac').waitFor()
+    await page.getByText('Waiting for the first GitHub queue check.').waitFor()
     await button('Turn off').click()
     await page.getByLabel('Run automatically').selectOption('changes')
     await button('Turn on').click()
     await page.getByText('Automatic checks on · Build Mac').waitFor()
-    state.jobs.push(job)
     const update=()=>socket.send(JSON.stringify(state))
+    await page.getByText('Waiting to check GitHub for new code.').waitFor()
+    state.lastScan=1750000000
     update()
+    const scanned=page.getByRole('region',{name:'Automatic checks'}).locator('time')
+    await scanned.waitFor()
+    assert.equal(await scanned.getAttribute('datetime'),new Date(state.lastScan*1000).toISOString())
+    state.watch.warning='Check access to this project.'
+    update()
+    await page.getByText(state.watch.warning).waitFor()
+    assert.ok(await scanned.isVisible())
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+    state.watch.warning=null
+    worker.online=false
+    update()
+    await page.getByText('Waiting for Build Mac to reconnect.').waitFor()
+    worker.online=true
+    state.occupancy={[worker.id]:project}
+    state.jobs.push(job)
+    update()
+    await page.getByText('Waiting for Build Mac to be free before checking again.').waitFor()
     await page.getByRole('heading',{name:'Waiting for GitHub'}).waitFor()
     const row=page.locator('summary')
     assert.match(await row.innerText(),/Automatic/)

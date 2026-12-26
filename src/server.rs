@@ -426,6 +426,8 @@ async fn change_image(
 fn snapshot(app: &App) -> anyhow::Result<serde_json::Value> {
     let revision = app.revision.load(Ordering::Acquire);
     let m = &app.manager;
+    let watch = m.watch()?;
+    let last_scan = watch.as_ref().and_then(|w| m.last_scan(w));
     let (jobs, recovering) = {
         let active = m.active.lock().unwrap();
         let mut jobs = m.jobs()?;
@@ -455,7 +457,7 @@ fn snapshot(app: &App) -> anyhow::Result<serde_json::Value> {
     let catalog = app.projects.read().unwrap();
     let projects = catalog.iter().map(|m| &m.project).collect::<Vec<_>>();
     Ok(
-        json!({"image":image,"revision":revision,"checksDisabled":m.checks_disabled()?,"managerOnly":m.manager_only,"container":m.computers.published.is_some(),"recovering":recovering,"addOrganization":app.connections.is_some(),"desktop":app.desktop,"paused":m.paused()?,"projects":projects,"waiting":m.waiting()?,"occupancy":m.occupancy()?,"watch":m.watch()?,"pairing":m.computers.status(),"worker":m.computers.worker().map(|w|json!({"id":w.id,"name":w.name,"online":w.online(),"capacity":w.capacity()})),"project":m.project,"jobs":jobs,"platform":"Ubuntu"}),
+        json!({"image":image,"revision":revision,"checksDisabled":m.checks_disabled()?,"managerOnly":m.manager_only,"container":m.computers.published.is_some(),"recovering":recovering,"addOrganization":app.connections.is_some(),"desktop":app.desktop,"paused":m.paused()?,"projects":projects,"waiting":m.waiting()?,"occupancy":m.occupancy()?,"watch":watch,"lastScan":last_scan,"pairing":m.computers.status(),"worker":m.computers.worker().map(|w|json!({"id":w.id,"name":w.name,"online":w.online(),"capacity":w.capacity()})),"project":m.project,"jobs":jobs,"platform":"Ubuntu"}),
     )
 }
 async fn state(

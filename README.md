@@ -251,6 +251,8 @@ GitterUp prefers the paired worker. If it is busy, offline, paused, awaiting cle
 
 While the manager is running it checks the default branch once a minute when idle. Several changes between polls produce one build of the latest revision. The manager remembers the project identity, branch, computer and last claimed revision across restarts. It waits for the chosen computer to reconnect and verifies the project workflow before running. It never automatically retries a failed or interrupted build. Open the check details to see the revision and whether it started automatically.
 
+Look for **Last checked GitHub** to see when the manager last reached GitHub and verified the project. In queue mode this also requires a successful check for requests. The time updates even if there is nothing new to run. A warning leaves the previous time visible. After the manager restarts or you change the setting, the time appears after the next successful lookup. To see whether a build passed, open **Recent checks**.
+
 Choose **Turn off** to stop future checks. An active check can finish or you can stop it separately. If the project or default branch changes, review the new target before turning checks back on.
 
 ## Pick up requests from GitHub
