@@ -57,24 +57,142 @@ fn choose(state: &Summary, on: &str) -> Result<Allowed> {
     Ok(Allowed { local, worker })
 }
 
-fn describe(state: &Summary, item: &Request) -> Result<String> {
-    let kind = match item.scenario.as_str() {
-        "check" => "Machine check",
-        "project" => "Project tests",
-        _ => bail!("Unknown request. Check the dashboard."),
+// A running job can release space during cleanup. Wait for its next report
+// before suggesting an operator action on that computer.
+fn next_step(
+    state: &Summary,
+    id: &str,
+    name: &str,
+    online: bool,
+    report: Option<&super::Capacity>,
+) -> Option<String> {
+    if state.paused.iter().any(|key| key == id) {
+        Some(format!("Resume {name} after maintenance"))
+    } else if !online {
+        Some(format!("Reconnect {name}"))
+    } else if state.occupancy.contains_key(id)
+        || state
+            .reserved
+            .as_ref()
+            .is_some_and(|ids| ids.iter().any(|key| key == id))
+    {
+        None
+    } else {
+        report.filter(|info| !info.busy).and_then(|info| {
+            if info.free_gib < crate::machine::RUN_GIB {
+                Some(format!(
+                    "Free {} more GiB on {name}",
+                    crate::machine::RUN_GIB - info.free_gib
+                ))
+            } else if info.cores < 4 {
+                Some("Choose a computer with four cores".into())
+            } else {
+                None
+            }
+        })
+    }
+}
+
+impl Request {
+    fn kind(&self) -> Result<&'static str> {
+        match self.scenario.as_str() {
+            "check" => Ok("Machine check"),
+            "project" => Ok("Project tests"),
+            _ => bail!("Unknown request. Check the dashboard."),
+        }
+    }
+
+    fn age(&self, now: u64) -> String {
+        match now.checked_sub(self.requested) {
+            None => "waiting · check the manager clock".into(),
+            Some(n @ 0..60) => format!("waiting {n}s"),
+            Some(n @ 60..3600) => format!("waiting {}m {}s", n / 60, n % 60),
+            Some(n) => format!("waiting {}h {}m", n / 3600, n / 60 % 60),
+        }
+    }
+
+    // Keep normal work separate from problems that need an operator.
+    // If either destination can make progress, do not ask for intervention.
+    fn guidance(&self, state: &Summary) -> (Vec<String>, Option<String>) {
+        let mut names = Vec::new();
+        let mut actions = Vec::new();
+        let mut progressing = false;
+        let mut check = |id: &str, name: String, online: bool, report: Option<&super::Capacity>| {
+            let action = next_step(state, id, &name, online, report);
+            names.push(name);
+            if let Some(action) = action {
+                if !actions.contains(&action) {
+                    actions.push(action);
+                }
+            } else {
+                progressing = true;
+            }
+        };
+        if let Some(id) = self.worker {
+            let Some(w) = state.computers().iter().find(|w| w.id == id.to_string()) else {
+                return (
+                    vec![],
+                    Some("Pairing changed. Cancel this request and choose again.".into()),
+                );
+            };
+            check(&w.id, text(&w.name), w.online, w.capacity.as_ref());
+        }
+        if self.local && !state.manager_only {
+            check(
+                "local",
+                "this computer".into(),
+                true,
+                state.local_capacity.as_ref(),
+            );
+        }
+        let hint = if state.checks_disabled {
+            Some("Checks are disabled for this project.".into())
+        } else if names.is_empty() {
+            Some("Review the computers for this request.".into())
+        } else if progressing {
+            None
+        } else {
+            if let Some(first) = actions.get_mut(1).and_then(|action| action.get_mut(..1)) {
+                first.make_ascii_lowercase();
+            }
+            Some(format!("{}.", actions.join(" or ")))
+        };
+        (names, hint)
+    }
+}
+
+/// Render a waiting request from a live snapshot at the given Unix time.
+/// Fall back to a short notice for older responses. Never print request secrets.
+pub(super) fn brief(state: &Summary, value: &serde_json::Value, now: u64) -> Vec<String> {
+    let fallback = || vec!["Waiting request · see queue show".into()];
+    let Ok(item) = Request::deserialize(value) else {
+        return fallback();
     };
+    let Ok(kind) = item.kind() else {
+        return fallback();
+    };
+    let (names, hint) = item.guidance(state);
+    let mut first = format!("{kind} · {}", item.age(now));
+    if !names.is_empty() {
+        first.push_str(&format!(" · {}", names.join(" or ")));
+    }
+    let mut lines = vec![first];
+    lines.extend(hint);
+    lines
+}
+
+fn describe(state: &Summary, item: &Request) -> Result<String> {
+    let kind = item.kind()?;
     let revision: String = text(&item.sha).chars().take(8).collect();
     let mut lines = vec![
         format!(
-            "{} · {kind} · {revision} · waiting {}s",
+            "{} · {kind} · {revision} · {}",
             text(&state.project),
-            crate::now().saturating_sub(item.requested)
+            item.age(crate::now())
         ),
         format!("Request {}", item.id),
     ];
-    if state.checks_disabled {
-        lines.push("Checks are disabled for this project.".into());
-    }
+    lines.extend(item.guidance(state).1);
     if item.local {
         lines.push(format!("This computer · {}", state.computer("local", None)));
     }
@@ -169,4 +287,63 @@ pub(crate) async fn run(root: &Path, selected: Option<&str>, action: Action) -> 
         println!("{} · Waiting request cancelled.", text(&state.project));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn waiting_advice_only_when_all_choices_need_help() {
+        let id = Uuid::new_v4();
+        let mut request = json!({"id":Uuid::new_v4(),"scenario":"check","requested":100,"sha":"secret","local":true,"worker":id});
+        let mut state: Summary = serde_json::from_value(json!({
+            "project":"example/site","projects":["example/site"],"managerOnly":false,
+            "checksDisabled":false,"occupancy":{},"paused":["local"],"jobs":[],"recovering":[],
+            "workers":[{"id":id,"name":"Studio\n","online":false}],
+            "localCapacity":{"cores":4,"free_gib":12,"busy":false}
+        }))
+        .unwrap();
+        assert_eq!(
+            brief(&state, &request, 170),
+            [
+                "Machine check · waiting 1m 10s · Studio or this computer",
+                "Reconnect Studio or resume this computer after maintenance."
+            ]
+        );
+        state.paused.clear();
+        assert_eq!(
+            brief(&state, &request, 3710)[0],
+            "Machine check · waiting 1h 0m · Studio or this computer"
+        );
+        assert_eq!(
+            brief(&state, &request, 170)[1],
+            "Reconnect Studio or free 3 more GiB on this computer."
+        );
+        state.local_capacity.as_mut().unwrap().busy = true;
+        assert_eq!(brief(&state, &request, 170).len(), 1);
+        state.local_capacity.as_mut().unwrap().busy = false;
+        state.reserved = Some(vec!["local".into()]);
+        assert_eq!(brief(&state, &request, 170).len(), 1);
+        state.reserved = None;
+        state.local_capacity.as_mut().unwrap().free_gib = 20;
+        assert_eq!(brief(&state, &request, 170).len(), 1);
+        request["local"] = json!(false);
+        assert_eq!(
+            brief(&state, &request, 99),
+            [
+                "Machine check · waiting · check the manager clock · Studio",
+                "Reconnect Studio."
+            ]
+        );
+        state.workers.as_mut().unwrap()[0].online = true;
+        assert_eq!(brief(&state, &request, 100).len(), 1);
+        request["local"] = json!(true);
+        state.workers = Some(vec![]);
+        assert_eq!(
+            brief(&state, &request, 101)[1],
+            "Pairing changed. Cancel this request and choose again."
+        );
+    }
 }

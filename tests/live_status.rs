@@ -182,6 +182,19 @@ fn read_running_manager_without_credentials_or_writes() {
             .output()
             .unwrap()
     };
+    let live = |project: &str| {
+        let output = cli()
+            .args(["--selected", project, "status", "--live"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let waiting = live("example/one");
+    assert!(waiting.contains("Project tests · waiting"));
+    assert!(waiting.contains("Resume this computer after maintenance."));
+    assert!(!waiting.contains(&id) && !waiting.contains("01234567"));
+    assert!(!live("example/two").contains("Project tests · waiting"));
     let blocked = alerts("example/one");
     assert_eq!(blocked.status.code(), Some(3));
     assert!(
@@ -210,6 +223,7 @@ fn read_running_manager_without_credentials_or_writes() {
             && summary.contains(&id)
             && summary.contains("Project tests · 01234567")
             && summary.contains("This computer · paused")
+            && summary.contains("Resume this computer after maintenance.")
     );
     assert!(
         !queue("example/one", &["add", "check", "--on", "local"])
@@ -217,6 +231,7 @@ fn read_running_manager_without_credentials_or_writes() {
             .success()
     );
     assert!(queue("example/one", &["cancel", &id]).status.success());
+    assert!(!live("example/one").contains("Project tests · waiting"));
     assert!(!queue("example/one", &["cancel", &id]).status.success());
     assert!(alerts("example/one").status.success());
     assert_eq!(

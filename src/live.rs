@@ -176,8 +176,8 @@ impl Summary {
         } else {
             lines.push("Automatic checks are off".into());
         }
-        if self.waiting.is_some() {
-            lines.push("One request is waiting for a free computer".into());
+        if let Some(item) = &self.waiting {
+            lines.extend(queue::brief(self, item, now));
         }
         for (index, j) in self.jobs.iter().enumerate() {
             if index > 0 && j.cleanup == "clean" {
@@ -487,7 +487,7 @@ mod tests {
         assert!(output.contains("reserved for example/site"));
         assert!(output.contains("last checked GitHub 11s ago"));
         assert!(output.contains("https://github.com/example/site/actions/runs/42"));
-        assert!(output.contains("waiting for a free computer"));
+        assert!(output.contains("Waiting request · see queue show"));
         assert!(!output.contains("private"));
     }
 }
