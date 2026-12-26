@@ -191,11 +191,14 @@ async fn inspect() -> Result<Report> {
     } else {
         sysctl("kern.hv_support").await == 1
     };
+    #[cfg(not(target_os = "windows"))]
     let lima = machine::lima()
         .arg("--version")
         .status()
         .await
         .is_ok_and(|status| status.success());
+    #[cfg(target_os = "windows")]
+    let lima = false;
     report.firmware = linux
         && Path::new("/usr/lib/ipxe/qemu/efi-virtio.rom").is_file()
         && Path::new(if x64 {

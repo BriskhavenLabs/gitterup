@@ -83,7 +83,9 @@ impl Probes {
                 None if previous.finished.elapsed() < RETRY => return Ok(false),
                 Some(start) if start.elapsed() < INTERVAL => {
                     if let Some(candidate) = previous.scan.ready.take() {
-                        let target = if w.extras.is_empty() {
+                        let target = if w.fleet {
+                            Target::Fleet
+                        } else if w.extras.is_empty() {
                             Target::fixed(candidate.remote)
                         } else {
                             Target::Available(w.worker.context("Choose a primary worker.")?)
@@ -166,7 +168,8 @@ impl Probes {
         let Some(w) = manager.watch()? else {
             return Ok(false);
         };
-        if !w.either
+        if !w.fleet
+            && !w.either
             && w.extras.is_empty()
             && (manager.active.lock().unwrap().contains_key(&w.worker)
                 || manager
@@ -295,6 +298,7 @@ mod tests {
             first_pending: false,
             queue: false,
             either: false,
+            fleet: false,
             version: Uuid::new_v4(),
             repo: 1,
             branch: "main".into(),
@@ -386,6 +390,7 @@ mod tests {
                 first_pending: false,
                 queue: false,
                 either: false,
+                fleet: false,
                 version: Uuid::new_v4(),
                 repo: 1,
                 branch: "main".into(),

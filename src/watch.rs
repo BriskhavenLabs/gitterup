@@ -30,6 +30,10 @@ pub(crate) struct Watch {
     first_pending: bool,
     #[serde(default)]
     either: bool,
+    /// When true, route queued jobs across all paired computers (and local when allowed)
+    /// filtered by matching guest OS and processor architecture.
+    #[serde(default)]
+    fleet: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     extras: Vec<Uuid>,
     version: Uuid,
@@ -43,8 +47,17 @@ pub(crate) struct Watch {
     review_run: Option<u64>,
 }
 impl Watch {
+    pub(crate) fn is_fleet(&self) -> bool {
+        self.fleet
+    }
+
+    pub(crate) fn version_matches(&self, version: Uuid) -> bool {
+        self.version == version
+    }
+
     fn allows(&self, worker: Option<Uuid>) -> bool {
-        self.worker == worker
+        self.fleet
+            || self.worker == worker
             || worker.is_some_and(|id| self.extras.contains(&id))
             || (self.either && self.worker.is_some() && worker.is_none())
     }
@@ -214,6 +227,7 @@ impl Manager {
         self.write_watch(&Watch {
             queue: trigger == Trigger::Queue,
             first_pending: trigger == Trigger::FirstAndChanges,
+            fleet: false,
             extras,
             either,
             version: Uuid::new_v4(),
@@ -227,11 +241,10 @@ impl Manager {
         })
     }
     /// Enable automatic GitHub queue polling by default for a connected, enabled
-    /// project without requiring a manual per-repo opt-in. When a paired worker
-    /// exists and the project has no explicit computer restriction yet, allows
-    /// both this computer and the paired worker so jobs flow across the shared
-    /// FIFO pool. Upgrades an earlier local-only auto-queue watch once a paired
-    /// worker is allowed. Returns true if a watch was created or upgraded.
+    /// project without requiring a manual per-repo opt-in. Uses the shared fleet
+    /// FIFO pool across all paired computers (and this computer when allowed),
+    /// matching each queued job's requested OS and processor architecture.
+    /// Upgrades earlier auto-queue watches to fleet mode. Returns true if created or upgraded.
     pub(crate) fn enable_default_queue(&self) -> Result<bool> {
         if self.checks_disabled()? {
             return Ok(false);
@@ -239,30 +252,36 @@ impl Manager {
         let Some(repo) = self.gh.repo_id() else {
             return Ok(false);
         };
-        let mut allowed = self.allowed()?;
-        if allowed.worker.is_none()
-            && let Some(first) = self.computers.workers().into_iter().next()
-        {
-            let has_explicit: bool = self.db.lock().unwrap().query_row(
-                "SELECT EXISTS(SELECT 1 FROM project_computers WHERE project=?1)",
-                [self.storage_key()],
-                |r| r.get(0),
-            )?;
-            if !has_explicit {
-                let next = crate::placement::Allowed {
-                    local: allowed.local,
-                    worker: Some(first.id),
-                };
-                self.change_allowed(allowed, next)?;
-                allowed = next;
-            }
-        }
+        let allowed = self.allowed()?;
         let can_local = !self.manager_only && allowed.local;
-        let paired = allowed.worker.and_then(|id| self.computers.find(id));
-        let (worker, either, computer) = match (can_local, paired) {
-            (true, Some(w)) => (Some(w.id), true, format!("{} or this computer", w.name)),
+        let workers = self.computers.workers();
+        let primary = allowed
+            .worker
+            .and_then(|id| self.computers.find(id))
+            .or_else(|| workers.first().cloned());
+        if !can_local && primary.is_none() {
+            return Ok(false);
+        }
+        let (worker, either, computer) = match (can_local, primary) {
+            (true, Some(w)) => (
+                Some(w.id),
+                true,
+                if workers.len() > 1 {
+                    "Shared fleet pool".into()
+                } else {
+                    format!("{} or this computer", w.name)
+                },
+            ),
             (true, None) => (None, false, "This computer".into()),
-            (false, Some(w)) => (Some(w.id), false, w.name),
+            (false, Some(w)) => (
+                Some(w.id),
+                false,
+                if workers.len() > 1 {
+                    "Shared fleet pool".into()
+                } else {
+                    w.name
+                },
+            ),
             (false, None) => return Ok(false),
         };
         let _lock = self.active.lock().unwrap();
@@ -271,9 +290,9 @@ impl Manager {
         }
         if let Some(existing) = self.watch()? {
             let upgrade = existing.queue
-                && existing.worker.is_none()
-                && !existing.either
-                && worker.is_some();
+                && existing.extras.is_empty()
+                && (!existing.fleet
+                    || (existing.worker.is_none() && !existing.either && worker.is_some()));
             if !upgrade {
                 return Ok(false);
             }
@@ -281,6 +300,7 @@ impl Manager {
         self.write_watch(&Watch {
             queue: true,
             first_pending: false,
+            fleet: true,
             extras: Vec::new(),
             either,
             version: Uuid::new_v4(),
@@ -369,57 +389,147 @@ impl Manager {
         self.free_worker(primary, &w.extras, active)
     }
 
-    async fn poll(&self, w: Watch, scan: &mut Scan) -> Result<()> {
-        if let Err(error) = self.require_allowed(w.either || w.worker.is_none(), w.worker) {
-            return self.report_scan(w.version, Some(&error.to_string()));
-        }
-        let pool = !w.extras.is_empty();
-        if pool {
-            let primary = w.worker.context("Choose a primary worker.")?;
-            let ready = {
-                let active = self.active.lock().unwrap();
-                self.scheduled_worker(primary, w.version, &active)
-            };
-            match ready {
-                Ok(Some(_)) => (),
-                // Availability is displayed from current reports. A busy
-                // worker is normal and must not overwrite a GitHub warning.
-                Ok(None) => return Ok(()),
-                Err(error) => return self.report_scan(w.version, Some(&error.to_string())),
-            }
-        }
-        if !pool && !w.either && self.is_paused(w.worker)? {
-            return Ok(());
-        }
-        if !pool
-            && !w.either
-            && let Some(id) = w.worker
-            && !self.computers.find(id).is_some_and(|x| x.online())
-        {
-            return self.report_scan(
-                w.version,
-                Some("Waiting for the selected computer to reconnect."),
-            );
-        }
-        let remote = if w.either {
-            match self.choose_available(&w, crate::link::Capacity::current(false).available()) {
-                Ok(paired) => paired,
-                Err(error) => return self.report_scan(w.version, Some(&error.to_string())),
-            }
-        } else {
-            w.worker.is_some()
+    /// Select a free, online, unpaused computer allowed by `w` whose guest OS and
+    /// processor architecture satisfy `(os, arch)`. Prefers paired workers before the
+    /// local computer. Returns `Ok(Some(Some(id)))` for a paired worker, `Ok(Some(None))`
+    /// for local, or `Ok(None)` if no matching computer is currently free.
+    pub(crate) fn pick_computer(
+        &self,
+        w: &Watch,
+        os: crate::link::GuestOs,
+        arch: Option<crate::link::Architecture>,
+        local_ready: bool,
+        active: &HashMap<Option<Uuid>, crate::Reservation>,
+    ) -> Result<Option<Option<Uuid>>> {
+        let occupied = self.occupancy()?;
+        let paused = self.paused()?;
+        let is_free = |id: Option<Uuid>| {
+            let key = crate::computer_key(id);
+            !active.contains_key(&id) && !occupied.contains_key(&key) && !paused.contains(&key)
         };
-        if remote && !pool {
-            let capacity = w
-                .worker
-                .and_then(|id| self.computers.find(id))
-                .and_then(|x| x.capacity());
-            if !capacity.is_some_and(|c| c.available()) {
-                return self.report_scan(w.version,Some("Waiting for the paired computer. Check that it is idle and has four cores and 15 GiB free on the build drive."));
+        let worker_ids: Vec<Uuid> = if w.fleet {
+            self.computers.workers().into_iter().map(|c| c.id).collect()
+        } else {
+            w.worker
+                .into_iter()
+                .chain(w.extras.iter().copied())
+                .collect()
+        };
+        for id in worker_ids {
+            if !is_free(Some(id)) {
+                continue;
             }
-        } else if !remote && let Err(error) = crate::machine::ready(&self.current_image()?).await {
-            return self.report_scan(w.version, Some(&error.to_string()));
+            let Some(worker) = self.computers.find(id).filter(|c| c.online()) else {
+                continue;
+            };
+            let matches = match worker.capacity() {
+                Some(cap) => cap.available() && cap.matches(os, arch),
+                None => {
+                    os == crate::link::GuestOs::Linux
+                        && arch.is_none_or(|wanted| wanted == crate::link::Architecture::Arm64)
+                }
+            };
+            if matches {
+                return Ok(Some(Some(id)));
+            }
         }
+        let local_allowed = if w.fleet {
+            !self.manager_only && self.allowed()?.local
+        } else {
+            (w.worker.is_none() || w.either) && !self.manager_only
+        };
+        if local_allowed
+            && local_ready
+            && is_free(None)
+            && crate::link::GuestOs::native() == os
+            && arch.is_none_or(|wanted| wanted == crate::link::Architecture::native())
+        {
+            return Ok(Some(None));
+        }
+        Ok(None)
+    }
+
+    async fn poll(&self, w: Watch, scan: &mut Scan) -> Result<()> {
+        let (remote, local_ready) = if w.fleet {
+            let occupied = self.occupancy()?;
+            let paused = self.paused()?;
+            let is_free = |id: Option<Uuid>| {
+                let active = self.active.lock().unwrap();
+                let key = crate::computer_key(id);
+                !active.contains_key(&id) && !occupied.contains_key(&key) && !paused.contains(&key)
+            };
+            let local_allowed = !self.manager_only && self.allowed()?.local;
+            let local_ready = if local_allowed
+                && is_free(None)
+                && crate::link::Capacity::current(false).available()
+            {
+                crate::machine::ready(&self.current_image()?).await.is_ok()
+            } else {
+                false
+            };
+            let any_worker_free = self.computers.workers().into_iter().any(|worker| {
+                is_free(Some(worker.id))
+                    && worker.online()
+                    && worker.capacity().is_none_or(|c| c.available())
+            });
+            if !local_ready && !any_worker_free {
+                return Ok(());
+            }
+            (any_worker_free, local_ready)
+        } else {
+            if let Err(error) = self.require_allowed(w.either || w.worker.is_none(), w.worker) {
+                return self.report_scan(w.version, Some(&error.to_string()));
+            }
+            let pool = !w.extras.is_empty();
+            if pool {
+                let primary = w.worker.context("Choose a primary worker.")?;
+                let ready = {
+                    let active = self.active.lock().unwrap();
+                    self.scheduled_worker(primary, w.version, &active)
+                };
+                match ready {
+                    Ok(Some(_)) => (),
+                    // Availability is displayed from current reports. A busy
+                    // worker is normal and must not overwrite a GitHub warning.
+                    Ok(None) => return Ok(()),
+                    Err(error) => return self.report_scan(w.version, Some(&error.to_string())),
+                }
+            }
+            if !pool && !w.either && self.is_paused(w.worker)? {
+                return Ok(());
+            }
+            if !pool
+                && !w.either
+                && let Some(id) = w.worker
+                && !self.computers.find(id).is_some_and(|x| x.online())
+            {
+                return self.report_scan(
+                    w.version,
+                    Some("Waiting for the selected computer to reconnect."),
+                );
+            }
+            let local_ok = crate::link::Capacity::current(false).available();
+            let remote = if w.either {
+                match self.choose_available(&w, local_ok) {
+                    Ok(paired) => paired,
+                    Err(error) => return self.report_scan(w.version, Some(&error.to_string())),
+                }
+            } else {
+                w.worker.is_some()
+            };
+            if remote && !pool {
+                let capacity = w
+                    .worker
+                    .and_then(|id| self.computers.find(id))
+                    .and_then(|x| x.capacity());
+                if !capacity.is_some_and(|c| c.available()) {
+                    return self.report_scan(w.version,Some("Waiting for the paired computer. Check that it is idle and has four cores and 15 GiB free on the build drive."));
+                }
+            } else if !remote && let Err(error) = crate::machine::ready(&self.current_image()?).await {
+                return self.report_scan(w.version, Some(&error.to_string()));
+            }
+            (remote, !remote || (w.either && local_ok))
+        };
         // Only a GitHub request consumes the polling interval. A worker
         // can reconnect seconds after the manager starts.
         scan.requested = Some(Instant::now());
@@ -443,7 +553,19 @@ impl Manager {
                 );
             }
             use crate::github::queue::Lookup;
-            let ticket = match self.gh.queued(repo, |id| self.claimed_job(id)).await {
+            let ticket = match self
+                .gh
+                .queued(repo, |ticket| {
+                    if self.claimed_job(ticket.job)? {
+                        return Ok(false);
+                    }
+                    let active = self.active.lock().unwrap();
+                    Ok(self
+                        .pick_computer(&w, ticket.os, ticket.arch, local_ready, &active)?
+                        .is_some())
+                })
+                .await
+            {
                 Ok(Lookup::Ready(ticket)) => ticket,
                 Ok(Lookup::Empty) => return self.report_scan(w.version, None),
                 Ok(Lookup::Review { run, reason }) => {
@@ -522,7 +644,7 @@ impl Manager {
                 "The scheduled workers changed."
             );
         }
-        if w.either {
+        if w.either && !w.fleet {
             ensure!(
                 !self.manager_only && w.worker.and_then(|id| self.computers.find(id)).is_some(),
                 "The paired computer changed. Review your choice."
@@ -564,6 +686,7 @@ mod tests {
             extras: vec![],
             worker: Some(id),
             either: true,
+            fleet: false,
             first_pending: false,
             queue: false,
             version: Uuid::new_v4(),
@@ -1194,6 +1317,7 @@ mod tests {
         let watch = Watch {
             extras: vec![],
             either: false,
+            fleet: false,
             version,
             first_pending: false,
             queue: true,
@@ -1296,6 +1420,7 @@ mod tests {
         let mut w = Watch {
             extras: vec![],
             either: false,
+            fleet: false,
             version,
             first_pending: false,
             queue: true,
@@ -1319,6 +1444,8 @@ mod tests {
                         run,
                         job: run + 1,
                         label: "gitterup".into(),
+                        os: crate::link::GuestOs::Linux,
+                        arch: None,
                         branch: "main".into(),
                         sha: "same".into(),
                         workflow_name: "CI".into(),
@@ -1362,6 +1489,7 @@ mod tests {
         let w = Watch {
             extras: vec![],
             either: false,
+            fleet: false,
             first_pending: false,
             queue: false,
             version,
@@ -1397,5 +1525,128 @@ mod tests {
         m.disable().unwrap();
         assert!(reserve(&m, "three").is_err());
         assert_eq!(m.jobs().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn mixed_fleet_isolates_linux_and_windows_x64_jobs() {
+        use crate::{
+            github::queue::Ticket,
+            link::{Architecture, GuestOs, Link, pairing::Computers},
+        };
+        let mut m = crate::tests::fixture();
+        m.manager_only = true;
+        let linux_id = Uuid::new_v4();
+        let windows_id = Uuid::new_v4();
+        m.computers = Computers::new(Default::default(), None, None);
+        m.computers.add_worker(Link::reported_platform(
+            linux_id,
+            true,
+            GuestOs::Linux,
+            Architecture::Arm64,
+            40,
+            false,
+        ));
+        m.computers.add_worker(Link::reported_platform(
+            windows_id,
+            true,
+            GuestOs::Windows,
+            Architecture::X64,
+            80,
+            false,
+        ));
+        let version = Uuid::new_v4();
+        let w = Watch {
+            extras: vec![],
+            either: false,
+            fleet: true,
+            first_pending: false,
+            queue: true,
+            version,
+            repo: 9,
+            branch: "main".into(),
+            worker: Some(linux_id),
+            computer: "Shared fleet pool".into(),
+            sha: String::new(),
+            warning: None,
+            review_run: None,
+        };
+        m.write_watch(&w).unwrap();
+
+        let win_ticket = Ticket {
+            run: 100,
+            job: 101,
+            label: "gitterup".into(),
+            os: GuestOs::Windows,
+            arch: Some(Architecture::X64),
+            branch: "main".into(),
+            sha: "abc".into(),
+            workflow_name: "CI".into(),
+            job_name: "Windows Build".into(),
+        };
+        let (win_job, _) = m
+            .reserve(
+                Scenario::Project,
+                Target::Fleet,
+                Some((version, "abc".into(), Some(win_ticket.clone()))),
+            )
+            .unwrap();
+        assert_eq!(win_job.worker_id, Some(windows_id));
+        assert_eq!(win_job.os, GuestOs::Windows);
+        assert_eq!(win_job.arch, Architecture::X64);
+
+        // With the Windows worker busy, another Windows job cannot fall back to the Linux worker.
+        let win_ticket_2 = Ticket {
+            job: 102,
+            ..win_ticket
+        };
+        assert!(
+            m.reserve(
+                Scenario::Project,
+                Target::Fleet,
+                Some((version, "abc".into(), Some(win_ticket_2))),
+            )
+            .is_err()
+        );
+
+        // Meanwhile, a Linux job still routes cleanly to the Linux worker and never to Windows.
+        let linux_ticket = Ticket {
+            run: 200,
+            job: 201,
+            label: "gitterup".into(),
+            os: GuestOs::Linux,
+            arch: None,
+            branch: "main".into(),
+            sha: "def".into(),
+            workflow_name: "CI".into(),
+            job_name: "Linux Check".into(),
+        };
+        let (linux_job, _) = m
+            .reserve(
+                Scenario::Project,
+                Target::Fleet,
+                Some((version, "def".into(), Some(linux_ticket.clone()))),
+            )
+            .unwrap();
+        assert_eq!(linux_job.worker_id, Some(linux_id));
+        assert_eq!(linux_job.os, GuestOs::Linux);
+        assert_eq!(linux_job.arch, Architecture::Arm64);
+
+        // Free the Windows worker while Linux stays busy: a second Linux job must NOT land on Windows.
+        let mut finished_win = win_job;
+        finished_win.cleanup = "clean".into();
+        m.save(&finished_win).unwrap();
+        m.release(&finished_win);
+        let linux_ticket_2 = Ticket {
+            job: 202,
+            ..linux_ticket
+        };
+        assert!(
+            m.reserve(
+                Scenario::Project,
+                Target::Fleet,
+                Some((version, "def".into(), Some(linux_ticket_2))),
+            )
+            .is_err()
+        );
     }
 }

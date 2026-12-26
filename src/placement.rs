@@ -221,7 +221,9 @@ impl Manager {
     /// if the selected computer is unpaired, disallowed or cannot be verified.
     pub(crate) fn require_target(&self, target: &Target) -> Result<()> {
         match target {
-            Target::Available(_) => anyhow::bail!("Choose a fixed computer for automatic checks."),
+            Target::Available(_) | Target::Fleet => {
+                anyhow::bail!("Choose a fixed computer for automatic checks.")
+            }
             Target::Local => self.require_allowed(true, None),
             Target::Paired => self.require_allowed(false, self.allowed()?.worker),
             Target::Worker(id) => self.require_allowed(false, Some(*id)),

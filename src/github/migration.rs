@@ -49,10 +49,10 @@ fn yaml_key(trimmed: &str) -> Option<&str> {
 /// Replace only the `runs-on` setting for each target job in a workflow file,
 /// preserving triggers, comments, steps, permissions, environments and line endings.
 /// Return None if any requested job's `runs-on` could not be rewritten into valid YAML.
-fn rewrite_runs_on(source: &str, targets: &HashMap<&str, &'static str>) -> Option<String> {
+fn rewrite_runs_on(source: &str, targets: &HashMap<&str, String>) -> Option<String> {
     let lines: Vec<&str> = source.split_inclusive('\n').collect();
     let mut out = String::with_capacity(source.len() + 64);
-    let mut remaining: HashMap<&str, &'static str> = targets.clone();
+    let mut remaining: HashMap<&str, String> = targets.clone();
     let mut in_jobs = false;
     let mut jobs_indent: Option<usize> = None;
     let mut current_job: Option<String> = None;
@@ -100,12 +100,10 @@ fn rewrite_runs_on(source: &str, targets: &HashMap<&str, &'static str>) -> Optio
             let prop_col = *prop_indent.get_or_insert(indent);
             if indent == prop_col
                 && let Some(after) = trimmed.strip_prefix("runs-on:")
-                && let Some(label) = remaining.remove(job_name)
+                && let Some(runs_on) = remaining.remove(job_name)
             {
                 let prefix = &body[..indent];
-                out.push_str(&format!(
-                    "{prefix}runs-on: [self-hosted, Linux, {label}]{eol}"
-                ));
+                out.push_str(&format!("{prefix}runs-on: {runs_on}{eol}"));
                 i += 1;
                 let value = after.trim();
                 if value.is_empty() || value.starts_with('#') {
@@ -178,9 +176,9 @@ pub(super) fn plan(
         if routable.is_empty() {
             continue;
         }
-        let targets: HashMap<&str, &'static str> = routable
+        let targets: HashMap<&str, String> = routable
             .iter()
-            .map(|r| (r.job.as_str(), r.label))
+            .map(|r| (r.job.as_str(), r.target_runs_on()))
             .collect();
         let Some(updated) = rewrite_runs_on(source, &targets) else {
             result.blocked = true;
@@ -191,8 +189,10 @@ pub(super) fn plan(
         };
         for item in &routable {
             result.steps.push(format!(
-                "Route {file} / {} to [self-hosted, Linux, {}] (was {}).",
-                item.job, item.label, item.current_route
+                "Route {file} / {} to {} (was {}).",
+                item.job,
+                item.target_runs_on(),
+                item.current_route
             ));
         }
         result.forward.push_str(&patch(file, source, &updated));
@@ -236,16 +236,23 @@ jobs:
       id-token: write
     steps:
       - run: node deploy.mjs
+
+  win-build:
+    name: Windows Build
+    runs-on: windows-latest
+    steps:
+      - run: cargo build --release
 "#;
         let sources = HashMap::from([("deploy.yml".to_owned(), original.to_owned())]);
         let entries = [json!({"type": "file", "name": "deploy.yml"})];
         let review = plan(&entries, &sources, 0);
         assert!(!review.blocked);
-        assert_eq!(review.steps.len(), 2);
+        assert_eq!(review.steps.len(), 3);
         let applied =
             diffy::apply(original, &diffy::Patch::from_str(&review.forward).unwrap()).unwrap();
         assert!(applied.contains("    runs-on: [self-hosted, Linux, gitterup]\n"));
         assert!(applied.contains("    runs-on: [self-hosted, Linux, gitterup-deploy]\n"));
+        assert!(applied.contains("    runs-on: [self-hosted, Windows, X64, gitterup]\n"));
         assert!(applied.contains("    permissions:\n      id-token: write\n"));
         assert!(applied.contains("    needs: check\n"));
         let reverted =

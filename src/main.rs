@@ -14,7 +14,7 @@ mod report;
 mod server;
 mod setup;
 mod software;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(all(unix, any(target_os = "linux", test)))]
 mod volume_keys;
 mod waiting;
 mod watch;
@@ -188,6 +188,8 @@ struct Job {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     worker_build: Option<software::Build>,
     #[serde(default)]
+    os: link::GuestOs,
+    #[serde(default)]
     arch: link::Architecture,
     #[serde(default)]
     template: Option<String>,
@@ -244,6 +246,7 @@ impl Job {
         Self {
             manager_build: software::current(),
             worker_build: None,
+            os: link::GuestOs::native(),
             arch: link::Architecture::native(),
             template: None,
             name: machine::guest_name(),
@@ -283,13 +286,15 @@ impl Job {
 }
 
 /// Computers approved for a check. Either pins the paired identity
-/// shown on the dashboard and also permits local execution.
+/// shown on the dashboard and also permits local execution. Fleet picks
+/// any free computer in the shared FIFO pool matching the job's OS/arch.
 pub(crate) enum Target {
     Local,
     Paired,
     Worker(Uuid),
     Either(Uuid),
     Available(Uuid),
+    Fleet,
 }
 
 impl Target {
@@ -497,7 +502,7 @@ impl Manager {
         ensure!(
             matches!(
                 target,
-                Target::Paired | Target::Worker(_) | Target::Available(_)
+                Target::Paired | Target::Worker(_) | Target::Available(_) | Target::Fleet
             ) || !self.manager_only,
             "Choose a paired computer"
         );
@@ -511,6 +516,26 @@ impl Manager {
         let mut lock = self.active.lock().unwrap();
         self.require_checks()?;
         let chosen = match target {
+            Target::Fleet => {
+                let (version, _, ticket) = revision
+                    .as_ref()
+                    .context("Fleet placement requires an automatic queue ticket")?;
+                let w = self
+                    .watch()?
+                    .context("Automatic checks have been turned off")?;
+                ensure!(
+                    w.version_matches(*version) && w.is_fleet(),
+                    "Automatic checks changed."
+                );
+                let (os, arch) = ticket
+                    .as_ref()
+                    .map(|t| (t.os, t.arch))
+                    .unwrap_or((link::GuestOs::Linux, None));
+                let local_ready = !self.manager_only
+                    && (!self.serving || link::Capacity::current(false).available());
+                self.pick_computer(&w, os, arch, local_ready, &lock)?
+                    .context("No matching computer is ready for this job's platform.")?
+            }
             Target::Available(primary) if waiting.is_none() => Some(match &revision {
                 Some((version, _, _)) => self.scheduled_worker(primary, *version, &lock)?,
                 None => self.free_worker(primary, &self.additional()?, &lock)?,
@@ -529,7 +554,7 @@ impl Manager {
                     Target::Either(id) => self
                         .available_target(id, link::Capacity::current(false).available(), &lock)?
                         .then_some(id),
-                    Target::Available(_) => {
+                    Target::Available(_) | Target::Fleet => {
                         anyhow::bail!("Choose a fixed computer for automatic checks.")
                     }
                 }
@@ -544,9 +569,16 @@ impl Manager {
                 .filter(|w| w.online())
                 .context("The paired computer is offline")?;
             report = worker.capacity();
+            job.os = report.as_ref().map(|c| c.os).unwrap_or_default();
             job.arch = report.as_ref().map(|c| c.arch).unwrap_or_default();
             job.worker_id = Some(worker.id);
             job.worker_name = Some(worker.name.clone());
+        }
+        if let Some((_, _, Some(ticket))) = &revision {
+            ensure!(
+                job.os == ticket.os && ticket.arch.is_none_or(|wanted| job.arch == wanted),
+                "The selected computer does not match the job's platform"
+            );
         }
         ensure!(
             !lock.contains_key(&job.worker_id),
@@ -692,13 +724,13 @@ impl Manager {
             return Ok(());
         }
         j.worker_build = match &remote {
-            Some(worker) => worker.preparation_build(j.arch)?,
+            Some(worker) => worker.preparation_build(j.os, j.arch)?,
             None => j.manager_build.clone(),
         };
         self.step(j, "preparing")?;
         let preparing = Instant::now();
         if let Some(worker) = &remote {
-            worker.request(j.arch.prepare(j.name.clone())).await?;
+            worker.request(j.os.prepare(j.arch, j.name.clone())?).await?;
         } else {
             machine::prepare(
                 j.template.as_deref().context("Missing worker image")?,

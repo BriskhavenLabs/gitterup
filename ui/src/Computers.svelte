@@ -2,7 +2,7 @@
   import {diskAdvice} from './activity'
   import { Monitor, Plus, X } from '@lucide/svelte'
   type Invitation={discoverable?:boolean;id?:string;code?:string;address?:string;name?:string;remaining?:number;candidate?:string;failed?:number;message?:string;committing?:boolean}
-  type Worker={id:string;name:string;online:boolean;capacity?:{cores:number;free_gib:number;busy:boolean}|null}
+  type Worker={id:string;name:string;online:boolean;capacity?:{os?:string;arch?:string;cores:number;free_gib:number;busy:boolean}|null}
   let {automaticExtras,waitingExtras,manualAccess,additional=[],ubuntuWorker,project,allowWorker,ready,canWorker,container=false,pairing,worker:current,workers,occupied,busy:currentBusy,token}:{
     automaticExtras?:string[];waitingExtras?:string[]
     manualAccess:(id:string,allow:boolean)=>Promise<void>;additional?:string[]

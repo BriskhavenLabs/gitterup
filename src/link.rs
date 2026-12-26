@@ -152,6 +152,7 @@ pub(crate) enum Command {
     Ping,
     Prepare(String),
     PrepareX64(String),
+    PrepareWindowsX64(String),
     Start(String, String),
     Dispose(String),
 }
@@ -177,8 +178,48 @@ async fn receive<T: DeserializeOwned>(stream: &mut (impl AsyncRead + Unpin)) -> 
     Ok(serde_json::from_slice(&bytes)?)
 }
 
+/// Guest operating system provided by a worker or requested by a GitHub job.
+/// Older workers and saved jobs were exclusively Linux.
+#[derive(Serialize, Deserialize, PartialEq, Eq, Clone, Copy, Debug, Default)]
+pub(crate) enum GuestOs {
+    #[default]
+    Linux,
+    Windows,
+}
+impl GuestOs {
+    /// Return the guest operating system built into this binary without I/O.
+    pub(crate) fn native() -> Self {
+        if cfg!(target_os = "windows") {
+            Self::Windows
+        } else {
+            Self::Linux
+        }
+    }
+
+    /// Return the GitHub Actions self-hosted runner OS label (`Linux` or `Windows`).
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Linux => "Linux",
+            Self::Windows => "Windows",
+        }
+    }
+
+    /// Encode a guest prepare command for the worker's OS and processor architecture.
+    /// Fails if an unsupported OS/architecture pair (such as Windows ARM64) is requested.
+    pub(crate) fn prepare(self, arch: Architecture, name: String) -> Result<Command> {
+        match (self, arch) {
+            (Self::Linux, Architecture::Arm64) => Ok(Command::Prepare(name)),
+            (Self::Linux, Architecture::X64) => Ok(Command::PrepareX64(name)),
+            (Self::Windows, Architecture::X64) => Ok(Command::PrepareWindowsX64(name)),
+            (Self::Windows, Architecture::Arm64) => {
+                anyhow::bail!("Windows ARM64 workers are not supported yet.")
+            }
+        }
+    }
+}
+
 // Older workers and saved jobs were exclusively ARM64.
-#[derive(Serialize, Deserialize, PartialEq, Clone, Copy, Debug, Default)]
+#[derive(Serialize, Deserialize, PartialEq, Eq, Clone, Copy, Debug, Default)]
 pub(crate) enum Architecture {
     #[default]
     #[serde(rename = "ARM64")]
@@ -195,8 +236,9 @@ impl Architecture {
         }
     }
 
-    /// Encode a guest name for the selected worker. Legacy messages mean ARM64.
-    /// Infallible. The worker checks its own architecture before creating a guest.
+    /// Encode a guest name for a Linux worker. Legacy messages mean ARM64.
+    /// Infallible. The worker checks its own OS and architecture before creating a guest.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn prepare(self, name: String) -> Command {
         match self {
             Self::Arm64 => Command::Prepare(name),
@@ -209,6 +251,8 @@ impl Architecture {
 pub(crate) struct Capacity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     build: Option<crate::software::Build>,
+    #[serde(default)]
+    pub(crate) os: GuestOs,
     #[serde(default)]
     pub(crate) arch: Architecture,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -268,11 +312,18 @@ impl Capacity {
         Ok(info)
     }
 
+    /// Check whether this host's guest OS and processor architecture satisfy a job's request.
+    /// Returns false if the guest OS differs or an explicitly requested architecture differs.
+    pub(crate) fn matches(&self, os: GuestOs, arch: Option<Architecture>) -> bool {
+        self.os == os && arch.is_none_or(|wanted| self.arch == wanted)
+    }
+
     /// Report capacity for the current host and its supplied busy state.
     /// An unavailable measurement reports zero, preventing automatic placement.
     pub(crate) fn current(busy: bool) -> Self {
         Self {
             build: crate::software::current(),
+            os: GuestOs::native(),
             arch: Architecture::native(),
             stopped_guest: None,
             cores: std::thread::available_parallelism()
@@ -297,13 +348,35 @@ impl Link {
     /// report for scheduling tests. Does not start a listener or perform I/O.
     #[cfg(test)]
     pub(crate) fn reported(id: Uuid, online: bool, free_gib: u64, busy: bool) -> Self {
+        Self::reported_platform(
+            id,
+            online,
+            GuestOs::Linux,
+            Architecture::Arm64,
+            free_gib,
+            busy,
+        )
+    }
+
+    /// Simulate a paired host with an explicit guest OS and processor architecture
+    /// for mixed-platform routing tests. Does not start a listener or perform I/O.
+    #[cfg(test)]
+    pub(crate) fn reported_platform(
+        id: Uuid,
+        online: bool,
+        os: GuestOs,
+        arch: Architecture,
+        free_gib: u64,
+        busy: bool,
+    ) -> Self {
         Self {
             id,
             listener: None,
             name: "Test computer".into(),
             channel: Arc::new(Mutex::new(online.then(|| mpsc::channel(1).0))),
             capacity: Arc::new(Mutex::new(Some(Capacity {
-                arch: Architecture::Arm64,
+                os,
+                arch,
                 build: None,
                 stopped_guest: None,
                 cores: 4,
@@ -366,30 +439,31 @@ pub(crate) struct Assignment {
     capacity: Arc<Mutex<Option<Capacity>>>,
 }
 impl Assignment {
-    /// Check the latest heartbeat against the reserved architecture before
-    /// requesting a guest. Return the worker build when known. Fail on a lost
-    /// connection, changed architecture, busy worker or insufficient resources.
+    /// Check the latest heartbeat against the reserved guest OS and architecture
+    /// before requesting a guest. Return the worker build when known. Fail on a lost
+    /// connection, changed platform, busy worker or insufficient resources.
     pub(crate) fn preparation_build(
         &self,
-        expected: Architecture,
+        expected_os: GuestOs,
+        expected_arch: Architecture,
     ) -> Result<Option<crate::software::Build>> {
         let report = self.capacity.lock().unwrap();
         ensure!(
             self.connected(),
             "The paired computer disconnected before preparation. Reconnect it and try again."
         );
-        // Older ARM64 workers only acknowledge pings. They still check disk
+        // Older Linux ARM64 workers only acknowledge pings. They still check disk
         // space and reject a second guest locally before creating anything.
         let Some(info) = report.as_ref() else {
             ensure!(
-                expected == Architecture::Arm64,
-                "The paired computer did not confirm x64 support. Check the worker version."
+                expected_os == GuestOs::Linux && expected_arch == Architecture::Arm64,
+                "The paired computer did not confirm platform support. Check the worker version."
             );
             return Ok(None);
         };
         ensure!(
-            info.arch == expected,
-            "The paired computer changed processor type. Check the pairing before trying again."
+            info.os == expected_os && info.arch == expected_arch,
+            "The paired computer changed platform. Check the pairing before trying again."
         );
         info.require_available()?;
         Ok(info.build.clone().filter(crate::software::Build::valid))
@@ -432,7 +506,9 @@ impl Link {
                 Some((cmd,res))=rx.recv()=>(cmd,Some(res)),
             };
             let seconds = match command {
-                Command::Prepare(_) | Command::PrepareX64(_) => 240,
+                Command::Prepare(_)
+                | Command::PrepareX64(_)
+                | Command::PrepareWindowsX64(_) => 240,
                 Command::Dispose(_) => 130,
                 _ => 12,
             };
@@ -565,13 +641,27 @@ async fn work(
         let result: Result<()> = async {
             match cmd {
                 Command::Ping => (),
-                Command::Prepare(_) if Architecture::native() != Architecture::Arm64 => {
-                    anyhow::bail!("Expected ARM64")
+                Command::Prepare(_)
+                    if GuestOs::native() != GuestOs::Linux
+                        || Architecture::native() != Architecture::Arm64 =>
+                {
+                    anyhow::bail!("Expected Linux ARM64")
                 }
-                Command::PrepareX64(_) if Architecture::native() != Architecture::X64 => {
-                    anyhow::bail!("Expected x64")
+                Command::PrepareX64(_)
+                    if GuestOs::native() != GuestOs::Linux
+                        || Architecture::native() != Architecture::X64 =>
+                {
+                    anyhow::bail!("Expected Linux x64")
                 }
-                Command::Prepare(name) | Command::PrepareX64(name) => {
+                Command::PrepareWindowsX64(_)
+                    if GuestOs::native() != GuestOs::Windows
+                        || Architecture::native() != Architecture::X64 =>
+                {
+                    anyhow::bail!("Expected Windows x64")
+                }
+                Command::Prepare(name)
+                | Command::PrepareX64(name)
+                | Command::PrepareWindowsX64(name) => {
                     ensure!(active.is_none(), "Already busy");
                     let drain = marker.with_file_name("disconnecting");
                     ensure!(!drain.try_exists()?, "Worker is disconnecting");
@@ -695,6 +785,7 @@ mod tests {
     fn old_workers_and_new_labels_agree() {
         let old: Capacity =
             serde_json::from_str(r#"{"cores":4,"free_gib":18,"busy":false}"#).unwrap();
+        assert_eq!(old.os, GuestOs::Linux);
         assert_eq!(old.arch, Architecture::Arm64);
         assert_eq!(serde_json::to_value(old.arch).unwrap(), "ARM64");
         assert!(matches!(
@@ -703,11 +794,24 @@ mod tests {
         ));
         let x64: Capacity =
             serde_json::from_str(r#"{"arch":"X64","cores":4,"free_gib":18,"busy":false}"#).unwrap();
+        assert_eq!(x64.os, GuestOs::Linux);
         assert_eq!(serde_json::to_value(x64.arch).unwrap(), "X64");
         assert!(matches!(
             x64.arch.prepare("sample".into()),
             Command::PrepareX64(_)
         ));
+        let win: Capacity = serde_json::from_str(
+            r#"{"os":"Windows","arch":"X64","cores":8,"free_gib":120,"busy":false}"#,
+        )
+        .unwrap();
+        assert_eq!(win.os, GuestOs::Windows);
+        assert_eq!(win.arch, Architecture::X64);
+        assert!(matches!(
+            win.os.prepare(win.arch, "sample".into()).unwrap(),
+            Command::PrepareWindowsX64(_)
+        ));
+        assert!(win.matches(GuestOs::Windows, Some(Architecture::X64)));
+        assert!(!win.matches(GuestOs::Linux, None));
         assert!(serde_json::from_str::<Architecture>(r#""other""#).is_err());
     }
 
@@ -1188,9 +1292,10 @@ mod tests {
         let (tx, rx) = mpsc::channel(1);
         *link.channel.lock().unwrap() = Some(tx);
         let worker = link.assignment().unwrap();
-        let check = || worker.preparation_build(Architecture::Arm64);
+        let check = || worker.preparation_build(GuestOs::Linux, Architecture::Arm64);
         assert!(check().is_ok());
-        assert!(worker.preparation_build(Architecture::X64).is_err());
+        assert!(worker.preparation_build(GuestOs::Linux, Architecture::X64).is_err());
+        assert!(worker.preparation_build(GuestOs::Windows, Architecture::X64).is_err());
         link.capacity.lock().unwrap().as_mut().unwrap().busy = true;
         assert!(check().err().unwrap().to_string().contains("busy"));
         {
@@ -1208,7 +1313,8 @@ mod tests {
         );
         *link.capacity.lock().unwrap() = None;
         assert!(check().unwrap().is_none());
-        assert!(worker.preparation_build(Architecture::X64).is_err());
+        assert!(worker.preparation_build(GuestOs::Linux, Architecture::X64).is_err());
+        assert!(worker.preparation_build(GuestOs::Windows, Architecture::X64).is_err());
         drop(rx);
         assert!(check().is_err());
     }
@@ -1283,7 +1389,9 @@ mod tests {
         let manager = link.clone();
         let check = tokio::spawn(async move {
             let worker = manager.ready_assignment().await.unwrap();
-            worker.preparation_build(Architecture::Arm64).unwrap();
+            worker
+                .preparation_build(GuestOs::Linux, Architecture::Arm64)
+                .unwrap();
             worker
                 .request(Command::Prepare("example".into()))
                 .await

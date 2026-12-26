@@ -40,7 +40,7 @@ pub(crate) struct DiscoveredManager {
 }
 
 /// Return a short human-readable display name for this computer.
-/// Uses the macOS ComputerName when available and falls back to the local hostname.
+/// Uses the macOS ComputerName or Windows COMPUTERNAME when available and falls back to hostname.
 pub(crate) fn local_hostname() -> String {
     #[cfg(target_os = "macos")]
     if let Ok(output) = std::process::Command::new("/usr/sbin/scutil")
@@ -53,6 +53,23 @@ pub(crate) fn local_hostname() -> String {
             return value;
         }
     }
+    #[cfg(target_os = "windows")]
+    if let Ok(value) = std::env::var("COMPUTERNAME") {
+        let value = value.trim().to_owned();
+        if name_ok(&value) {
+            return value;
+        }
+    }
+    #[cfg(target_os = "windows")]
+    if let Ok(output) = std::process::Command::new("hostname").output()
+        && output.status.success()
+    {
+        let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if name_ok(&value) {
+            return value;
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
     if let Ok(output) = std::process::Command::new("hostname").arg("-s").output()
         && output.status.success()
     {
@@ -61,7 +78,11 @@ pub(crate) fn local_hostname() -> String {
             return value;
         }
     }
-    "Build Mac".into()
+    if cfg!(target_os = "windows") {
+        "Windows worker".into()
+    } else {
+        "Build Mac".into()
+    }
 }
 
 async fn advertise(socket: UdpSocket, address: SocketAddrV4, name: String) {
@@ -339,12 +360,14 @@ impl Computers {
     #[cfg(test)]
     pub(crate) fn add_ready_worker(&self) -> Uuid {
         let id = Uuid::new_v4();
-        self.state
-            .lock()
-            .unwrap()
-            .workers
-            .push((PathBuf::new(), Link::reported(id, true, 30, false)));
+        self.add_worker(Link::reported(id, true, 30, false));
         id
+    }
+
+    /// Add a specific simulated worker to a test registry without opening a listener.
+    #[cfg(test)]
+    pub(crate) fn add_worker(&self, worker: Link) {
+        self.state.lock().unwrap().workers.push((PathBuf::new(), worker));
     }
 
     /// Reopen the original pairing and additional listeners under root.

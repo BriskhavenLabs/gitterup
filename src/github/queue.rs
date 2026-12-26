@@ -1,7 +1,10 @@
 //! Poll queued GitHub Actions jobs for an enabled repository and match
 //! unassigned jobs whose `runs-on` labels request GitterUp.
 use super::Github;
-use crate::Job;
+use crate::{
+    Job,
+    link::{Architecture, GuestOs},
+};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
@@ -15,6 +18,8 @@ pub(crate) struct Ticket {
     pub(crate) run: u64,
     pub(crate) job: u64,
     pub(crate) label: String,
+    pub(crate) os: GuestOs,
+    pub(crate) arch: Option<Architecture>,
     pub(crate) branch: String,
     pub(crate) sha: String,
     pub(crate) workflow_name: String,
@@ -52,25 +57,40 @@ fn unassigned(job: &Value) -> bool {
         }
 }
 
-/// Return the single GitterUp runner class requested by a job's labels, if any.
-/// Requires `self-hosted` and `Linux` plus either `gitterup` or `gitterup-deploy`,
-/// never both at once. No I/O or errors.
-pub(crate) fn requested_label(labels: &[Value]) -> Option<&'static str> {
+/// Parse the GitterUp runner class, guest OS, and optional architecture requested
+/// by a job's `runs-on` labels. Requires `self-hosted`, exactly one supported OS
+/// (`Linux` or `Windows`), at most one processor architecture (`ARM64` or `X64`),
+/// and either `gitterup` or `gitterup-deploy` (never both). No I/O or errors.
+pub(crate) fn requested_target(
+    labels: &[Value],
+) -> Option<(&'static str, GuestOs, Option<Architecture>)> {
     let has = |wanted: &str| {
         labels
             .iter()
             .any(|l| l.as_str().is_some_and(|s| s.eq_ignore_ascii_case(wanted)))
     };
-    if !has("self-hosted") || !has("Linux") {
+    if !has("self-hosted") || has("macOS") {
         return None;
     }
+    let os = match (has("Linux"), has("Windows")) {
+        (true, false) => GuestOs::Linux,
+        (false, true) => GuestOs::Windows,
+        _ => return None,
+    };
+    let arch = match (has("ARM64"), has("X64")) {
+        (true, false) => Some(Architecture::Arm64),
+        (false, true) => Some(Architecture::X64),
+        (false, false) => None,
+        (true, true) => return None,
+    };
     let check = has(CHECK_LABEL);
     let deploy = has(DEPLOY_LABEL);
-    match (check, deploy) {
-        (true, false) => Some(CHECK_LABEL),
-        (false, true) => Some(DEPLOY_LABEL),
-        _ => None,
-    }
+    let label = match (check, deploy) {
+        (true, false) => CHECK_LABEL,
+        (false, true) => DEPLOY_LABEL,
+        _ => return None,
+    };
+    Some((label, os, arch))
 }
 
 fn waiting_jobs(
@@ -91,7 +111,7 @@ fn waiting_jobs(
         let Some(labels) = job["labels"].as_array() else {
             continue;
         };
-        let Some(label) = requested_label(labels) else {
+        let Some((label, os, arch)) = requested_target(labels) else {
             continue;
         };
         if job["run_id"] != run || job["status"] != "queued" || !unassigned(job) {
@@ -110,6 +130,8 @@ fn waiting_jobs(
             run,
             job: job_id,
             label: label.to_owned(),
+            os,
+            arch,
             branch: job_branch.to_owned(),
             sha: job_sha.to_owned(),
             workflow_name: workflow_name.trim().to_owned(),
@@ -122,12 +144,13 @@ fn waiting_jobs(
 
 impl Github {
     /// Find the oldest unassigned queued GitterUp job for this repository across
-    /// queued and in-progress runs. Reject fork pull requests (`head_repository.id != repo`)
-    /// and skip job IDs already claimed by this manager. Propagate API and claim errors.
+    /// queued and in-progress runs that passes `eligible` (unclaimed and runnable
+    /// by a free matching computer). Reject fork pull requests (`head_repository.id != repo`).
+    /// Propagate API and eligibility errors.
     pub(crate) async fn queued(
         &self,
         repo: u64,
-        claimed_job: impl Fn(u64) -> Result<bool>,
+        eligible: impl Fn(&Ticket) -> Result<bool>,
     ) -> Result<Lookup> {
         let mut runs: Vec<(u64, String, String, String)> = Vec::new();
         for status in ["queued", "in_progress"] {
@@ -158,7 +181,7 @@ impl Github {
                 .get(&format!("/actions/runs/{run}/jobs?per_page=100"))
                 .await?;
             for ticket in waiting_jobs(&jobs, run, &branch, &sha, &workflow_name) {
-                if !claimed_job(ticket.job)? {
+                if eligible(&ticket)? {
                     return Ok(Lookup::Ready(ticket));
                 }
             }
@@ -167,7 +190,7 @@ impl Github {
     }
 
     /// Recheck the queued job before preparing a guest or issuing its registration.
-    /// Fail if another runner took it, the run ended, or its label or repository changed.
+    /// Fail if another runner took it, the run ended, or its platform/label/repository changed.
     pub(crate) async fn verify_waiting(&self, job: &Job) -> Result<()> {
         let id = job.run_id.context("Missing queue ID")?;
         let target_job = job.queued_job.context("Missing queued job ID")?;
@@ -189,7 +212,11 @@ impl Github {
             .into_iter()
             .find(|t| t.job == target_job);
         ensure!(
-            found.is_some_and(|t| t.label == expected_label),
+            found.is_some_and(|t| {
+                t.label == expected_label
+                    && t.os == job.os
+                    && t.arch.is_none_or(|wanted| wanted == job.arch)
+            }),
             "The waiting job changed"
         );
         Ok(())
@@ -245,21 +272,32 @@ mod tests {
         assert!(!same_repo_run(&fork, 5));
 
         let jobs = json!({
-            "total_count": 3,
+            "total_count": 5,
             "jobs": [
                 {"id": 10, "name": "Check", "run_id": 42, "status": "queued", "runner_id": null, "head_sha": "abc123", "head_branch": "feature/test", "labels": ["self-hosted", "Linux", "gitterup"]},
                 {"id": 11, "name": "Deploy", "run_id": 42, "status": "queued", "runner_id": null, "head_sha": "abc123", "head_branch": "main", "labels": ["self-hosted", "Linux", "ARM64", "gitterup-deploy"]},
-                {"id": 12, "name": "Mixed", "run_id": 42, "status": "queued", "runner_id": null, "head_sha": "abc123", "head_branch": "main", "labels": ["self-hosted", "Linux", "gitterup", "gitterup-deploy"]}
+                {"id": 12, "name": "Mixed", "run_id": 42, "status": "queued", "runner_id": null, "head_sha": "abc123", "head_branch": "main", "labels": ["self-hosted", "Linux", "gitterup", "gitterup-deploy"]},
+                {"id": 13, "name": "WinBuild", "run_id": 42, "status": "queued", "runner_id": null, "head_sha": "abc123", "head_branch": "feature/test", "labels": ["self-hosted", "Windows", "X64", "gitterup"]},
+                {"id": 14, "name": "BothOs", "run_id": 42, "status": "queued", "runner_id": null, "head_sha": "abc123", "head_branch": "main", "labels": ["self-hosted", "Linux", "Windows", "X64", "gitterup"]}
             ]
         });
         let found = waiting_jobs(&jobs, 42, "feature/test", "abc123", "Deploy");
-        assert_eq!(found.len(), 2);
+        assert_eq!(found.len(), 3);
         assert_eq!(found[0].job, 10);
         assert_eq!(found[0].label, CHECK_LABEL);
+        assert_eq!(found[0].os, GuestOs::Linux);
+        assert_eq!(found[0].arch, None);
         assert_eq!(found[0].workflow_name, "Deploy");
         assert_eq!(found[0].job_name, "Check");
         assert_eq!(found[1].job, 11);
         assert_eq!(found[1].label, DEPLOY_LABEL);
+        assert_eq!(found[1].os, GuestOs::Linux);
+        assert_eq!(found[1].arch, Some(Architecture::Arm64));
         assert_eq!(found[1].job_name, "Deploy");
+        assert_eq!(found[2].job, 13);
+        assert_eq!(found[2].label, CHECK_LABEL);
+        assert_eq!(found[2].os, GuestOs::Windows);
+        assert_eq!(found[2].arch, Some(Architecture::X64));
+        assert_eq!(found[2].job_name, "WinBuild");
     }
 }

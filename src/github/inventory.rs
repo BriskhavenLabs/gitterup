@@ -1,5 +1,6 @@
-//! Read-only workflow inventory for routing compatible Ubuntu/Linux jobs to GitterUp.
+//! Read-only workflow inventory for routing compatible Linux and Windows jobs to GitterUp.
 use super::{Github, Scenario, queue, workflow};
+use crate::link::GuestOs;
 use anyhow::{Context, Result, ensure};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
@@ -25,7 +26,18 @@ pub(crate) struct Entry {
 pub(super) struct RoutableJob {
     pub(super) job: String,
     pub(super) current_route: String,
+    pub(super) os: GuestOs,
     pub(super) label: &'static str,
+}
+
+impl RoutableJob {
+    /// Format the YAML flow sequence written into `runs-on` for this job.
+    pub(super) fn target_runs_on(&self) -> String {
+        match self.os {
+            GuestOs::Linux => format!("[self-hosted, Linux, {}]", self.label),
+            GuestOs::Windows => format!("[self-hosted, Windows, X64, {}]", self.label),
+        }
+    }
 }
 
 fn unknown(file: &str, reason: &str) -> Entry {
@@ -106,6 +118,7 @@ fn classify_job(file: &str, name: &str, job: &Value, exact: bool) -> (Entry, Opt
     }
     let labels = entry.route.to_ascii_lowercase();
     let mut unsupported = false;
+    let mut target_os = GuestOs::Linux;
     if job.get("uses").is_some() {
         entry
             .reasons
@@ -116,11 +129,13 @@ fn classify_job(file: &str, name: &str, job: &Value, exact: bool) -> (Entry, Opt
         entry
             .reasons
             .push("The computer cannot be determined in advance.".into());
-    } else if labels.contains("macos") || labels.contains("windows") {
+    } else if labels.contains("macos") {
         unsupported = true;
         entry
             .reasons
             .push("This check needs a different operating system.".into());
+    } else if labels.starts_with("windows-") || labels.contains("windows") {
+        target_os = GuestOs::Windows;
     } else if !labels.starts_with("ubuntu-") && !labels.contains("linux") {
         entry.state = "Unknown".into();
         entry
@@ -142,23 +157,22 @@ fn classify_job(file: &str, name: &str, job: &Value, exact: bool) -> (Entry, Opt
         return (entry, None);
     }
     let label = target_label(name, job);
+    let routable = RoutableJob {
+        job: name.to_owned(),
+        current_route: entry.route.clone(),
+        os: target_os,
+        label,
+    };
     entry.reasons.push(format!(
-        "Route to [self-hosted, Linux, {label}] (preserves triggers, steps, permissions and check names)."
+        "Route to {} (preserves triggers, steps, permissions and check names).",
+        routable.target_runs_on()
     ));
-    let current_route = entry.route.clone();
-    (
-        entry,
-        Some(RoutableJob {
-            job: name.to_owned(),
-            current_route,
-            label,
-        }),
-    )
+    (entry, Some(routable))
 }
 
-/// Return all Ubuntu/Linux jobs in a workflow file that can be routed by
+/// Return all Linux and Windows jobs in a workflow file that can be routed by
 /// updating only `runs-on`. Skips bundled GitterUp starter files, jobs
-/// already targeting GitterUp, and unreadable or non-Linux jobs. No errors.
+/// already targeting GitterUp, and unreadable or unsupported jobs. No errors.
 pub(super) fn routable_jobs(file: &str, source: &str) -> Vec<RoutableJob> {
     if file == super::WORKFLOW || file == workflow(Scenario::Project).0 {
         return Vec::new();
@@ -258,7 +272,7 @@ impl Github {
 mod tests {
     use super::*;
     #[test]
-    fn ubuntu_and_linux_jobs_with_credentials_or_environments_are_routable() {
+    fn linux_and_windows_jobs_with_credentials_or_environments_are_routable() {
         let entries = inspect(
             "deploy.yml",
             r#"jobs:
@@ -282,6 +296,9 @@ mod tests {
     uses: example/shared/.github/workflows/ci.yml@main
   windows:
     runs-on: windows-latest
+    steps: [{run: "cargo test"}]
+  mac:
+    runs-on: macos-latest
   matrix:
     strategy: {matrix: {os: [ubuntu-latest]}}
     runs-on: ${{ matrix.os }}
@@ -290,14 +307,15 @@ mod tests {
     env: {TOKEN: "${{ secrets.private-data }}"}
 "#,
         );
-        assert_eq!(entries.len(), 8);
+        assert_eq!(entries.len(), 9);
         for (name, expected) in [
             ("check", "Compatible"),
             ("deploy", "Compatible"),
             ("routed", "Compatible"),
+            ("windows", "Compatible"),
             ("keys", "Compatible"),
             ("containerized", "Unsupported"),
-            ("windows", "Unsupported"),
+            ("mac", "Unsupported"),
             ("call", "Unknown"),
             ("matrix", "Unknown"),
         ] {
@@ -324,6 +342,14 @@ mod tests {
                 .unwrap()
                 .reasons[0]
                 .contains("[self-hosted, Linux, gitterup]")
+        );
+        assert!(
+            entries
+                .iter()
+                .find(|e| e.job == "windows")
+                .unwrap()
+                .reasons[0]
+                .contains("[self-hosted, Windows, X64, gitterup]")
         );
         for source in ["invalid: [", "jobs: {}", "jobs: {build: {}, build: {}}"] {
             assert_eq!(inspect("other.yml", source)[0].state, "Unknown")

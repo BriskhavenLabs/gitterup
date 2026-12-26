@@ -538,7 +538,7 @@ impl Github {
             name.clone()
         };
         let v=self.request(Method::POST,"/actions/runners/generate-jitconfig",
-            Some(json!({"name":name,"runner_group_id":1,"labels":["self-hosted","Linux",job.arch,label],"work_folder":"_work"})),false).await?;
+            Some(json!({"name":name,"runner_group_id":1,"labels":["self-hosted",job.os.label(),job.arch,label],"work_folder":"_work"})),false).await?;
         Ok((
             v["runner"]["id"].as_u64().context("Missing runner ID")?,
             v["encoded_jit_config"]

@@ -121,6 +121,10 @@
   function hostLabel(job:Job):string{
     return job.worker_name || localHostName
   }
+  function platformLabel(cap?:{os?:string;arch?:string}|null):string{
+    if(!cap?.os && !cap?.arch)return ''
+    return [cap.os||'Linux', cap.arch].filter(Boolean).join(' · ')
+  }
   function runUrl(job:Job):string{
     const run='https://github.com/'+job.project+'/actions/runs/'+job.run_id
     return job.result==='failure' && job.failed_job ? run+'/job/'+job.failed_job : run
@@ -233,7 +237,7 @@
   <section class="panel" aria-label="Computers">
     <div class="section-head">
       <h2>Computers</h2>
-      <span class="meta">{data.platform} · disposable VM per job</span>
+      <span class="meta">Disposable VM per job</span>
     </div>
     <div class="computer-grid">
       {#if !data.managerOnly}
@@ -245,6 +249,7 @@
             </span>
           </div>
           <p class="card-meta">
+            {#if platformLabel(data.localCapacity)}<span>{platformLabel(data.localCapacity)}</span> · {/if}
             {#if data.occupancy?.['local']}Running {data.occupancy['local']}
             {:else if data.localCapacity}{data.localCapacity.cores} cores · {data.localCapacity.free_gib} GiB free
             {:else}Ready{/if}
@@ -265,9 +270,12 @@
           </div>
           <p class="card-meta">
             {#if !w.online}Waiting to reconnect
-            {:else if data.occupancy?.[w.id]}Running {data.occupancy[w.id]}
-            {:else if w.capacity}{w.capacity.cores} cores · {w.capacity.free_gib} GiB free
-            {:else}Connected{/if}
+            {:else}
+              {#if platformLabel(w.capacity)}<span>{platformLabel(w.capacity)}</span> · {/if}
+              {#if data.occupancy?.[w.id]}Running {data.occupancy[w.id]}
+              {:else if w.capacity}{w.capacity.cores} cores · {w.capacity.free_gib} GiB free
+              {:else}Connected{/if}
+            {/if}
           </p>
           <button class="chip-btn" disabled={pending||!online}
             onclick={()=>confirmPause={id:w.id,name:w.name,resume:!!data?.paused?.includes(w.id)}}>

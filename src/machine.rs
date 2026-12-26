@@ -1,4 +1,5 @@
-//! Disposable Lima guests. Commands never run through a shell on the host.
+//! Disposable build guests. Uses Lima on macOS/Linux and Hyper-V via PowerShell 7 on Windows.
+//! Commands never run through a shell on the host.
 use anyhow::{Context, Result, ensure};
 use std::process::Stdio;
 use tokio::{
@@ -7,6 +8,39 @@ use tokio::{
     time::{Duration, timeout},
 };
 
+/// Minimum whole GiB available to clone and run a guest.
+pub(crate) const RUN_GIB: u64 = 15;
+/// Minimum whole GiB available to install a new template.
+pub(crate) const IMAGE_GIB: u64 = 24;
+
+/// Generate a compact guest name usable on both Lima sockets and Hyper-V VMs. No arguments or errors.
+pub(crate) fn guest_name() -> String {
+    let id = uuid::Uuid::new_v4();
+    let suffix = data_encoding::BASE32_NOPAD.encode(&id.as_bytes()[..12]);
+    format!("gu-{}", suffix.to_ascii_lowercase())
+}
+
+/// Check a generated guest name before using it in a path or VM name. No I/O or errors.
+pub(crate) fn valid(name: &str) -> bool {
+    name.strip_prefix("gu-").is_some_and(|id| match id.len() {
+        24 => id.bytes().all(|b| b.is_ascii_hexdigit()),
+        20 => id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b)),
+        _ => false,
+    })
+}
+
+/// Return whole GiB free on the build drive. Propagate storage and measurement errors.
+pub(crate) fn free_gib() -> Result<u64> {
+    let mut path = storage_dir()?;
+    while !path.try_exists()? {
+        ensure!(path.pop(), "Cannot locate the build drive");
+    }
+    Ok(fs2::available_space(path)? / (1024 * 1024 * 1024))
+}
+
+#[cfg(not(target_os = "windows"))]
 /// Build a Lima command with GitHub credentials removed and output hidden.
 /// No arguments or errors. The caller supplies the action before launch.
 pub(crate) fn lima() -> Command {
@@ -23,24 +57,7 @@ pub(crate) fn lima() -> Command {
     cmd
 }
 
-/// Generate a compact guest name for Lima’s limited socket paths. No arguments or errors.
-pub(crate) fn guest_name() -> String {
-    let id = uuid::Uuid::new_v4();
-    let suffix = data_encoding::BASE32_NOPAD.encode(&id.as_bytes()[..12]);
-    format!("gu-{}", suffix.to_ascii_lowercase())
-}
-
-/// Check a generated guest name before using it in a path. No I/O or errors.
-pub(crate) fn valid(name: &str) -> bool {
-    name.strip_prefix("gu-").is_some_and(|id| match id.len() {
-        24 => id.bytes().all(|b| b.is_ascii_hexdigit()),
-        20 => id
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b)),
-        _ => false,
-    })
-}
-
+#[cfg(not(target_os = "windows"))]
 /// Look up the exact Lima instance name without starting it. Return false
 /// if absent, or an error if inventory fails or times out.
 pub(crate) async fn exists(name: &str) -> Result<bool> {
@@ -58,11 +75,13 @@ pub(crate) async fn exists(name: &str) -> Result<bool> {
         .any(|row| row == name))
 }
 
+#[cfg(not(target_os = "windows"))]
 /// Report whether the default template exists. Return Lima inspection failures.
 pub(crate) async fn has_base() -> Result<bool> {
     exists("gitterup-base").await
 }
 
+#[cfg(not(target_os = "windows"))]
 /// Locate Lima storage, resolving existing parent directories even before setup.
 /// Return an error for inaccessible paths, broken links or non-directories.
 pub(crate) fn storage_dir() -> Result<std::path::PathBuf> {
@@ -90,20 +109,7 @@ pub(crate) fn storage_dir() -> Result<std::path::PathBuf> {
     Ok(resolved)
 }
 
-/// Return whole GiB free on the build drive. Propagate storage and measurement errors.
-pub(crate) fn free_gib() -> Result<u64> {
-    let mut path = storage_dir()?;
-    while !path.try_exists()? {
-        ensure!(path.pop(), "Cannot locate the build drive");
-    }
-    Ok(fs2::available_space(path)? / (1024 * 1024 * 1024))
-}
-
-/// Minimum whole GiB available to clone and run a guest.
-pub(crate) const RUN_GIB: u64 = 15;
-/// Minimum whole GiB available to install a new template.
-pub(crate) const IMAGE_GIB: u64 = 24;
-
+#[cfg(not(target_os = "windows"))]
 /// Check image presence and basic host requirements before attempting to clone.
 pub(crate) async fn ready(image: &str) -> Result<()> {
     ensure!(
@@ -128,6 +134,7 @@ pub(crate) async fn ready(image: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(target_os = "windows"))]
 /// Verify a new guest name is safe and unused. Return an error on any collision.
 pub(crate) async fn available(name: &str) -> Result<()> {
     ensure!(
@@ -137,6 +144,7 @@ pub(crate) async fn available(name: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(target_os = "windows"))]
 /// Start a fresh guest from a trusted, prepared template and verify isolation before registration.
 pub(crate) async fn prepare(image: &str, name: &str) -> Result<()> {
     ensure!(
@@ -155,6 +163,7 @@ pub(crate) async fn prepare(image: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(target_os = "windows"))]
 /// Start a disposable copy of image named guest and verify the local build
 /// tools under the normal job account. Return the runner version or a startup,
 /// isolation, compilation or listener error. The caller must remove the guest.
@@ -194,6 +203,7 @@ test "$(./hello)" = Ready"#,
     runner_version(guest).await
 }
 
+#[cfg(not(target_os = "windows"))]
 /// Run the listener version command as the unprivileged job account on a
 /// verified probe. Return its version or fail on a timeout or invalid output.
 pub(crate) async fn runner_version(name: &str) -> Result<String> {
@@ -225,6 +235,7 @@ pub(crate) async fn runner_version(name: &str) -> Result<String> {
     Ok(version)
 }
 
+#[cfg(not(target_os = "windows"))]
 /// Start the non-admin listener and deliver its one-job credential through standard input.
 pub(crate) async fn listen(name: &str, credential: String) -> Result<Child> {
     ensure!(valid(name), "Invalid guest");
@@ -238,6 +249,7 @@ pub(crate) async fn listen(name: &str, credential: String) -> Result<Child> {
     Ok(child)
 }
 
+#[cfg(not(target_os = "windows"))]
 /// Delete one owned guest and verify its absence. Refuse all unrelated names.
 pub(crate) async fn dispose(name: &str) -> Result<()> {
     ensure!(
@@ -247,6 +259,7 @@ pub(crate) async fn dispose(name: &str) -> Result<()> {
     remove_instance(name).await
 }
 
+#[cfg(not(target_os = "windows"))]
 /// Delete an unpublished image after the caller checks its pending record and
 /// history. Reject names outside the candidate namespace and propagate removal errors.
 pub(crate) async fn discard_candidate(name: &str) -> Result<()> {
@@ -257,6 +270,7 @@ pub(crate) async fn discard_candidate(name: &str) -> Result<()> {
     remove_instance(name).await
 }
 
+#[cfg(not(target_os = "windows"))]
 async fn remove_instance(name: &str) -> Result<()> {
     if exists(name).await? {
         let status = timeout(
@@ -287,6 +301,7 @@ fn rejects_other_guests() {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
 /// Provision an isolated staging guest with a unique name. If installation succeeds,
 /// clone it into the unused default image slot. The caller owns staging cleanup.
 pub(crate) async fn stage_image(name: &str) -> Result<()> {
@@ -304,6 +319,8 @@ pub(crate) async fn stage_image(name: &str) -> Result<()> {
     ensure!(result.success(), "Could not save the prepared image.");
     Ok(())
 }
+
+#[cfg(not(target_os = "windows"))]
 /// Build a new template at an unused name provided by setup or image management.
 /// Return an error on a collision, failed download, setup error or timeout.
 pub(crate) async fn create_image(image: &str) -> Result<()> {
@@ -424,4 +441,276 @@ pub(crate) async fn one_job(image: &str) -> Result<()> {
     dispose(&guest).await.context("Worker cleanup failed")?;
     eprintln!("Removed guest {guest}");
     task
+}
+
+#[cfg(target_os = "windows")]
+mod windows_hyperv {
+    use super::*;
+    use std::path::PathBuf;
+
+    const EMBEDDED_SCRIPT: &str = include_str!("../windows/Invoke-WorkerGuest.ps1");
+
+    fn default_root() -> PathBuf {
+        PathBuf::from(r"C:\GitterUp")
+    }
+
+    pub(super) fn work_root() -> PathBuf {
+        std::env::var_os("GITTERUP_WINDOWS_WORK_ROOT")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| default_root().join("work"))
+    }
+
+    fn base_disk(image: &str) -> PathBuf {
+        if image.to_ascii_lowercase().ends_with(".vhdx") {
+            return PathBuf::from(image);
+        }
+        std::env::var_os("GITTERUP_WINDOWS_BASE_VHDX")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| default_root().join("base.vhdx"))
+    }
+
+    fn credential_path() -> PathBuf {
+        std::env::var_os("GITTERUP_WINDOWS_CREDENTIAL")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| default_root().join("guest-credential.xml"))
+    }
+
+    fn switch_name() -> String {
+        std::env::var("GITTERUP_WINDOWS_SWITCH")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "Default Switch".into())
+    }
+
+    /// Locate `Invoke-WorkerGuest.ps1` via env override, next to the executable,
+    /// under `C:\GitterUp\`, or extract the embedded copy into the work directory.
+    fn script_path() -> Result<PathBuf> {
+        if let Some(path) = std::env::var_os("GITTERUP_WINDOWS_SCRIPT").filter(|v| !v.is_empty()) {
+            let p = PathBuf::from(path);
+            ensure!(p.is_file(), "Windows worker script not found at {}", p.display());
+            return Ok(p);
+        }
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+        {
+            for candidate in [
+                dir.join("Invoke-WorkerGuest.ps1"),
+                dir.join("windows").join("Invoke-WorkerGuest.ps1"),
+            ] {
+                if candidate.is_file() {
+                    return Ok(candidate);
+                }
+            }
+        }
+        let standard = default_root().join("Invoke-WorkerGuest.ps1");
+        if standard.is_file() {
+            return Ok(standard);
+        }
+        let work = work_root();
+        std::fs::create_dir_all(&work)?;
+        let extracted = work.join("Invoke-WorkerGuest.ps1");
+        let needs_write = std::fs::read_to_string(&extracted)
+            .map(|existing| existing != EMBEDDED_SCRIPT)
+            .unwrap_or(true);
+        if needs_write {
+            std::fs::write(&extracted, EMBEDDED_SCRIPT)?;
+        }
+        Ok(extracted)
+    }
+
+    /// Build a PowerShell 7 (`pwsh`) command invoking `Invoke-WorkerGuest.ps1`
+    /// with GitHub tokens stripped from the environment.
+    pub(super) fn pwsh(action: &str, image: &str, guest: Option<&str>) -> Result<Command> {
+        let script = script_path()?;
+        let mut cmd = Command::new("pwsh");
+        cmd.kill_on_drop(true)
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(script)
+            .args(["-Action", action, "-BaseDisk"])
+            .arg(base_disk(image))
+            .arg("-WorkRoot")
+            .arg(work_root())
+            .arg("-CredentialPath")
+            .arg(credential_path())
+            .args(["-SwitchName", &switch_name()]);
+        if let Some(name) = guest {
+            cmd.args(["-GuestName", name]);
+        }
+        Ok(cmd)
+    }
+}
+
+#[cfg(target_os = "windows")]
+/// Locate the Windows Hyper-V differencing-disk work directory so disk space checks measure the build drive.
+pub(crate) fn storage_dir() -> Result<std::path::PathBuf> {
+    let dir = windows_hyperv::work_root();
+    if !dir.exists() {
+        let _ = std::fs::create_dir_all(&dir);
+    }
+    Ok(dir)
+}
+
+#[cfg(target_os = "windows")]
+/// Look up an exact Hyper-V VM name without starting it. Return false if absent or an error if Hyper-V fails.
+pub(crate) async fn exists(name: &str) -> Result<bool> {
+    if !valid(name) {
+        return Ok(false);
+    }
+    let out = timeout(
+        Duration::from_secs(20),
+        windows_hyperv::pwsh("Exists", "gitterup-base", Some(name))?
+            .stdout(Stdio::piped())
+            .output(),
+    )
+    .await??;
+    ensure!(out.status.success(), "Could not check local Hyper-V VMs");
+    Ok(String::from_utf8(out.stdout)?.trim().eq_ignore_ascii_case("true"))
+}
+
+#[cfg(target_os = "windows")]
+/// Report whether the configured Windows base VHDX and DPAPI credential are ready.
+pub(crate) async fn has_base() -> Result<bool> {
+    Ok(ready("gitterup-base").await.is_ok())
+}
+
+#[cfg(target_os = "windows")]
+/// Check Hyper-V, base VHDX, Default Switch, DPAPI guest credential, and free disk space before preparing a guest.
+pub(crate) async fn ready(image: &str) -> Result<()> {
+    let out = timeout(
+        Duration::from_secs(30),
+        windows_hyperv::pwsh("Ready", image, None)?
+            .stderr(Stdio::piped())
+            .output(),
+    )
+    .await??;
+    if !out.status.success() {
+        let detail = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        anyhow::bail!(
+            "{}",
+            if detail.is_empty() {
+                "Windows Hyper-V worker prerequisites are not ready. See windows/README.md."
+            } else {
+                &detail
+            }
+        );
+    }
+    let free = free_gib()?;
+    ensure!(
+        free >= RUN_GIB,
+        "Free at least 15 GiB on the build drive before starting. Currently {free} GiB free."
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+/// Verify a new guest name is safe and unused on Hyper-V. Return an error on any collision.
+pub(crate) async fn available(name: &str) -> Result<()> {
+    ensure!(
+        valid(name) && !exists(name).await?,
+        "Machine name unavailable"
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+/// Provision a disposable Generation 2 Hyper-V VM from the base VHDX and wait for Heartbeat and guest readiness.
+pub(crate) async fn prepare(image: &str, name: &str) -> Result<()> {
+    ensure!(
+        valid(name) && !exists(name).await?,
+        "Machine name unavailable"
+    );
+    let out = timeout(
+        Duration::from_secs(210),
+        windows_hyperv::pwsh("Prepare", image, Some(name))?
+            .stderr(Stdio::piped())
+            .output(),
+    )
+    .await??;
+    if !out.status.success() {
+        let detail = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        anyhow::bail!(
+            "{}",
+            if detail.is_empty() {
+                "Could not start a fresh Windows Hyper-V guest"
+            } else {
+                &detail
+            }
+        );
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+/// Start the GitHub Actions single-use runner inside the Windows guest over PowerShell Direct,
+/// piping the JIT configuration via standard input so it is never written to disk.
+pub(crate) async fn listen(name: &str, credential: String) -> Result<Child> {
+    ensure!(valid(name), "Invalid guest");
+    let mut child = windows_hyperv::pwsh("Listen", "gitterup-base", Some(name))?
+        .stdin(Stdio::piped())
+        .spawn()?;
+    let mut input = child.stdin.take().context("Runner input unavailable")?;
+    input.write_all(credential.as_bytes()).await?;
+    input.write_all(b"\n").await?;
+    drop(input);
+    Ok(child)
+}
+
+#[cfg(target_os = "windows")]
+/// Force-stop and remove one GitterUp Hyper-V guest and delete its child differencing VHDX.
+pub(crate) async fn dispose(name: &str) -> Result<()> {
+    ensure!(
+        valid(name),
+        "Refusing to delete a machine outside this installation"
+    );
+    let out = timeout(
+        Duration::from_secs(110),
+        windows_hyperv::pwsh("Dispose", "gitterup-base", Some(name))?
+            .stderr(Stdio::piped())
+            .output(),
+    )
+    .await??;
+    ensure!(
+        out.status.success() && !exists(name).await?,
+        "Could not verify Windows guest removal"
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) async fn verify_image(_image: &str, _guest: &str) -> Result<String> {
+    anyhow::bail!("Windows images are prepared manually as a Generation 2 Hyper-V VHDX. See windows/README.md.")
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) async fn runner_version(_name: &str) -> Result<String> {
+    anyhow::bail!("Windows images are prepared manually as a Generation 2 Hyper-V VHDX. See windows/README.md.")
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) async fn discard_candidate(_name: &str) -> Result<()> {
+    anyhow::bail!("Windows images are managed manually. See windows/README.md.")
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) async fn stage_image(_name: &str) -> Result<()> {
+    anyhow::bail!("Windows images are prepared manually as a Generation 2 Hyper-V VHDX. See windows/README.md.")
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) async fn create_image(_image: &str) -> Result<()> {
+    anyhow::bail!("Windows images are prepared manually as a Generation 2 Hyper-V VHDX. See windows/README.md.")
 }
