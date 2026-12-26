@@ -155,6 +155,43 @@ pub(crate) async fn prepare(image: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Start a disposable copy of image named guest and verify the local build
+/// tools under the normal job account. Return the runner version or a startup,
+/// isolation, compilation or listener error. The caller must remove the guest.
+pub(crate) async fn verify_image(image: &str, guest: &str) -> Result<String> {
+    prepare(image, guest).await?;
+    let status = timeout(
+        Duration::from_secs(30),
+        lima()
+            .args([
+                "shell",
+                "--workdir=/",
+                guest,
+                "sudo",
+                "-u",
+                "job",
+                "-H",
+                "bash",
+                "-ec",
+                r#"set -u
+test "$(id -u)" != 0
+test ! -e "$HOME/.gitterup-previous-job"
+cd "$(mktemp -d)"
+printf '%s\n' '#include <stdio.h>' 'int main(void) { puts("Ready"); }' > hello.c
+cc -Wall -Werror hello.c -o hello
+test "$(./hello)" = Ready"#,
+            ])
+            .status(),
+    )
+    .await
+    .context("The sample build timed out.")??;
+    ensure!(
+        status.success(),
+        "The sample program could not be built and run."
+    );
+    runner_version(guest).await
+}
+
 /// Run the listener version command as the unprivileged job account on a
 /// verified probe. Return its version or fail on a timeout or invalid output.
 pub(crate) async fn runner_version(name: &str) -> Result<String> {

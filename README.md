@@ -40,10 +40,12 @@ On a new installation, choose **Advanced setup** → **Manage other computers on
 
 Open **GitterUp** and choose **Get started**. The app checks your Mac before downloading anything. This preview requires an Apple Silicon Mac with virtualization, at least four cores, 8 GiB of memory and 24 GiB of free space. It uses Lima to start isolated Linux computers. If Lima is missing, **Prepare this Mac** downloads a private copy of [Lima 2.3.0](https://github.com/lima-vm/lima/releases/tag/v2.3.0) for GitterUp. It verifies the download before unpacking and checks the executable before using it. This leaves system tools alone and needs no Homebrew installation. If download or verification fails, check the connection and try again.
 
-1. Choose **Prepare this Mac** to download Ubuntu and the build tools. If you already have the default image, **Verify this Mac** tests a copy. Setup removes the temporary computer when the test ends.
+1. Choose **Prepare this Mac** to download Ubuntu and the build tools. If you already have the default image, choose **Verify this Mac**. Setup starts a temporary copy, compiles and runs a sample program as the build user, checks the runner version and removes the copy. This uses no project files or GitHub account.
 2. Choose your personal GitHub account or enter an organization name. **Open default browser** starts the private GitHub App setup. If the right GitHub account is in another browser or profile, choose **Use another browser** and **Copy setup link**. Paste it into that profile on this Mac within ten minutes. Keep the link private. During first setup, **Try again** closes the current link. Review the permissions and choose only trusted private projects for the [machine check](.github/workflows/gitterup-check.yml). If the file is missing, preview it and follow the GitHub review link beside the project name. Check the path and contents, then use the normal review process for your project. Choose **Check again and connect all selected projects** when the file is on the default branch. The app cannot save or merge that change for you.
 3. Return to the app. **Start at login and open** saves the manager and registers it as a background service for your Mac login. Closing the window leaves it running. New installations start with automatic checks off.
 4. Choose **Git it up!** to check your computer. Expand the result to verify cleanup.
+
+If the local build fails, choose **Try again**. If it keeps failing, **Build a fresh image** downloads a replacement and tests it before switching. Keep 24 GiB free. The previous image stays on disk. A passing sample confirms the local build tools work. **Git it up!** also checks the connection to GitHub.
 
 The browser handoff and first GitHub authorization still need a complete live trial. The preview requires an existing private repository with a default branch. It has no public download.
 
@@ -79,7 +81,7 @@ If the dashboard says **Saving your result**, leave the manager running. Free sp
 
 Each check starts from a copy of a prepared Ubuntu computer called a build image. On a Mac that runs checks locally, open **Build image on this Mac** and choose **Refresh image**. Review the disk requirement and choose **Download and test**. The setting applies to all projects on that Mac. A dedicated manager runs no builds itself.
 
-GitterUp needs 24 GiB free to start. It downloads a pinned Ubuntu image through Lima, verifies the runner download, and starts an isolated test computer. The new image becomes active only after the test and cleanup succeed. The manager keeps running. Checks already underway keep their original copy. Waiting checks use the image selected when they start. Expand a local check in history to see its image name.
+GitterUp needs 24 GiB free to start. It downloads a pinned Ubuntu image through Lima, verifies the runner download, and starts an isolated test computer. The new image becomes active only after the sample build, runner version check and cleanup succeed. The manager keeps running. Checks already underway keep their original copy. Waiting checks use the image selected when they start. Expand a local check in history to see its image name.
 
 If preparation or verification fails, the current image stays selected. GitterUp removes the temporary test machine and the unfinished image. If the app stopped during the update, open **Build image on this Mac** and choose **Finish cleanup**. On a paired worker use `gitterup image cleanup` in the same data folder. This only removes temporary machines from the interrupted change. Saved images remain available.
 
@@ -277,6 +279,8 @@ The default wait is five minutes. Use `--timeout 0` after the ID to pause and ch
 To check signing on macOS, run `cargo test --locked --bin gitterup keychain_registration_survives_a_new_process -- --ignored` with the login Keychain unlocked. This optional test uses a separate test service name and a random account. It generates a temporary key, refuses an attempt to replace it, verifies a signature from a new process and checks that removal succeeded. It never contacts GitHub.
 
 On Apple Silicon, run `bash tests/mac-first-run.sh --live` after building the release binary to exercise the setup commands without Homebrew or Lima on the search path. Allow 24 GiB free and time for downloads. This test uses a temporary home and build drive folder. It runs preparation twice, checks that only the stopped base image remains and removes the test profile on success. It prints the location on failure. The desktop screens are tested separately.
+
+Use `bash tests/mac-first-run.sh --live --repair` to also disable the compiler inside the temporary test image after successful setup. The trial checks that setup reports failure, removes the failed copy, verifies a replacement and refuses to roll back to the broken image. It needs time and space for a second image.
 
 ```sh
 node tests/project-workflow.mjs

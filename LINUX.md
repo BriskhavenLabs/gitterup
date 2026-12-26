@@ -49,7 +49,7 @@ Setup asks before installing Ubuntu packages, granting your account access to vi
 
 If setup says **Access is pending**, sign out of all sessions on that computer and sign back in, or restart Ubuntu. Run `./install-worker.sh` again in the same folder. Setup remembers the permission grant. If the background service still lacks access, restart Ubuntu to refresh its permissions.
 
-The first run downloads Ubuntu and build tools, then starts and removes a test machine. This can take several minutes. Wait for **Build computer verified** before creating the pairing code. If preparation fails, the installer shows the last few diagnostic lines. Fix the problem and rerun the installer.
+The first run downloads Ubuntu and build tools. A temporary machine compiles and runs a sample program as the build user and checks the runner version before cleanup. This can take several minutes. Wait for **Build computer verified** before creating the pairing code. If preparation fails, the installer shows the last few diagnostic lines. Fix the problem and rerun the installer.
 
 ## Connect once
 

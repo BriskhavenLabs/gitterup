@@ -39,6 +39,8 @@
   let organization=$state(false)
   type Progress={registered:boolean;owner?:string|null;connected:boolean;running:boolean}
   let registered=$state(false)
+  let verified=$state(false)
+  let offerRepair=$state(false)
   let owner=$state('')
   function account(result:Progress){
     registered=result.registered
@@ -55,7 +57,7 @@
   const send=<T,>(action:string,org:string|null=null)=>invoke<T>('first_run',{action,org})
   function failure(e:unknown){error=String(e);busy=''}
   async function inspect(){
-    busy='Checking this Mac';error=''
+    busy='Checking this Mac';error='';offerRepair=false
     try{report=await send<Report>('inspect');step='inspect';busy=''}catch(e){failure(e)}
   }
   async function cleanupSetup(){
@@ -73,14 +75,25 @@
       step=result.connected?'start':'connect';busy=''
     }catch(e){failure(e)}
   }
-  async function prepare(){
-    busy=report?.template?'Testing a temporary computer':'Downloading and testing Linux';error=''
+  async function prepare(repair=false){
+    busy=repair?'Building and testing a replacement':report?.template?'Testing a sample build':'Downloading and testing Linux'
+    error='';offerRepair=false
+
     try{
-      const result=await send<Progress & {worker:boolean}>('prepare')
+      const result=await send<Progress & {worker:boolean}>(repair?'repair_image':'prepare')
+      verified=true
       account(result)
       if(result.registered || result.connected)joining=false
       step=result.worker?'worker':result.connected?'start':joining?'enroll':'connect';busy=''
-    }catch(e){failure(e)}
+    }catch(e){
+      // Preparation can leave a newly saved image or unfinished cleanup.
+      // Only offer a replacement after checking what is actually on disk.
+      try{
+        report=await send<Report>('inspect')
+        offerRepair=report.template && !report.cleanupPending && !report.issue
+      }catch{offerRepair=false}
+      failure(e)
+    }
   }
   async function poll(id:number){
     if(id!==session)return
@@ -184,6 +197,9 @@
         </ol>
       {/if}
       <h1>{title}</h1>
+      {#if verified && (step==='connect'||step==='enroll'||step==='worker'||step==='start')}
+        <p class="hint">Sample build passed. Temporary computer removed.</p>
+      {/if}
       {#if error}<p class="alert" role="alert"><CircleAlert size={18}/>{error}</p>{/if}
       {#if step==='update'}
         <p>The app you opened contains a different {joining?'worker':'manager'}. Update to use the version in this app. Your projects, history and paired computer stay in place.</p>
@@ -231,9 +247,20 @@
             <button class="quiet" disabled={!!busy} onclick={()=>managerSetup()}>Manage other computers only</button>
           {/if}
         {:else}
-          <p>{report.template?'We’ll test your existing Linux image and remove the temporary copy.':(report.lima?'':'We’ll download and verify a private copy of Lima (50 MB) for GitterUp. ')+'We’ll download Ubuntu and the tools for GitHub checks. Allow 24 GiB of free space and several minutes.'}</p>
-          <p class="hint">Each check can use 3 cores and 5 GiB of memory. Your personal folders stay outside the temporary computer.</p>
-          <button disabled={!!busy} onclick={prepare}>{report.template?'Verify this Mac':'Prepare this Mac'}</button>
+          {#if offerRepair}
+            <button disabled={!!busy} onclick={()=>prepare()}>Try again</button>
+            <p>Still failing? Download a fresh copy of Linux. We’ll keep your saved image and switch only if the new copy passes.</p>
+            {#if report.free>=24}
+              <button class="quiet" disabled={!!busy} onclick={()=>prepare(true)}>Build a fresh image</button>
+            {:else}
+              <p class="hint">Free {24-report.free} more GiB to build a replacement.</p>
+              <button class="quiet" disabled={!!busy} onclick={inspect}>Check again</button>
+            {/if}
+          {:else}
+            <p>{report.template?'We’ll use a temporary copy of your saved Linux image.':(report.lima?'':'We’ll download and verify a private copy of Lima (50 MB) for GitterUp. ')+'We’ll download Ubuntu and the tools for GitHub checks. Allow 24 GiB of free space and several minutes.'}</p>
+            <p class="hint">We’ll run a small sample program and remove the temporary computer. It uses 3 cores and 5 GiB of memory. Your personal folders stay outside.</p>
+            <button disabled={!!busy} onclick={()=>prepare()}>{report.template?'Verify this Mac':'Prepare this Mac'}</button>
+          {/if}
         {/if}
         {#if !report.cleanupPending}
           <button class="quiet" disabled={!!busy} onclick={()=>{joining=false;error='';step='welcome'}}>Back to setup options</button>

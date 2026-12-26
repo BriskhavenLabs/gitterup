@@ -19,6 +19,7 @@ try{
     let failInspection=false
     let interrupted=false
     let attempts=0
+    let broken=false
     let saved=false
     let expired=false
     let completed=false
@@ -32,6 +33,9 @@ try{
         interrupted=false
         return null
       }
+      if(action==='inspect'&&broken)return {system:'Apple Silicon Mac',cores:8,memory:16,free:80,virtualization:true,template:true,lima:true,issue:null}
+      if(action==='prepare'&&broken)throw new Error('The local build test failed.')
+      if(action==='repair_image'){broken=false;return progress()}
       if(action==='inspect'&&failInspection)throw Error('Inspection interrupted')
       if(action==='inspect'&&interrupted)return {cleanupPending:true,system:'Apple Silicon Mac',cores:8,memory:16,free:2,virtualization:true,template:false,lima:true,issue:'Free more space'}
       if(action==='inspect')return {system:'Apple Silicon Mac',cores:8,memory:16,free:calls.length===1?9:80,virtualization:true,template:false,lima:false,issue:calls.length===1?'Free more space':null}
@@ -96,6 +100,21 @@ try{
     await verify('Open default browser')
     assert.equal(await page.getByLabel('Private setup link').count(),0)
     assert.deepEqual(calls.filter(c=>c!=='connected'),['manage_only','connect_link','cancel_connect'])
+    calls.length=0
+    broken=true
+    await page.goto(server.resolvedUrls.local[0]+'?welcome&repair')
+    await button('Get started').click()
+    await verify('Verify this Mac')
+    assert.equal(await button('Build a fresh image').count(),0)
+    await button('Verify this Mac').click()
+    await verify('Build a fresh image')
+    await page.getByText(/switch only if the new copy passes/).waitFor()
+    assert.deepEqual(calls,['inspect','prepare','inspect'])
+    assert.equal(await button('Organization').count(),0)
+    await button('Build a fresh image').click()
+    await verify('Organization')
+    await page.getByText(/Sample build passed/).waitFor()
+    assert.deepEqual(calls,['inspect','prepare','inspect','repair_image'])
     calls.length=0
     saved=true
     await page.goto(server.resolvedUrls.local[0]+'?welcome&resume')

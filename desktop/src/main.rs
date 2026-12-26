@@ -474,11 +474,18 @@ impl Setup {
                 );
                 Ok(Value::Null)
             }
-            "prepare" => {
+            "prepare" | "repair_image" => {
                 self.manager_role = None;
-                let result = manager(source, dir)
-                    .args(["preflight", "--prepare"])
-                    .output()?;
+                let args = if action == "repair_image" {
+                    ensure!(
+                        !dir.join("setup-guest").try_exists()?,
+                        "Finish the previous setup cleanup first."
+                    );
+                    ["image", "update"]
+                } else {
+                    ["preflight", "--prepare"]
+                };
+                let result = manager(source, dir).args(args).output()?;
                 if !result.status.success() {
                     let error = String::from_utf8_lossy(&result.stderr);
                     let reason = error
@@ -788,6 +795,43 @@ mod tests {
         assert_eq!(config["RunAtLoad"], true);
         assert_eq!(config["EnvironmentVariables"], json!({"PATH":PATH}));
     }
+    #[test]
+    fn image_repair_requires_cleanup_and_a_successful_test() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("gu-repair-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let source = dir.join("stub");
+        fs::write(
+            &source,
+            r#"#!/bin/sh
+set -eu
+test "$1" = --data
+test "$3" = image
+test "$4" = update
+test ! -e "$2/setup-guest"
+test -f "$2/ready" || exit 1
+"#,
+        )?;
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o700))?;
+        let mut setup = Setup::default();
+        fs::write(dir.join("setup-guest"), "pending")?;
+        let result = setup.action("repair_image", None, None, &dir, &source);
+        assert!(result.unwrap_err().to_string().contains("cleanup"));
+        fs::remove_file(dir.join("setup-guest"))?;
+        assert!(
+            setup
+                .action("repair_image", None, None, &dir, &source)
+                .is_err()
+        );
+        assert!(setup.manager_role.is_none());
+        fs::write(dir.join("ready"), "")?;
+        let result = setup.action("repair_image", None, None, &dir, &source)?;
+        assert_eq!(result["connected"], false);
+        assert!(setup.manager_role == Some(Role::Manager));
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
     #[test]
     fn manager_only_cannot_enroll_as_a_worker() {
         let mut setup = Setup {

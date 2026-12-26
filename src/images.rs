@@ -225,11 +225,7 @@ async fn change(root: &Path, action: Action, saved: &mut Registry) -> Result<()>
     };
     machine::ready(&next).await?;
     let probe = crate::preflight::reserve(&marker).await?;
-    let result = async {
-        machine::prepare(&next, &probe).await?;
-        machine::runner_version(&probe).await
-    }
-    .await;
+    let result = machine::verify_image(&next, &probe).await;
     clean(&marker).await?;
     let version = result.context("The test machine failed. The selected image is unchanged.")?;
     if matches!(action, Action::Update) {

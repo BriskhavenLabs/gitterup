@@ -242,12 +242,13 @@ async fn prepare_image(root: &Path, new_only: bool) -> Result<()> {
     };
     machine::ready(&image).await?;
     let name = reserve(&marker).await?;
-    let result = machine::prepare(&image, &name).await;
+    let result = machine::verify_image(&image, &name).await;
     machine::dispose(&name)
         .await
         .context("Could not remove the temporary test computer. Retry preparation.")?;
     std::fs::remove_file(marker)?;
-    result.context("Could not verify the Linux image. Check Lima and retry.")?;
+    result.context("The local build test failed. Try again or build a fresh Linux image.")?;
+    eprintln!("Sample build passed. Temporary computer removed.");
     Ok(())
 }
 
