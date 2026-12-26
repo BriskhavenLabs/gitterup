@@ -637,3 +637,57 @@ async fn preview_project_tests_without_writing_or_dispatching() {
         }
     }
 }
+
+#[tokio::test]
+async fn rejected_app_credentials_retry_reads_once_and_never_replay_writes() {
+    use axum::{
+        Router,
+        http::{HeaderMap, Uri},
+    };
+    use std::sync::{Arc, Mutex};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let selection = serde_json::from_value(json!({
+        "app":{"id":1,"slug":"sample","owner":{"login":"example"}},
+        "installation":2,"project":"example/project"
+    }))
+    .unwrap();
+    let mut gh = Github::installed(selection).unwrap();
+    gh.use_test_server(listener.local_addr().unwrap().port());
+    gh.access.as_mut().unwrap().use_test_issuer();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let received = calls.clone();
+    let routes = Router::new().fallback(
+        move |method: Method, uri: Uri, headers: HeaderMap| async move {
+            let token = headers["authorization"].to_str().unwrap();
+            received
+                .lock()
+                .unwrap()
+                .push(format!("{method} {} {token}", uri.path()));
+            if uri.path() == "/read" && token == "Bearer example-1" {
+                StatusCode::NO_CONTENT
+            } else {
+                StatusCode::UNAUTHORIZED
+            }
+        },
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    gh.get("/read").await.unwrap();
+    let job = Job::new("example/project", Scenario::Project);
+    assert!(gh.dispatch(&job, "main").await.is_err());
+    assert!(gh.registration(&job).await.is_err());
+    assert!(gh.cancel(12).await.is_err());
+    assert!(gh.get("/revoked").await.is_err());
+    server.abort();
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [
+            "GET /read Bearer example-0",
+            "GET /read Bearer example-1",
+            "POST /actions/workflows/gitterup-project.yml/dispatches Bearer example-1",
+            "POST /actions/runners/generate-jitconfig Bearer example-2",
+            "POST /actions/runs/12/cancel Bearer example-3",
+            "GET /revoked Bearer example-4",
+            "GET /revoked Bearer example-5",
+        ]
+    );
+}

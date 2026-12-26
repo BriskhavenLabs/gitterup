@@ -31,6 +31,8 @@ pub(crate) struct Selection {
 
 #[derive(Clone)]
 pub(crate) struct Access {
+    #[cfg(test)]
+    test_issuer: Option<Arc<std::sync::atomic::AtomicUsize>>,
     selection: Selection,
     cache: Arc<Mutex<Option<(std::time::Instant, String)>>>,
 }
@@ -217,6 +219,8 @@ impl Selection {
     /// Make an empty token cache for this installation and selected repository.
     pub(crate) fn access(self) -> Access {
         Access {
+            #[cfg(test)]
+            test_issuer: None,
             selection: self,
             cache: Default::default(),
         }
@@ -243,8 +247,24 @@ impl Access {
         )
     }
 
+    /// Replace keychain access in a test with sequential dummy credentials.
+    /// Takes no inputs, returns nothing and cannot fail.
+    #[cfg(test)]
+    pub(crate) fn use_test_issuer(&mut self) {
+        self.test_issuer = Some(Default::default());
+    }
+
     /// Return a cached project token or request a fresh one. Propagate signing and API failures.
     pub(crate) async fn token(&self, client: &Client) -> Result<String> {
+        #[cfg(test)]
+        if let Some(issuer) = &self.test_issuer {
+            return self
+                .cached(async {
+                    let id = issuer.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(format!("example-{id}"))
+                })
+                .await;
+        }
         let s = &self.selection;
         self.cached(s.app.mint(
             client,
