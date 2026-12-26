@@ -45,6 +45,8 @@ Each check starts from a copy of a prepared Ubuntu computer called a build image
 
 GitterUp needs 24 GiB free to start. It downloads a pinned Ubuntu image through Lima, verifies the runner download, and starts an isolated test computer. The new image becomes active only after the test and cleanup succeed. The manager keeps running. Checks already underway keep their original copy. Waiting checks use the image selected when they start. Expand a local check in history to see its image name.
 
+If preparation or verification fails, the current image stays selected. GitterUp removes the temporary test machine and the unfinished image. If the app stopped during the update, open **Build image on this Mac** and choose **Finish cleanup**. On a paired worker use `gitterup image cleanup` in the same data folder. This only removes temporary machines from the interrupted change. Saved images remain available.
+
 To undo the change, choose **Use previous image** and **Test and switch back**. GitterUp verifies that image before switching. It keeps the displaced image available for another switch. Older templates also remain on disk. This preview does not automatically remove them. Keep the original template and avoid repeated downloads on a low-space computer.
 
 For a paired worker, run these commands on that worker using its installed executable and data folder. They also work on a local manager that runs checks. The first command shows the image history. The second prepares a fresh copy. The third switches back if needed.

@@ -22,4 +22,5 @@ service.ready
 worker-images.json
 images.lock
 image-probe
+image-candidate
 image-*.tmp

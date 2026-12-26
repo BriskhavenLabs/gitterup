@@ -13,6 +13,8 @@ const FILE: &str = "worker-images.json";
 pub(crate) enum Action {
     /// Show the selected template, rollback target and verified update history.
     Status,
+    /// Remove only temporary machines left by an interrupted image change.
+    Cleanup,
     /// Download and test a fresh Ubuntu image. Retain the prior template.
     Update,
     /// Test and switch back to the previous template for future jobs.
@@ -75,9 +77,17 @@ impl Registry {
         Ok(())
     }
 }
+/// Check the reserved update name format. This only checks syntax and
+/// never accesses a machine or fails.
+pub(crate) fn candidate_name(name: &str) -> bool {
+    name.strip_prefix("guimg-")
+        .is_some_and(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
 fn valid(name: &str) -> bool {
-    name.strip_prefix("gitterup-")
-        .is_some_and(|id| id.len() == 14 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+    candidate_name(name)
+        || name
+            .strip_prefix("gitterup-")
+            .is_some_and(|id| id.len() == 14 && id.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// Return the current image for this data folder or the explicit custom template.
@@ -127,6 +137,39 @@ async fn clean(marker: &Path) -> Result<()> {
     Ok(())
 }
 
+// Keep the pending record separate from the registry. A crash between
+// publishing the registry and removing this record must preserve the new image.
+async fn cleanup(root: &Path) -> Result<()> {
+    clean(&root.join("image-probe")).await?;
+    let pending = root.join("image-candidate");
+    if pending.try_exists()? {
+        let name = fs::read_to_string(&pending)?;
+        ensure!(
+            candidate_name(&name),
+            "Unrecognized image update record. Review it before continuing."
+        );
+        let registry = Registry::read(root)?;
+        if !registry.releases.iter().any(|release| release.name == name) {
+            machine::discard_candidate(&name).await?;
+        }
+        fs::remove_file(pending)?;
+    }
+    Ok(())
+}
+
+async fn build(root: &Path) -> Result<String> {
+    let name = format!("guimg-{}", &uuid::Uuid::new_v4().simple().to_string()[..16]);
+    ensure!(
+        !machine::exists(&name).await?,
+        "This image name is already in use"
+    );
+    let mut record = fs::File::create_new(root.join("image-candidate"))?;
+    record.write_all(name.as_bytes())?;
+    record.sync_all()?;
+    machine::create_image(&name).await?;
+    Ok(name)
+}
+
 /// Manage this worker's image without using GitHub. Print status as JSON. Reject a stale expected selection.
 /// Return lock, preparation, validation or storage errors before switching images.
 pub(crate) async fn run(
@@ -152,27 +195,33 @@ pub(crate) async fn run(
         ),
         "The selected image changed. Review it and try again."
     );
-    let marker = root.join("image-probe");
-    clean(&marker).await?;
+    cleanup(root).await.context(
+        "Could not finish the previous image cleanup. Retry cleanup before changing images.",
+    )?;
+    if matches!(action, Action::Cleanup) {
+        println!("Image cleanup verified.");
+        return Ok(());
+    }
+    let result = change(root, action, &mut saved).await;
+    // Always re-read the committed registry before discarding a candidate.
+    cleanup(root)
+        .await
+        .context("Image cleanup is incomplete. Run image cleanup again.")?;
+    result
+}
 
+async fn change(root: &Path, action: Action, saved: &mut Registry) -> Result<()> {
+    let marker = root.join("image-probe");
     let next = match action {
         Action::Update => {
             machine::ready(&saved.current).await?;
-            let next = format!(
-                "gitterup-{}",
-                &uuid::Uuid::new_v4().simple().to_string()[..14]
-            );
-            let staging = crate::preflight::reserve(&marker).await?;
-            let built = machine::stage_image(&staging, &next).await;
-            clean(&marker).await?;
-            built?;
-            next
+            build(root).await?
         }
         Action::Rollback => saved
             .previous
             .clone()
             .context("There is no previous image yet.")?,
-        Action::Status => unreachable!(),
+        Action::Status | Action::Cleanup => unreachable!(),
     };
     machine::ready(&next).await?;
     let probe = crate::preflight::reserve(&marker).await?;
@@ -218,8 +267,21 @@ pub(crate) fn summary(root: &Path) -> Result<serde_json::Value> {
             .find(|release| release.name == name)
             .map(|r| r.verified_at)
     };
+    let pending =
+        root.join("image-candidate").try_exists()? || root.join("image-probe").try_exists()?;
+    // A separate terminal command can hold the writer lock while the dashboard is open.
+    let changing = if pending && root.join("images.lock").try_exists()? {
+        let lock = fs::File::open(root.join("images.lock"))?;
+        match fs2::FileExt::try_lock_shared(&lock) {
+            Ok(()) => false,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => true,
+            Err(error) => return Err(error.into()),
+        }
+    } else {
+        false
+    };
     Ok(
-        serde_json::json!({"current":saved.current,"verified":date(&saved.current),"previous":saved.previous,
+        serde_json::json!({"changing":changing,"pending":pending,"current":saved.current,"verified":date(&saved.current),"previous":saved.previous,
         "previousVerified":saved.previous.as_deref().and_then(date)}),
     )
 }

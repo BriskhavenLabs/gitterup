@@ -198,7 +198,7 @@ pub(crate) async fn run(root: &Path, prepare: bool) -> Result<()> {
     }
     if !machine::has_base().await? {
         let staging = reserve(&marker).await?;
-        let result = machine::stage_image(&staging, "gitterup-base").await;
+        let result = machine::stage_image(&staging).await;
         machine::dispose(&staging)
             .await
             .context("Couldn’t clean up the download. Retry preparation.")?;

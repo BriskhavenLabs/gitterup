@@ -393,6 +393,7 @@ async fn change_image(
     let op = match action.as_str() {
         "update" => crate::images::Action::Update,
         "rollback" => crate::images::Action::Rollback,
+        "cleanup" => crate::images::Action::Cleanup,
         _ => return Err((StatusCode::BAD_REQUEST, "Unknown image operation.".into())),
     };
     {

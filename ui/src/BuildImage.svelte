@@ -1,7 +1,7 @@
 <script lang="ts">
   import {Layers,LoaderCircle} from '@lucide/svelte'
-  type Info={current:string;previous:string|null;verified:number|null;previousVerified:number|null}
-  type Review={action:'update'|'rollback';info:Info}
+  type Info={pending:boolean;changing:boolean;current:string;previous:string|null;verified:number|null;previousVerified:number|null}
+  type Review={action:'update'|'rollback'|'cleanup';info:Info}
   let {image,online,change}:{
     image:{info?:Info;task?:{busy:boolean;error:string|null};error?:string}
     online:boolean
@@ -14,8 +14,9 @@
   function label(time:number|null){
     return time?'Verified '+new Date(time*1000).toLocaleString():'Original installation'
   }
+  let changing=$derived(image.task?.busy || image.info?.changing)
   async function apply(){
-    if(!review||pending||!online||image.task?.busy)return
+    if(!review||pending||!online||changing)return
     message='';pending=true
     try{await change(review);review=null}
     catch(e){message=(e as Error).message}
@@ -25,7 +26,7 @@
 
 <button class="link" aria-expanded={open} onclick={()=>{open=!open;review=null;message=''}}>
   <Layers size={16}/>Build image on this Mac
-  {#if image.task?.busy}<LoaderCircle class="motion-safe:animate-spin" size={15}/>{/if}
+  {#if changing}<LoaderCircle class="motion-safe:animate-spin" size={15}/>{/if}
 </button>
 {#if open}
   <section aria-label="Build image">
@@ -33,8 +34,11 @@
     {#if image.info}
       <p>The build image is the starting point for each check. Running checks keep their own copy.</p>
       <p role="status">{label(image.info.verified)}</p>
-      {#if image.task?.busy}
-        <p role="status">Testing a separate copy. This can take several minutes. You can close this window.</p>
+      {#if changing}
+        <p role="status">Checking temporary files and machines. This can take several minutes. You can close this window.</p>
+      {:else if image.info.pending}
+        <p>An image change was interrupted. Remove its temporary files and machines? Your saved images will stay available.</p>
+        <button disabled={!online||pending} onclick={()=>{review={action:'cleanup',info:image.info!};void apply()}}>Finish cleanup</button>
       {:else if review}
         {#if review.action==='update'}
           <p>Download and test a fresh Ubuntu image? This needs 24 GiB of free space. Older images stay on disk.</p>

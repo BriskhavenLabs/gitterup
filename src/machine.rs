@@ -35,7 +35,9 @@ fn valid(name: &str) -> bool {
     })
 }
 
-async fn exists(name: &str) -> Result<bool> {
+/// Look up the exact Lima instance name without starting it. Return false
+/// if absent, or an error if inventory fails or times out.
+pub(crate) async fn exists(name: &str) -> Result<bool> {
     let out = timeout(
         Duration::from_secs(20),
         lima()
@@ -156,6 +158,20 @@ pub(crate) async fn dispose(name: &str) -> Result<()> {
         valid(name),
         "Refusing to delete a machine outside this installation"
     );
+    remove_instance(name).await
+}
+
+/// Delete an unpublished image after the caller checks its pending record and
+/// history. Reject names outside the candidate namespace and propagate removal errors.
+pub(crate) async fn discard_candidate(name: &str) -> Result<()> {
+    ensure!(
+        crate::images::candidate_name(name),
+        "Refusing to remove an unrelated image"
+    );
+    remove_instance(name).await
+}
+
+async fn remove_instance(name: &str) -> Result<()> {
     if exists(name).await? {
         let status = timeout(
             Duration::from_secs(90),
@@ -191,23 +207,25 @@ pub(crate) async fn init() -> Result<()> {
 }
 
 /// Provision an isolated staging guest with a unique name. If installation succeeds,
-/// clone it into the supplied unused image slot. The caller owns staging cleanup.
-pub(crate) async fn stage_image(name: &str, destination: &str) -> Result<()> {
+/// clone it into the unused default image slot. The caller owns staging cleanup.
+pub(crate) async fn stage_image(name: &str) -> Result<()> {
     available(name).await?;
     create_image(name).await?;
     ensure!(
-        !exists(destination).await?,
+        !has_base().await?,
         "Another setup already prepared an image."
     );
     let result = timeout(
         Duration::from_secs(120),
-        lima().args(["clone", name, destination]).status(),
+        lima().args(["clone", name, "gitterup-base"]).status(),
     )
     .await??;
     ensure!(result.success(), "Could not save the prepared image.");
     Ok(())
 }
-async fn create_image(image: &str) -> Result<()> {
+/// Build a new template at an unused name provided by setup or image management.
+/// Return an error on a collision, failed download, setup error or timeout.
+pub(crate) async fn create_image(image: &str) -> Result<()> {
     ensure!(
         cfg!(any(
             all(target_os = "macos", target_arch = "aarch64"),

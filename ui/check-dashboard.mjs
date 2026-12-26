@@ -24,6 +24,12 @@ try {
     let socket
     await page.route('**/api/**',async route=>{
       const path=new URL(route.request().url()).pathname
+      if(path==='/api/image/cleanup'){
+        assert.equal(image.info.pending,true)
+        assert.equal(route.request().postDataJSON().current,image.info.current)
+        image.info.pending=false
+        return route.fulfill({status:202})
+      }
       if(path==='/api/image/update'){
         assert.deepEqual(route.request().postDataJSON(),{current:'gitterup-base',previous:null})
         image.task.busy=true
@@ -64,7 +70,7 @@ try {
     assert.equal(image.task.busy,false)
     await button('Refresh image').click()
     await button('Download and test').click()
-    await page.getByText(/Testing a separate copy/).waitFor()
+    await page.getByText(/Checking temporary files and machines/).waitFor()
     image.task.busy=false
     image.info={current:'gitterup-0123456789abcd',previous:'gitterup-base',verified:1700000000,previousVerified:null}
     socket.send(JSON.stringify(state))
@@ -72,6 +78,17 @@ try {
     await button('Test and switch back').waitFor()
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
     await button('Cancel').click()
+    image.info.pending=true
+    image.info.changing=true
+    socket.send(JSON.stringify(state))
+    await page.getByText(/Checking temporary files and machines/).waitFor()
+    assert.equal(await button('Finish cleanup').count(),0)
+    image.info.changing=false
+    socket.send(JSON.stringify(state))
+    await page.getByText(/Your saved images will stay available/).waitFor()
+    await button('Finish cleanup').click()
+    await button('Refresh image').waitFor()
+    assert.equal(image.info.pending,false)
     await button('Build image on this Mac').click()
     await page.getByLabel('Run on').selectOption('paired')
     await button('Project code').click()

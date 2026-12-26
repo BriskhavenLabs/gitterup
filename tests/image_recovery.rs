@@ -1,0 +1,99 @@
+//! Simulate the image update crash boundaries using a private Lima inventory.
+//! No network, credentials, virtualization or registered machines are needed.
+#![cfg(unix)]
+
+use serde_json::json;
+use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+
+#[test]
+fn interrupted_updates_only_discard_unpublished_machines() {
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir(&root).unwrap();
+    let cli = root.join("limactl");
+    fs::write(
+        &cli,
+        r#"#!/bin/sh
+set -eu
+case "$1" in
+  list) for name in "$LAB"/*.machine; do base=${name##*/}; echo "${base%.machine}"; done ;;
+  delete)
+    test "$2" = --force
+    test ! -f "$LAB/busy" || exit 1
+    /bin/rm "$LAB/$3.machine"
+    echo "$3" >> "$LAB/removed"
+    ;;
+  *) exit 1 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_gitterup"))
+            .arg("--data")
+            .arg(&root)
+            .args(["image", "cleanup"])
+            .env("PATH", &root)
+            .env("LAB", &root)
+            .env_remove("GITTERUP_IMAGE")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    let active = "guimg-0000000000000001";
+    let previous = "guimg-0000000000000002";
+    let older = "guimg-0000000000000003";
+    let candidate = "guimg-0000000000000004";
+    let probe = "gu-aaaaaaaaaaaaaaaaaaaa";
+    let released = [active, previous, older];
+    let releases = released.map(|name| {
+        json!({
+            "name":name,"verified_at":1,"architecture":std::env::consts::ARCH,
+            "source":{},"setup_sha256":"example","runner_version":"1.0.0",
+            "cpus":3,"memory_gib":5,"disk_gib":36
+        })
+    });
+    let registry = json!({"current":active,"previous":previous,"releases":releases}).to_string();
+    let history = root.join("worker-images.json");
+    fs::write(&history, &registry).unwrap();
+    let pending = root.join("image-candidate");
+    let marker = root.join("image-probe");
+    for name in [
+        active,
+        previous,
+        older,
+        "gitterup-base",
+        "unrelated",
+        candidate,
+        probe,
+    ] {
+        fs::write(root.join(format!("{name}.machine")), "").unwrap();
+    }
+    // A failed deletion must leave enough information for a later retry.
+    fs::write(&pending, candidate).unwrap();
+    fs::write(&marker, probe).unwrap();
+    fs::write(root.join("busy"), "").unwrap();
+    assert!(!run());
+    assert!(pending.exists() && marker.exists());
+    fs::remove_file(root.join("busy")).unwrap();
+    assert!(run());
+    assert!(!pending.exists() && !marker.exists());
+    assert!(run());
+    // Publication may have completed just before the process stopped.
+    for name in released {
+        fs::write(&pending, name).unwrap();
+        assert!(run());
+        assert!(!pending.exists());
+    }
+    for name in ["gitterup-base", "unrelated", "../invalid", probe] {
+        fs::write(&pending, name).unwrap();
+        assert!(!run());
+    }
+    assert_eq!(
+        fs::read_to_string(root.join("removed")).unwrap(),
+        format!("{probe}\n{candidate}\n")
+    );
+    assert_eq!(fs::read_to_string(history).unwrap(), registry);
+    fs::remove_dir_all(root).unwrap();
+}
