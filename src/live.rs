@@ -260,6 +260,33 @@ impl Summary {
                 text(result),
                 text(stage)
             ));
+            if j.result.as_deref() == Some("failure") {
+                // Report only known step meanings. Never print logs or arbitrary step names.
+                lines.push(match j.step_name.as_deref() {
+                    Some("Choose project tests") => "Check the project’s test script or npm files.",
+                    Some("Install npm dependencies") => "Package installation failed. Tests never started.",
+                    Some("Run npm tests") => "Packages installed. The npm test command failed.",
+                    Some("Run project tests") => "Project commands failed. Check the first error in the job.",
+                    Some("Set up Node") => "Node.js setup failed before project tests started.",
+                    Some("Read this revision") => "Project download failed. Check GitHub access.",
+                    Some("Check guest isolation" | "Check the new environment") => "Computer safety check failed. Verify the computer before using it again.",
+                    Some("Compile and run a small program") => "Sample build failed. Check the build tools.",
+                    Some("Exercise failure reporting") => "This failure was requested to test reporting.",
+                    _ => "Review the failed run on GitHub.",
+                }.into());
+                if let Some(run) = j.run_id
+                    && crate::github::valid_repo(&self.project)
+                {
+                    let suffix = j
+                        .failed_job
+                        .map(|id| format!("/job/{id}"))
+                        .unwrap_or_default();
+                    lines.push(format!(
+                        "https://github.com/{}/actions/runs/{run}{suffix}",
+                        self.project
+                    ));
+                }
+            }
             if let Some(seconds) = j.execution_seconds {
                 lines.push(format!("Local job time · {seconds}s"));
             }
@@ -541,6 +568,19 @@ mod tests {
         assert!(output.contains("Waiting request · see queue show"));
         assert!(!output.contains("private"));
         let mut state = summary;
+        state.jobs[0].run_id = Some(71);
+        state.jobs[0].failed_job = Some(83);
+        state.jobs[0].result = Some("failure".into());
+        for (step, expected) in [
+            ("Install npm dependencies", "Tests never started"),
+            ("Run npm tests", "Packages installed"),
+            ("private value", "Review the failed run"),
+        ] {
+            state.jobs[0].step_name = Some(step.into());
+            let output = state.lines(111).join("\n");
+            assert!(output.contains(expected) && !output.contains("private"));
+            assert!(output.contains("https://github.com/example/site/actions/runs/71/job/83"));
+        }
         let job = &mut state.jobs[0];
         job.finished = None;
         job.stage = "releasing".into();

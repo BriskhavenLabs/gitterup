@@ -25,48 +25,77 @@ for (const source of [machine,workflow]) {
     assert.equal(result.status,expected,label+' on '+cpu)
   }
 }
-const step = workflow.split('      - name: Run project tests\n        shell: bash\n        run: |\n')[1]
-assert.ok(step, 'Missing test step')
-const script = step.replace(/^          /gm,'')
+// Run each shipped shell block separately, as GitHub does. Reject changes
+// to the conditions instead of silently running a different set of steps.
+const steps=workflow.slice(workflow.indexOf('      - name: Choose project tests')).trimEnd().split('      - name: ').slice(1).map(block=>{
+  const [header,commands]=block.split('        run: |\n')
+  const [name,condition,shell]=header.trimEnd().split('\n')
+  assert.equal(shell,'        shell: bash')
+  return {name,condition,script:commands.replace(/^          /gm,'')}
+})
+assert.deepEqual(steps.map(({name,condition})=>[name,condition]),[
+  ['Choose project tests','        id: plan'],
+  ['Install npm dependencies',"        if: steps.plan.outputs.kind == 'npm'"],
+  ['Run npm tests',"        if: steps.plan.outputs.kind == 'npm'"],
+  ['Run project tests',"        if: steps.plan.outputs.kind == 'script'"]
+])
 const cwd = mkdtempSync(join(tmpdir(),'gu-project-'))
-const env = {PATH: process.env.PATH, HOME: cwd, npm_config_offline: 'true'}
-function run(expected) {
-  const result = spawnSync('bash',['-eo','pipefail','-c',script],{cwd,env,encoding:'utf8'})
-  assert.equal(result.status,expected,result.stdout+result.stderr)
+const env = {PATH: process.env.PATH, HOME: cwd, npm_config_offline: 'true',GITHUB_OUTPUT:join(cwd,'plan')}
+function run(expectedFailure=null) {
+  writeFileSync(env.GITHUB_OUTPUT,'')
+  let kind=''
+  for(const step of steps){
+    if(kind && !step.condition.endsWith("'"+kind+"'"))continue
+    const result = spawnSync('bash',['-eo','pipefail','-c',step.script],{cwd,env,encoding:'utf8'})
+    if(result.status!==0){
+      assert.equal(result.status,1,result.stdout+result.stderr)
+      assert.equal(step.name,expectedFailure,result.stdout+result.stderr)
+      return
+    }
+    if(!kind){
+      const plan=readFileSync(env.GITHUB_OUTPUT,'utf8').trim()
+      assert.match(plan,/^kind=(npm|script)$/)
+      kind=plan.slice(5)
+    }
+  }
+  assert.equal(expectedFailure,null)
 }
 function file(name,contents) {
   writeFileSync(join(cwd,name),contents)
 }
 try {
-  run(1)
+  run('Choose project tests')
   file('package.json',JSON.stringify({name:'sample',version:'1.0.0',scripts:{test:'node test.cjs'}}))
   file('test.cjs',"require('node:fs').writeFileSync('ran','yes')")
-  run(1)
+  run('Choose project tests')
+  file('package-lock.json','invalid')
+  run('Install npm dependencies')
+  assert.throws(()=>readFileSync(join(cwd,'ran')),{code:'ENOENT'})
   file('package-lock.json',JSON.stringify({name:'sample',version:'1.0.0',lockfileVersion:3,packages:{'':{name:'sample',version:'1.0.0'}}}))
-  run(0)
+  run()
   assert.equal(readFileSync(join(cwd,'ran'),'utf8'),'yes')
   file('test.cjs','process.exit(1)')
-  run(1)
+  run('Run npm tests')
   mkdirSync(join(cwd,'.gitterup'))
   file('.gitterup/check.sh','')
-  run(1)
+  run('Choose project tests')
   file('.gitterup/check.sh','false | true\necho unreachable\n')
-  run(1)
+  run('Run project tests')
   file('.gitterup/check.sh','echo custom > ran\n')
-  run(0)
+  run()
   assert.equal(readFileSync(join(cwd,'ran'),'utf8').trim(),'custom')
   const starter=readFileSync(new URL('../src/github/npm-folder.sh',import.meta.url),'utf8')
   file('.gitterup/check.sh',starter.replace('__FOLDER__','apps/site/web'))
-  run(1)
+  run('Run project tests')
   mkdirSync(join(cwd,'apps/site/web'),{recursive:true})
   for(const name of ['package.json','package-lock.json'])file('apps/site/web/'+name,readFileSync(join(cwd,name)))
   file('apps/site/web/test.cjs',"require('node:fs').writeFileSync('ran','nested')")
-  run(0)
+  run()
   assert.equal(readFileSync(join(cwd,'apps/site/web/ran'),'utf8'),'nested')
   file('apps/site/web/test.cjs','process.exit(1)')
-  run(1)
+  run('Run project tests')
   assert.equal(readFileSync(join(cwd,'ran'),'utf8').trim(),'custom')
-  console.log('Project workflow passed missing, npm, failure, custom script and nested folder checks.')
+  console.log('Project workflow passed missing, install failure, npm test failure, custom script and nested folder checks.')
 } finally {
   rmSync(cwd,{recursive:true,force:true})
 }

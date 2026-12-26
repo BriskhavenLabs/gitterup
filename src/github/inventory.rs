@@ -75,7 +75,7 @@ fn inspect(file: &str, source: &str) -> Vec<Entry> {
     };
     let exact = [Scenario::Check, Scenario::Project]
         .into_iter()
-        .any(|s| workflow(s) == (file, source));
+        .any(|s| workflow(s).0 == file && super::supported(s, source));
     jobs.iter()
         .map(|(name, job)| {
             let mut entry = Entry {
@@ -235,6 +235,14 @@ mod tests {
     use super::*;
     #[test]
     fn only_exact_bundled_checks_are_compatible() {
+        let old = super::super::COMBINED_PROJECT;
+        let project = workflow(Scenario::Project).0;
+        assert_eq!(inspect(project, old)[0].state, "Compatible");
+        assert_ne!(inspect(project, &format!("{old}\n"))[0].state, "Compatible");
+        assert_ne!(
+            inspect(workflow(Scenario::Check).0, old)[0].state,
+            "Compatible"
+        );
         for scenario in [Scenario::Project, Scenario::Check] {
             let (name, source) = workflow(scenario);
             assert_eq!(inspect(name, source)[0].state, "Compatible");

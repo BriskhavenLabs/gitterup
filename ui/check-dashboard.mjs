@@ -391,7 +391,7 @@ try {
     const hero=page.locator('.hero')
     Object.assign(job,{stage:'finished',result:'failure',run_id:71,failed_job:83,step_name:'Run project tests'})
     update()
-    await hero.getByText(/The project test command failed/).waitFor()
+    await hero.getByText(/The project check failed/).waitFor()
     await hero.getByText('Cleanup verified').waitFor()
     const failed=hero.getByRole('link',{name:'View failed job'})
     assert.equal(await failed.getAttribute('href'),'https://github.com/example/sample/actions/runs/71/job/83')
@@ -422,6 +422,20 @@ try {
     state.jobs.pop()
     update()
     await row.click()
+    for(const [step,message] of [
+      ['Choose project tests',/missing test instructions/],
+      ['Install npm dependencies',/Tests never started/],
+      ['Run npm tests',/Packages installed. The npm test command failed/]
+    ]){
+      job.step_name=step
+      update()
+      await hero.getByText(message).waitFor()
+      assert.equal(await failed.getAttribute('href'),'https://github.com/example/sample/actions/runs/71/job/83')
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+      await row.click()
+      await page.locator('.detail').getByText(message).waitFor()
+      await row.click()
+    }
     job.step_name='Set up Node'
     update()
     await hero.getByText(/Project tests have not started/).waitFor()

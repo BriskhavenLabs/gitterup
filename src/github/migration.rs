@@ -88,15 +88,19 @@ pub(super) fn plan(
                     ));
                     continue;
                 }
-                if source != previous {
+                if scenario == Scenario::Project && source == super::COMBINED_PROJECT {
+                    result.steps.push(format!("Optionally update {file} to show npm installation and test failures separately. The installed version still works."));
+                    super::COMBINED_PROJECT
+                } else if source != previous {
                     result.blocked = true;
                     result.steps.push(format!(
                         "Review {file} manually. Its contents differ from the known versions."
                     ));
                     continue;
+                } else {
+                    result.steps.push(format!("Update {file} from ARM64 only to ARM64 or x64 Linux. Verify your tools on each allowed computer."));
+                    previous
                 }
-                result.steps.push(format!("Update {file} from ARM64 only to ARM64 or x64 Linux. Verify your tools on each allowed computer."));
-                previous
             }
             _ => {
                 result.blocked = true;
@@ -142,6 +146,28 @@ mod tests {
         assert!(plan(&[], &sources, 1).blocked);
         assert!(plan(&[json!({})], &sources, 0).blocked);
     }
+    #[test]
+    fn combined_project_upgrade_reverts_exactly() {
+        let (name, current) = workflow(Scenario::Project);
+        let (machine, check) = workflow(Scenario::Check);
+        let old = super::super::COMBINED_PROJECT;
+        let sources = std::collections::HashMap::from([
+            (name.to_owned(), old.to_owned()),
+            (machine.to_owned(), check.to_owned()),
+        ]);
+        let entries = [name, machine].map(|file| json!({"type":"file","name":file}));
+        let review = plan(&entries, &sources, 0);
+        assert!(!review.blocked);
+        assert_eq!(
+            diffy::apply(old, &diffy::Patch::from_str(&review.forward).unwrap()).unwrap(),
+            current
+        );
+        assert_eq!(
+            diffy::apply(current, &diffy::Patch::from_str(&review.rollback).unwrap()).unwrap(),
+            old
+        );
+    }
+
     #[test]
     fn upgrade_both_known_files_and_preserve_other_jobs() {
         let mut files = Vec::new();

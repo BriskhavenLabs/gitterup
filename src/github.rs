@@ -86,6 +86,14 @@ impl Difference {
     }
 }
 
+// Keep the previous dual-architecture project check executable during
+// upgrades. Only these exact bytes are accepted in addition to the new file.
+const COMBINED_PROJECT: &str = include_str!("github/legacy/combined-project.yml");
+
+fn supported(scenario: Scenario, source: &str) -> bool {
+    source == workflow(scenario).1 || (scenario == Scenario::Project && source == COMBINED_PROJECT)
+}
+
 fn workflow(scenario: Scenario) -> (&'static str, &'static str) {
     match scenario {
         Scenario::Project => (
@@ -348,7 +356,7 @@ impl Github {
             return Err(WorkflowIssue::Missing(branch).into());
         }
         let actual = text.as_str().context("Could not read the check file")?;
-        if actual != source {
+        if !supported(scenario, actual) {
             return Err(WorkflowIssue::Changed(Difference::describe(sha, actual, source)).into());
         }
         Ok((branch, sha, id))
@@ -866,6 +874,7 @@ async fn preview_project_tests_without_writing_or_dispatching() {
         (StatusCode::NOT_FOUND, "", "missing"),
         (StatusCode::OK, "different", "changed"),
         (StatusCode::OK, source, "ready"),
+        (StatusCode::OK, COMBINED_PROJECT, "ready"),
         (StatusCode::FORBIDDEN, "", "error"),
     ] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -141,7 +141,10 @@
       case 'Check guest isolation':
       case 'Check the new environment':return 'The temporary computer failed its safety check. Verify the computer before using it again.'
       case 'Compile and run a small program':return 'The computer could not build or run the sample program. Check the build tools.'
-      case 'Run project tests':return 'The project test command failed. Open the job to see the first error before running it again.'
+      case 'Choose project tests':return 'The project is missing test instructions. Check the test script or the two npm files before trying again.'
+      case 'Install npm dependencies':return 'npm could not install the packages. Tests never started. Open the failed job and check the first npm error.'
+      case 'Run npm tests':return 'Packages installed. The npm test command failed. Open the failed job to find the first error.'
+      case 'Run project tests':return 'The project check failed. Open the failed job to find the first error in the project commands.'
       case 'Exercise failure reporting':return 'This test failed on purpose to verify failure reporting.'
       default:return job.step_name?'The step “'+job.step_name+'” failed. Review the error before trying again.':'GitHub reported a failure without identifying a step. Review the run before trying again.'
     }
@@ -166,6 +169,8 @@
     if(blocked && current?.cleanup_help)return current.cleanup_help+' Retry cleanup after resolving the problem.'
     if(blocked)return offline?'Reconnect this computer before retrying cleanup.':'Retry cleanup to release this computer. This won’t start another check.'
     if(busy && current?.stage==='confirming')return 'The build process has ended. We’re waiting for GitHub to report the result.'
+    if(busy && current?.stage==='running' && current.step_name==='Install npm dependencies')return 'Installing packages for your project…'
+    if(busy && current?.stage==='running' && current.step_name==='Run npm tests')return 'Running your project’s npm tests…'
     if(busy && current?.stage==='running' && current.step_name)return current.step_name+'…'
     if(busy)return 'You can close this window. The check will continue on '+(machine||'this computer')+'.'
     if(!permitted&&remote&&data?.worker?.online)return 'Choose Allow for this project in the computer settings below to use '+data.worker.name+'.'

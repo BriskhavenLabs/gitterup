@@ -40,16 +40,31 @@ jobs:
         with:
           node-version: '26.10.0'
           package-manager-cache: false
-      - name: Run project tests
+      - name: Choose project tests
+        id: plan
         shell: bash
         run: |
           if [[ -f .gitterup/check.sh ]]; then
             test -s .gitterup/check.sh || { echo "::error::The test script is empty."; exit 1; }
-            bash -e -o pipefail .gitterup/check.sh
+            echo "kind=script" >> "$GITHUB_OUTPUT"
           elif [[ -f package.json && -f package-lock.json ]]; then
-            npm ci --no-fund --no-audit
-            npm test
+            echo "kind=npm" >> "$GITHUB_OUTPUT"
           else
             echo "::error::Add package.json and package-lock.json or a .gitterup/check.sh test script."
             exit 1
           fi
+      - name: Install npm dependencies
+        if: steps.plan.outputs.kind == 'npm'
+        shell: bash
+        run: |
+          npm ci --no-fund --no-audit
+      - name: Run npm tests
+        if: steps.plan.outputs.kind == 'npm'
+        shell: bash
+        run: |
+          npm test
+      - name: Run project tests
+        if: steps.plan.outputs.kind == 'script'
+        shell: bash
+        run: |
+          bash -e -o pipefail .gitterup/check.sh

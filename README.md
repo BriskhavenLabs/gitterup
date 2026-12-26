@@ -149,7 +149,8 @@ A review reads up to 40 workflow files in name order, with a limit of 128 KiB an
 In the workflow review, look for **Preview changes and rollback**. This shows the proposed file edits and a separate undo patch for the same commit. Nothing is applied. Keep your existing build and its checks while trying GitterUp.
 
 - Missing GitterUp files can be added alongside existing jobs. The project test uses a trusted `.gitterup/check.sh` script or the npm test command described below. Check that your project has one of those before adopting it.
-- The original ARM64-only templates can be upgraded to allow Linux ARM64 and x64 workers. Check that every computer you allow can run the same tools. The earlier templates under `src/github/legacy` are reference copies for comparison and rollback. They are never dispatched.
+- The original ARM64-only templates can be upgraded to allow Linux ARM64 and x64 workers. Check that every computer you allow can run the same tools. The ARM64-only reference copies under `src/github/legacy` are for comparison and rollback only.
+- The exact [previous project workflow](src/github/legacy/combined-project.yml) still works on both architectures. Upgrade the manager first, then review the optional workflow patch to see npm install failures separately.
 - Current templates stay unchanged. A custom version, an ambiguous name or an incomplete list prevents patch export. Other workflows, triggers, permissions and required reviews stay in place.
 
 For terminal review use `gitterup --selected example/site repos migrate`. To export, replace the example project and `COMMIT` with the full revision from the preview. Save both outputs before making any changes. Use new filenames in a private directory.
@@ -435,6 +436,8 @@ cd web
 npm ci
 npm test
 ```
+
+For projects using npm at the root, the dashboard and `gitterup status --live` show whether installing packages or running the test command failed. If the install failed, open **View failed job** and look for the first npm error. For example, if it says the lock file is out of date, update it with the project’s package file and submit both changes together. If installation passed, check the test command’s output. Custom scripts and the previous workflow report one combined result. GitterUp leaves the raw output on GitHub.
 
 Only use trusted code, dependencies and contributors. The test script can run arbitrary commands in the disposable guest. Keep credentials and deployment steps out of tests. **Machine check** tests the computer without checking out your source. GitterUp uses its own [test script](.gitterup/check.sh) to build the interface and test the manager.
 
