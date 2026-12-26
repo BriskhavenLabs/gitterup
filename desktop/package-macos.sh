@@ -1,8 +1,13 @@
 #!/bin/bash
-# Build and verify a local Apple Silicon preview. No arguments, publication,
+# Build and verify a local Apple Silicon preview. Use --with-ubuntu to bundle both Linux
+# workers using Docker. No publication,
 # login items or signing account. Exit on any build, packaging or test error.
 set -euo pipefail
 cd "$(dirname "$0")"
+[[ $# == 0 || ( $# == 1 && "$1" == --with-ubuntu ) ]] || {
+  echo "Usage: bash desktop/package-macos.sh [--with-ubuntu]" >&2
+  exit 1
+}
 [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || {
   echo "Build the Mac preview on Apple Silicon." >&2
   exit 1
@@ -32,6 +37,15 @@ cleanup_preview() {
   rm -rf "$temp"
 }
 trap cleanup_preview EXIT
+installer=gitterup-ubuntu.tar.gz
+resource="$folder/macos/GitterUp.app/Contents/Resources/$installer"
+if [[ ${1:-} == --with-ubuntu ]]; then
+  bash ../linux/package-universal.sh "$temp/$installer"
+  install -m 644 "$temp/$installer" "$resource"
+elif [[ -e "$resource" ]]; then
+  echo "Unexpected Ubuntu installer in this build. Rebuild in a clean output directory." >&2
+  exit 1
+fi
 mkdir "$temp/disk" "$mount"
 app="$temp/disk/GitterUp.app"
 ditto "$folder/macos/GitterUp.app" "$app"
@@ -54,6 +68,9 @@ mounted=false
 copy="$temp/Applications/GitterUp.app"
 codesign --verify --deep --strict "$copy"
 cmp ../target/release/gitterup "$copy/Contents/Resources/gitterup"
+if [[ ${1:-} == --with-ubuntu ]]; then
+  cmp "$temp/$installer" "$copy/Contents/Resources/$installer"
+fi
 "$copy/Contents/Resources/gitterup" --version
 node check-reconnect.mjs "$copy"
 

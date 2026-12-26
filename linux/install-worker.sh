@@ -38,9 +38,15 @@ case "$arch" in
         machine=62 ;;
     *) stop "Use an ARM64 or x64 computer." ;;
 esac
-[[ -x "$source_dir/gitterup" ]] || stop "Keep the installer and gitterup together."
+# Single-processor packages keep the original layout. A universal archive
+# must have a matching binary, even if the folder contains older files.
+binary="$source_dir/gitterup"
+if [[ -d "$source_dir/bin" ]]; then
+    binary="$source_dir/bin/$arch/gitterup"
+fi
+[[ -x "$binary" ]] || stop "Keep the installer and gitterup together."
 # Check the executable's ELF machine field before changing this account.
-[[ $(od -An -tu2 -j18 -N2 "$source_dir/gitterup" | tr -d ' ') == "$machine" ]] ||
+[[ $(od -An -tu2 -j18 -N2 "$binary" | tr -d ' ') == "$machine" ]] ||
     stop "Download the worker for $arch and try again."
 systemctl --user show-environment >/dev/null || stop "Sign in to a session with a user service manager."
 [[ ! -e "$data/project.json" && ! -e "$data/manager-link.json" ]] || stop "This account already manages projects."
@@ -124,7 +130,7 @@ restore_worker() {
 # Replace only the executable of an idle, running, paired worker. Accept
 # --update or --rollback. Exit without a switch if checks or confirmation fail.
 switch_worker() {
-    local candidate="$source_dir/gitterup" previous version
+    local candidate="$binary" previous version
     [[ -f "$app" && -f "$data/worker-link.json" && ! -L "$data/worker-link.json" ]] ||
         stop "Start a paired worker before changing versions."
     cmp -s "$source_dir/gitterup-worker.service" "$unit" ||
@@ -176,7 +182,7 @@ if [[ $# == 1 && ( $1 == --update || $1 == --rollback ) ]]; then
     switch_worker "$1"
     exit 0
 fi
-if [[ -e "$app" ]] && ! cmp -s "$app" "$source_dir/gitterup"; then
+if [[ -e "$app" ]] && ! cmp -s "$app" "$binary"; then
     stop "Another version is installed. Use --update on a paired worker."
 fi
 if [[ $# == 1 && $1 == --disconnect ]]; then
@@ -267,7 +273,7 @@ if ! command -v limactl >/dev/null; then
 fi
 
 mkdir -p "$HOME/.local/bin" "$data" "$(dirname "$unit")"
-if [[ ! -e "$app" ]]; then install -m 700 "$source_dir/gitterup" "$app"; fi
+if [[ ! -e "$app" ]]; then install -m 700 "$binary" "$app"; fi
 echo "Preparing a clean build computer. The first download and test can take several minutes."
 # Stream simple milestones. Keep the full diagnostic output private and
 # temporary, showing the last few lines only if preparation fails.

@@ -21,15 +21,28 @@ pub(super) fn stopped(dir: &Path) -> Result<bool> {
     Ok(dir.join(SAVED).try_exists()?)
 }
 
-/// Add login controls to the Mac application menu. Return menu construction errors.
+/// Add login and available installer controls to the Mac application menu. Return menu construction errors.
 pub(super) fn menu(app: &AppHandle) -> Result<()> {
     let menu = Menu::default(app)?;
     let action = MenuItem::with_id(app, "login-settings", "Start at Login…", true, None::<&str>)?;
     if let Some(MenuItemKind::Submenu(first)) = menu.items()?.first() {
         first.insert(&action, 2)?;
+        if crate::ubuntu::bundled(app).is_some() {
+            let export = MenuItem::with_id(
+                app,
+                "ubuntu-installer",
+                "Save Ubuntu Installer to Downloads",
+                true,
+                None::<&str>,
+            )?;
+            first.insert(&export, 3)?;
+        }
     }
     app.set_menu(menu)?;
     app.on_menu_event(|app, event| {
+        if event.id().as_ref() == "ubuntu-installer" {
+            crate::ubuntu::export(app);
+        }
         if event.id().as_ref() == WINDOW && window(app).is_err() {
             eprintln!("Could not open login settings.");
         }

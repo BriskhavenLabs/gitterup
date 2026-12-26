@@ -311,6 +311,8 @@ On an Apple Silicon Mac with a graphical login, the source prerequisites above a
 bash desktop/package-macos.sh
 ```
 
+To include the [Ubuntu installer](LINUX.md#get-the-installer-from-a-mac), use `bash desktop/package-macos.sh --with-ubuntu`. This build needs Docker with ARM64 and x64 build support. The person using the finished app needs no Docker installation to save the installer.
+
 The script installs the locked JavaScript dependencies, builds the manager and app, and opens a temporary app window to check reconnection. It mounts the disk image read-only, copies the app to a temporary folder, ejects the image and tests the copy. It leaves existing installations alone. The last line gives the image path. In that folder run `shasum -a 256 -c GitterUp-preview-arm64.dmg.sha256` to check the file against the saved checksum.
 
 ### Build only the app

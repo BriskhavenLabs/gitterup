@@ -10,6 +10,12 @@ Both types use the same project files. Upgrade the manager first. If it reports 
 
 Use a regular account with four or more processor cores, at least 8 GiB of usable memory and 24 GiB of free space in your home folder. Enable hardware virtualization. Ubuntu must provide access to the kernel virtual machine device (`/dev/kvm`). A cloud server or virtual machine may lack this feature.
 
+### Get the installer from a Mac
+
+In GitterUp, choose **GitterUp → Save Ubuntu Installer to Downloads**. Finder shows the new copy. Earlier downloads stay in place. This menu item appears in [Mac builds with the Ubuntu installer](README.md#build-the-disk-image).
+
+Copy the archive to your Ubuntu computer and extract it in an empty folder. The installer picks the correct program for that computer. The same download works for both processor types. Continue at [Install on Ubuntu](#install-on-ubuntu). The archive contains no login or pairing information.
+
 ### Get the installer from Docker Compose
 
 Choose **Add computer** or **Manage computer** → **Set up an Ubuntu worker**. Run `uname -m` on the worker. Choose the download only if the processor matches. ARM64 appears as `aarch64` and x64 appears as `x86_64`.
@@ -18,7 +24,9 @@ Copy the archive to the worker and extract it in an empty folder. It contains th
 
 ### Build the installer yourself
 
-For a native manager or a different processor, build the installer from the repository root on a computer with Docker. Copy the whole folder to the worker, preserving executable permissions.
+If your manager does not offer the installer you need, use Docker from the repository root. To make one archive for both processors, run `bash linux/package-universal.sh gitterup-ubuntu.tar.gz`. Docker must be able to build both ARM64 and x64 images. To verify the package using Python 3 and two disposable Ubuntu containers, run `bash tests/ubuntu-installer.sh gitterup-ubuntu.tar.gz`. This checks processor selection before account changes. It does not test hardware virtualization.
+
+To build for just the current processor, run the command below. Copy the whole folder to the worker, preserving executable permissions.
 
 ```sh
 docker build --target linux-worker --output type=local,dest=gitterup-worker .

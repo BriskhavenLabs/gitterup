@@ -1,5 +1,6 @@
 //! Open the existing dashboard, or guide the owner through a first installation.
 mod login;
+mod ubuntu;
 mod update;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
