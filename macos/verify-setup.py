@@ -17,12 +17,29 @@ def _identity(folder):
     return [(p.stat().st_ino, p.stat().st_mtime_ns) for p in (folder / f for f in parts)]
 
 
+def _inspect_volume(scratch, fixture):
+    """Check only the outer test volume. Raise on changed bytes or extra files."""
+    volume = scratch / "test-volume.iso"
+    mount = scratch / "mount"
+    mount.mkdir()
+    subprocess.run(["hdiutil", "attach", "-quiet", "-readonly", "-nobrowse", "-noautoopen",
+                    "-mountpoint", mount, volume], check=True)
+    try:
+        if [item.name for item in mount.iterdir()] != ["Command Line Tools.dmg"]:
+            raise RuntimeError("Unexpected files on installer volume")
+        if (mount / "Command Line Tools.dmg").read_bytes() != fixture.read_bytes():
+            raise RuntimeError("Installer bytes changed")
+        print("Only the selected installer was present. Bytes matched.")
+    finally:
+        subprocess.run(["hdiutil", "detach", "-quiet", mount], check=True)
+
+
 def _exercise(base, scratch):
     """Compile a hidden helper and verify startup, shutdown and safe reuse."""
     tool = scratch / "test-helper"
     subprocess.run([
         "swiftc", "-D", "GUEST_LAB_TEST", "-parse-as-library", "-warnings-as-errors",
-        "-target", "arm64-apple-macos14.0", source / "GuestLab.swift", source / "Recovery.swift",
+        "-target", "arm64-apple-macos14.0", source / "GuestLab.swift", source / "CompilerDisk.swift", source / "Recovery.swift",
         source / "Setup.swift", source / "Workspace.swift", source / "WorkspaceTest.swift", "-o", tool,
     ], check=True)
     subprocess.run(["codesign", "-f", "-s", "-", "--entitlements",
@@ -32,10 +49,10 @@ def _exercise(base, scratch):
 
     shutil.copyfile(source.parent / "target/guest-tools.iso", scratch / "guest-tools.iso")
 
-    def run(operation, reject=False, expected="shut down macOS"):
+    def run(operation, reject=False, expected="shut down macOS", extra=()):
         """Run a bounded operation, validating its exit and the expected refusal."""
         result = subprocess.run(
-            [tool, operation, scratch], timeout=120, text=True, capture_output=True
+            [tool, operation, scratch, *extra], timeout=120, text=True, capture_output=True
         )
         if result.returncode != int(reject):
             raise RuntimeError(operation, result.stdout, result.stderr)
@@ -69,8 +86,19 @@ def _exercise(base, scratch):
     run("trial-prepared")
     if ready != _identity(setup) or list(scratch.glob("trial-*")):
         raise RuntimeError("Trial changed the setup copy or left guest files")
-    for operation in ("setup-tools", "setup"):
-        run(operation)
+    fixture = scratch / "fixture.dmg"
+    source_dir = scratch / "sample"
+    source_dir.mkdir()
+    (source_dir / "example").write_text("Offline installer fixture")
+    subprocess.run(["hdiutil", "create", "-quiet", "-fs", "HFS+", "-srcfolder",
+                    source_dir, fixture], check=True)
+    fixture.chmod(0o600)
+    for operation in ("setup-compiler", "setup-tools", "setup"):
+        run(operation, extra=(fixture,) if operation == "setup-compiler" else ())
+        if operation == "setup-compiler":
+            _inspect_volume(scratch, fixture)
+        if list(scratch.glob("compiler-*")):
+            raise RuntimeError("Setup left an installer volume behind")
         if marker.exists() or machine_id != (setup / "machine-id").read_bytes():
             raise RuntimeError("Forced stop left the guest eligible or changed its identity")
         run("trial-prepared", reject=True)

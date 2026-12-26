@@ -41,7 +41,7 @@ private struct Hardware: Codable {
 @MainActor
 func machine(
   _ folder: URL, installing: Bool, identity: VZMacMachineIdentifier = VZMacMachineIdentifier(),
-  tools: Bool = false, verify: Bool = false
+  tools: Bool = false, installer: URL? = nil, verify: Bool = false
 ) throws -> VZVirtualMachine {
   let hardware = try JSONDecoder().decode(
     Hardware.self, from: Data(contentsOf: folder.appendingPathComponent("hardware.json")))
@@ -78,6 +78,11 @@ func machine(
     else { throw Failure("Build the guest tools disk with macos/media.sh first.") }
     let attachment = try VZDiskImageStorageDeviceAttachment(url: media, readOnly: true)
     config.storageDevices.append(VZUSBMassStorageDeviceConfiguration(attachment: attachment))
+  }
+  if let installer {
+    guard tools && !installing && !verify else { throw Failure("Installer requires setup mode.") }
+    let disk = try VZDiskImageStorageDeviceAttachment(url: installer, readOnly: true)
+    config.storageDevices.append(VZUSBMassStorageDeviceConfiguration(attachment: disk))
   }
   if verify { config.socketDevices = [VZVirtioSocketDeviceConfiguration()] }
   let display = VZMacGraphicsDeviceConfiguration()
@@ -274,9 +279,10 @@ private struct GuestLab {
           return
         }
       #endif
-      guard args.count == 3 else {
+      let compiler = args.count > 1 && args[1] == "setup-compiler"
+      guard args.count == (compiler ? 4 : 3) else {
         throw Failure(
-          "Use guest-lab probe, download, install, prepare, setup, setup-tools, trial-prepared, verify, verify-build, recover or trial followed by the lab directory."
+          "Use guest-lab probe, download, install, prepare, setup, setup-tools, trial-prepared, verify, verify-build, recover or trial followed by the lab directory. For setup-compiler add the installer path after the directory."
         )
       }
       guard VZVirtualMachine.isSupported else { throw Failure("Virtualization is unavailable.") }
@@ -305,6 +311,14 @@ private struct GuestLab {
       switch args[1] {
       case "prepare": try prepareSetup(root)
       case "setup": try openSetup(root)
+      case "setup-compiler":
+        try withCompilerDisk(root: root, installer: URL(fileURLWithPath: args[3])) { disk in
+          #if GUEST_LAB_TEST
+            // Inspect the outer volume after shutdown without mounting a guest disk.
+            try files.copyItem(at: disk, to: root.appendingPathComponent("test-volume.iso"))
+          #endif
+          try openSetup(root, tools: true, installer: disk)
+        }
       case "setup-tools": try openSetup(root, tools: true)
       case "verify": try await trial(root, prepared: true, verify: true)
       case "verify-build": try await trial(root, prepared: true, verify: true, requireBuild: true)

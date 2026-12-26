@@ -11,10 +11,10 @@ import uuid
 def _exercise(lab):
     executable = pathlib.Path(__file__).resolve().parents[1] / "target/guest-lab"
 
-    def reject(operation, expected):
+    def reject(operation, expected, *args):
         """Run one invalid operation. Fail the test on success or unexpected errors."""
         result = subprocess.run(
-            [executable, operation, lab], capture_output=True, text=True, timeout=20
+            [executable, operation, lab, *args], capture_output=True, text=True, timeout=20
         )
         assert result.returncode == 1, (operation, result.returncode)
         assert expected in result.stderr, result.stderr
@@ -29,6 +29,25 @@ def _exercise(lab):
         reject("trial", "one operation at a time")
     finally:
         os.close(descriptor)
+    installer = lab / "sample.dmg"
+    installer.write_bytes(bytes(1024))
+    installer.chmod(0o600)
+    reject("setup-compiler", "complete Apple disk image", installer)
+    installer.write_bytes(b"koly" + bytes(508))
+    alias = lab / "alias.dmg"
+    alias.symlink_to(installer)
+    reject("setup-compiler", "without links", alias)
+    alias.unlink()
+    os.link(installer, alias)
+    reject("setup-compiler", "private Command Line Tools", alias)
+    alias.unlink()
+    installer.chmod(0o666)
+    reject("setup-compiler", "private Command Line Tools", installer)
+    installer.chmod(0o600)
+    stale_disk = lab / ("compiler-" + str(uuid.uuid4()))
+    stale_disk.mkdir()
+    reject("setup-compiler", "earlier compiler disk", installer)
+    stale_disk.rmdir()
     base = lab / "base"
     base.mkdir()
     staging = lab / "installing"

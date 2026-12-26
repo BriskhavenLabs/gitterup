@@ -71,6 +71,22 @@ This optional lab check tests a small temporary workspace before any project run
 
 The startup program sends a fixed four-byte status and accepts no instructions. The host rejects extra bytes, early disconnects and unknown statuses. This is a guest self-report. It cannot authorize project execution or establish image integrity. Actual account setup and a successful reply from an installed guest require separate verification.
 
+## Bring a compiler into an offline guest
+
+Use a Command Line Tools disk image from Apple that you have checked and are authorized to install in the guest. Choose a version compatible with the guest. Keep it outside the repository in a private local folder. The helper accepts a regular `.dmg` you own, smaller than 4 GiB, without links or write permission for other users. Checking the disk format cannot verify the publisher. The helper copies the file contents only. Host metadata such as quarantine attributes is excluded. Never use an image from an unknown source.
+
+After `prepare`, use this command instead of `setup-tools`. Replace the example path with your installer. The command opens the setup guest and temporarily needs space for two additional copies of the image.
+
+```sh
+target/guest-lab setup-compiler "$lab" "/path/to/Command Line Tools.dmg"
+```
+
+1. Inside the guest, open **DeveloperTools**, then **Command Line Tools.dmg**. The host does not open the installer or share the containing folder.
+2. Review the installer and its publisher inside the guest. Stop if you cannot confirm its origin. Complete installation and review any terms yourself.
+3. Install the probe from the separate **GitterUpLab** disk as described above if needed. Shut down from the guest’s Apple menu.
+
+Both setup volumes are read-only. Neither is attached during a build check. The temporary installer volume is removed when setup exits. After an interruption, inspect any `compiler-` folder in the private lab directory. Preserve it outside the lab after confirming no guest uses it. The next compiler setup refuses to overwrite or delete it.
+
 ## Verify a native sample build
 
 When Apple Command Line Tools are installed in the setup guest, the current startup check also compiles a fixed C program and verifies that it exits with the expected value. This runs at startup even when you request only workspace verification. The compiler and software development kit must be under `/Library/Developer/CommandLineTools` in the guest. The lab does not install them, enable networking or transfer host tools into the guest.
@@ -87,7 +103,7 @@ target/test-build
 
 A passing host test leaves guest execution unverified.
 
-The hidden `verify-setup.py` test checks the parser with local socket pairs, boots a real disposable guest with no probe, expects a timeout, checks removal and starts a hidden setup copy with the tools disk attached. It uses a shorter timeout and never accepts guest terms.
+The hidden `verify-setup.py` test checks the parser with local socket pairs, boots a real disposable guest with no probe, expects a timeout, checks removal and starts a hidden setup copy with the tools disk attached. It checks a second volume with a harmless sample disk image and compares its contents after shutdown. It uses a shorter timeout and never accepts guest terms.
 
 ## Recover an interrupted trial
 
