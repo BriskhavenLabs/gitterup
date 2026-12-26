@@ -2,16 +2,18 @@
   import { Settings2, X } from '@lucide/svelte'
   import ProjectSetup from './ProjectSetup.svelte'
   type Choice={name:string;id:string}
+  type Candidate=Choice & {source:string}
   type Review=import('svelte').ComponentProps<typeof ProjectSetup>['info']
-  let {project,disabled,online,canAdd,verify,warning,setEnabled,list,connect,choose,worker,managerOnly,canLocal,canWorker,saveComputers}:{
+  let {project,connected,disabled,online,canAdd,verify,warning,setEnabled,list,connect,choose,worker,managerOnly,canLocal,canWorker,saveComputers}:{
     project:string;disabled:boolean;online:boolean;canAdd:boolean
     worker?:{id:string;name:string}|null;managerOnly:boolean;canLocal:boolean;canWorker:boolean
     verify:()=>Promise<void>
     warning?:string
     saveComputers:(previous:{local:boolean;worker:string|null},local:boolean,worker:string|null)=>Promise<void>
     setEnabled:(enable:boolean)=>Promise<void>
-    list:()=>Promise<Choice[]>
-    connect:(item:Choice)=>Promise<Review>
+    connected:string[]
+    list:(source:string)=>Promise<Choice[]>
+    connect:(item:Candidate)=>Promise<Review>
     choose:(name:string)=>void
   }=$props()
   let expanded=$state(false)
@@ -40,11 +42,12 @@
   }
   let busy=$state(false)
   let error=$state('')
-  let projects=$state<Choice[]|null>(null)
+  let projects=$state<Candidate[]|null>(null)
   let selected=$state('')
   let review=$state<Review|null>(null)
   let choice=$derived(projects?.find(p=>p.name===selected))
-  let owner=$derived(project.split('/')[0])
+  let search=$state('')
+  let visible=$derived(projects?.filter(item=>item.name.toLowerCase().includes(search.trim().toLowerCase())))
   function close(){
     verified='';problem='';expanded=false;projects=null;review=null;selected='';error=''
   }
@@ -55,7 +58,33 @@
   }
   function discover(){
     review=null;selected='';projects=null
-    return run(async()=>{projects=await list()})
+    search=''
+    return run(async()=>{
+      // Each account needs one connected project to identify its GitHub installation.
+      const accounts=new Map<string,string>()
+      for(const source of [project,...connected]){
+        const owner=source.split('/')[0].toLowerCase()
+        if(!accounts.has(owner))accounts.set(owner,source)
+      }
+      const pending=accounts.entries()
+      const found:Candidate[]=[]
+      const unavailable:string[]=[]
+      async function loadAccounts(){
+        for(const [owner,source] of pending){
+          try{
+            const items=await list(source)
+            if(!items.every(item=>item.name.toLowerCase().startsWith(owner+'/') &&
+              typeof item.id==='string' && /^\d+$/.test(item.id)))throw Error('Unexpected project list')
+            for(const {name,id} of items)found.push({name,id,source})
+          }catch{
+            unavailable.push(owner)
+          }
+        }
+      }
+      await Promise.all(Array.from({length:Math.min(3,accounts.size)},loadAccounts))
+      if(unavailable.length)error='Could not load '+unavailable.sort().join(', ')+'. Check GitHub access and refresh projects.'
+      projects=found.sort((a,b)=>a.name.localeCompare(b.name,'en',{sensitivity:'base'}))
+    })
   }
   function add(){
     const item=choice
@@ -111,16 +140,23 @@
     </fieldset>
     {#if canAdd}
       <hr/>
-      <b>Add a project from {owner}</b>
-      <p>Find private projects already shared with this GitHub App. Only the project you choose will be added.</p>
+      <b>Add a project</b>
+      <p>Find private projects across connected GitHub accounts. Only the project you choose will be added.</p>
       <button disabled={!online||busy} onclick={discover}>{projects?'Refresh projects':'Find projects'}</button>
       {#if projects?.length}
+        <label>Search by account or project
+          <input type="search" bind:value={search} disabled={busy} oninput={()=>{selected='';review=null}}/>
+        </label>
+        {#if visible?.length}
         <label>New project
           <select disabled={busy} bind:value={selected} onchange={()=>review=null}>
             <option value="">Choose a project</option>
-            {#each projects as item}<option value={item.name}>{item.name}</option>{/each}
+            {#each visible as item}<option value={item.name}>{item.name}</option>{/each}
           </select>
         </label>
+        {:else}
+          <p>No matching projects. Try a shorter name.</p>
+        {/if}
         {#if choice}
           <p>Everyone using this dashboard can run checks for <b>{choice.name}</b>. Only add code you trust. Automatic checks start off.</p>
           {#if review}
@@ -129,7 +165,7 @@
             <button disabled={busy||!online} onclick={add}>Connect project</button>
           {/if}
         {/if}
-      {:else if projects}
+      {:else if projects&&!error}
         <p>No more private projects found. To add one, share it with your GitHub App and refresh this list.</p>
       {/if}
     {/if}
@@ -149,6 +185,6 @@
   p{margin:9px 0;max-width:65ch;line-height:1.55}
   hr{margin:16px 0;border-color:#d6e2db}
   label,select{display:block;margin-top:10px}
-  select{width:100%;max-width:100%;padding:10px;border:1px solid #bec9c1;border-radius:9px}
+  input[type=search],select{box-sizing:border-box;width:100%;max-width:100%;padding:10px;border:1px solid #bec9c1;border-radius:9px}
   [role=alert]{color:#a2360b}
 </style>

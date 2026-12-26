@@ -173,10 +173,10 @@
   function elapsed(seconds:number){
     return seconds<60?seconds+'s':Math.floor(seconds/60)+'m '+seconds%60+'s'
   }
-  async function api(path:string,method='GET',body?:object){
+  async function api(path:string,method='GET',body?:object,query=scope){
     const headers:Record<string,string>={'X-GitterUp':token}
     if(body)headers['Content-Type']='application/json'
-    const res=await fetch('/api/'+path+scope,{method,headers,body:body?JSON.stringify(body):undefined})
+    const res=await fetch('/api/'+path+query,{method,headers,body:body?JSON.stringify(body):undefined})
     if(res.status===401)throw Error('Open the dashboard from GitterUp to reconnect.')
     if(!res.ok)throw Error(await res.text()||'Could not reach the manager.')
     return res
@@ -460,8 +460,9 @@
     update(await (await api('status')).json())
     setup=null
   }}
-  list={async()=>(await api('projects/available')).json()}
-  connect={async item=>(await api('projects/connect','POST',item)).json()}
+  connected={data.projects??[]}
+  list={async source=>(await api('projects/available','GET',undefined,'?project='+encodeURIComponent(source))).json()}
+  connect={async ({source,name,id})=>(await api('projects/connect','POST',{name,id},'?project='+encodeURIComponent(source))).json()}
   choose={switchProject}/>
 {#if data.addOrganization || (data.container && data.addProject)}
   <Organizations compose={!!data.container} projects={data.projects||[]} desktop={!!data.desktop} {online}

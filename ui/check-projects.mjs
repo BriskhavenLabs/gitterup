@@ -232,21 +232,55 @@ try {
   if(process.platform==='darwin'){
     assert.equal((await request('organizations/ANOTHER/link?project='+a,'POST')).status,409)
     assert.equal((await request('organizations/bad_name/link?project='+a,'POST')).status,409)
-    const projects=[{name:'example/new',id:'44'}]
-    await first.route('**/api/projects/available?*',r=>r.fulfill({json:projects}))
+    const candidate={name:'another/new',id:'9007199254740993'}
+    const scopes=[]
+    let resume
+    const delayed=new Promise(resolve=>{resume=resolve})
+    const source=r=>new URL(r.request().url()).searchParams.get('project')
+    await first.route('**/api/projects/available?*',async r=>{
+      scopes.push(source(r))
+      if(source(r)===third){
+        if(scopes.filter(value=>value===third).length===1){
+          await delayed
+          return r.fulfill({status:503,body:'Account unavailable'})
+        }
+        return r.fulfill({json:[candidate]})
+      }
+      return r.fulfill({json:[{name:'example/z',id:'44'},{name:'example/C',id:'45'}]})
+    })
     let attempts=0
     await first.route('**/api/projects/connect?*',async r=>{
-      assert.deepEqual(r.request().postDataJSON(),projects[0])
+      assert.equal(source(r),third)
+      assert.deepEqual(r.request().postDataJSON(),candidate)
       attempts++
-      await r.fulfill({json:{state:'missing',editor:'https://github.com/example/new/new/main',source:'example',file:'example.yml'}})
+      await r.fulfill({json:{state:'missing',editor:'https://github.com/another/new/new/main',source:'example',file:'example.yml'}})
     })
     await button(first,'Manage projects').click()
     await button(first,'Find projects').click()
-    await first.getByLabel('New project').selectOption('example/new')
+    await first.getByText('Working…',{exact:true}).waitFor()
+    const picker=first.getByRole('combobox',{name:'New project'})
+    assert.equal(await picker.count(),0)
+    resume()
+    await first.getByText(/Could not load another/).waitFor()
+    assert.deepEqual(scopes.sort(),[third,a])
+    assert.deepEqual(await picker.locator('option').allTextContents(),['Choose a project','example/C','example/z'])
+    await button(first,'Refresh projects').click()
+    await picker.waitFor()
+    assert.deepEqual(await picker.locator('option').allTextContents(),['Choose a project',candidate.name,'example/C','example/z'])
+    const search=first.getByLabel('Search by account or project')
+    await search.fill('OTHER/N')
+    await picker.selectOption(candidate.name)
     await button(first,'Connect project').click()
-    await first.getByRole('heading',{name:'Add a machine check to example/new'}).waitFor()
-    assert.equal(attempts,1)
+    await first.getByRole('heading',{name:'Add a machine check to another/new'}).waitFor()
+    await button(first,'Check again').click()
+    await button(first,'Check again').waitFor()
     assert.equal(await first.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true)
+    await search.fill('absent')
+    await first.getByText(/No matching projects/).waitFor()
+    await search.clear()
+    assert.equal(await picker.inputValue(),'')
+    assert.equal(await button(first,'Check again').count(),0)
+    assert.equal(attempts,2)
     await button(first,'Close project settings').click()
     await button(first,'Add organization').click()
     await first.getByLabel('Organization name').fill('third')
