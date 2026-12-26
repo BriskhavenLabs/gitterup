@@ -52,7 +52,7 @@
             {#if p.warning}<span class="issue">Review automatic checks</span>{/if}
             {#if p.disabled}<span>Checks off</span>{/if}
             {#if p.last}
-              <span class:issue={['failed','interrupted'].includes(p.last.result)}>Last project test · {results[p.last.result]}</span>
+              <span class={{issue:['failed','interrupted'].includes(p.last.result)}}>Last project test · {results[p.last.result]}</span>
             {:else if !p.work.length&&!p.waiting&&!p.disabled&&!p.warning}
               <span>No project tests yet</span>
             {/if}

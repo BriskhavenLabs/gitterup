@@ -389,7 +389,7 @@ This action leaves automatic checks unchanged. Use the main button to run only o
 
 If a paired computer restarts just as a check begins, the manager waits up to 15 seconds for it to answer before creating a build machine. Only this connection check is retried. Once preparation begins, losing the connection requires cleanup before another check can run.
 
-If a computer is busy, paused or offline, choose **Queue project tests** or **Queue machine check**. Check the computer names first. With two build computers, this permits either one to run the check. A dashboard-only installation uses its paired worker. There is room for one waiting request per project. It survives a window close or manager restart and needs no running guest while it waits.
+If a computer is busy, paused or offline, choose **Queue project tests** or **Queue machine check**. By default, the request waits for the computer selected under **Run on**. If both computers are allowed, select **Allow either computer for this check** to let the first available one take it. This choice applies only to this request. A dashboard-only installation uses its paired worker. There is room for one waiting request per project. It survives a window close or manager restart and needs no running guest while it waits.
 
 Choose **Cancel request** to remove it before it starts. Turning off checks for the project also clears the request. If the pairing changes, cancel the old request and choose again. If the default branch, repository identity or commit changes before the check starts, the check stops. Review the latest code before starting a new check. Look for **Queued here** in recent checks after a computer takes the job.
 

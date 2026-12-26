@@ -4,6 +4,7 @@
   type Report={migration?:Migration;revision:string;jobs:Entry[];remaining:number}
   let {online,project,inspect}:{online:boolean;project:string;inspect:()=>Promise<Report>}=$props()
   let report=$state<Report|null>(null)
+  let plan=$derived(report?.migration)
   let pending=$state(false)
   let error=$state('')
   async function review(){
@@ -25,8 +26,7 @@
     <p role="status">{report.jobs.filter(job=>job.state==='Compatible').length} of {report.jobs.length} jobs match GitterUp’s test files · {report.revision.slice(0,8)}</p>
     {#if report.remaining}<p>Partial review. {report.remaining} more files were skipped.</p>{/if}
     <p>Keep other jobs on their current computers. Review any tools, permissions and linked workflows separately.</p>
-    {#if report.migration}
-      {@const plan=report.migration}
+    {#if plan}
       <article>
         <b>{plan.blocked?'Manual review needed':plan.forward?'Try GitterUp alongside existing builds':'GitterUp files are up to date'}</b>
         {#each plan.steps as step}<p>{step}</p>{/each}

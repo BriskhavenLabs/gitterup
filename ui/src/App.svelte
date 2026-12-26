@@ -3,7 +3,8 @@
   import {ArrowUpRight, ArrowUp, Check, ChevronDown, Clock3, CircleAlert, CircleStop, LoaderCircle, Monitor, ShieldCheck} from '@lucide/svelte'
   import CheckReport from './CheckReport.svelte'
   import Activity from './Activity.svelte'
-  import {capacityProblem,waitReason,type Summary,type Computers as Hosts} from './activity'
+  import QueueCheck from './QueueCheck.svelte'
+  import {capacityProblem,waitReason,type RequestTarget,type Summary,type Computers as Hosts} from './activity'
   import Organizations from './Organizations.svelte'
   import Computers from './Computers.svelte'
   import BuildImage from './BuildImage.svelte'
@@ -199,13 +200,17 @@
       update(await (await api('status')).json())
     }catch(e){error=(e as Error).message}finally{pending=false}
   }
-  async function queueCheck(){
+  function cancelWaiting(id:string){
+    return ()=>queueCheck(id)
+  }
+  async function queueCheck(request:RequestTarget|string){
     if(!data||!online||pending)return
+    // A late click must never change a cancellation into a new submission.
+    if(typeof request==='string' ? request!==data.waiting?.id : !!data.waiting)return
     pending=true;error=''
     try{
-      const waiting=data.waiting
-      if(waiting)await api('waiting/'+waiting.id+'/cancel','POST')
-      else await api('waiting/'+(project?'project':'check'),'POST',{local:canLocal,worker:canWorker?data.worker?.id:null})
+      if(typeof request==='string')await api('waiting/'+request+'/cancel','POST')
+      else await api('waiting/'+(project?'project':'check'),'POST',request)
       update(await (await api('status')).json())
     }catch(e){error=(e as Error).message}finally{pending=false}
   }
@@ -388,16 +393,12 @@
         <p>Starts once when {data.waiting.worker?(data.worker?.name+(data.waiting.local?' or this computer':'')):'this computer'} is available. You can close this window.</p>
       {/if}
     </div>
-    <button disabled={pending||!online} onclick={queueCheck}>Cancel request</button>
+    <button disabled={pending||!online} onclick={cancelWaiting(data.waiting.id)}>Cancel request</button>
   </section>
 {:else if permitted && !data.checksDisabled && !reviewing && (busy||occupied||paused||offline||limit) && (!data.managerOnly||data.worker)}
-  <section class="watch" aria-label="Queue a check">
-    <div>
-      <b>Run another check when free</b>
-      <p>Queue the current revision once on {canWorker&&data.worker?(canLocal?data.worker.name+' or this computer':data.worker.name):'this computer'}. If the project changes, the check will stop.</p>
-    </div>
-    <button disabled={pending||!online} onclick={queueCheck}>{project?'Queue project tests':'Queue machine check'}</button>
-  </section>
+  {#key JSON.stringify([data.project,computerId,data.worker?.id,both,project])}
+    <QueueCheck worker={data.worker} {remote} {both} {project} disabled={pending||!online} submit={queueCheck}/>
+  {/key}
 {/if}
 {#if data.pairing}<Computers ubuntuWorker={data.ubuntuWorker} project={data.project} {allowWorker} ready={online&&!pending} {canWorker} container={!!data.container} pairing={data.pairing} worker={data.worker} workers={data.workers} occupied={data.occupancy} busy={!!(data.worker && data.occupancy?.[data.worker.id])} {token}/>{/if}
 {#if data.image}

@@ -94,6 +94,7 @@ try{
   let request,cancelled
   if(queue){
     const add=async()=>{
+      await paired.getByLabel('Allow either computer for this check').check()
       await button(paired,'Queue project tests').click()
       await button(paired,'Cancel request').waitFor()
       const data=await status()

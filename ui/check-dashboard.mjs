@@ -47,8 +47,7 @@ try {
       if(path==='/api/status')return route.fulfill({json:state})
       if(path==='/api/project-setup')return route.fulfill({json:review})
       if(path==='/api/waiting/project'){
-        assert.deepEqual(route.request().postDataJSON(),{worker:worker.id,local:true})
-        state.waiting={id:'requested',worker:worker.id,local:true,scenario:'project',sha:'abcde12345'}
+        state.waiting={id:'requested',...route.request().postDataJSON(),scenario:'project',sha:'abcde12345'}
         return route.fulfill({json:state.waiting})
       }
       if(path==='/api/waiting/requested/cancel'){
@@ -310,8 +309,26 @@ try {
     await page.getByText(/Waiting for example\/busy/).waitFor()
     const any=button('Test project on either computer')
     assert.ok(await button('Test project').isDisabled())
+    const flexible=page.getByLabel('Allow either computer for this check')
+    const runOn=page.getByLabel('Run on')
+    for(const choice of ['local','paired']){
+      await runOn.selectOption(choice)
+      assert.ok(!await flexible.isChecked())
+      await button('Queue project tests').click()
+      await button('Cancel request').waitFor()
+      assert.equal(state.waiting.local,choice==='local')
+      assert.equal(state.waiting.worker,choice==='paired'?worker.id:null)
+      await button('Cancel request').click()
+      await flexible.check()
+    }
+    await runOn.selectOption('local')
+    assert.ok(!await flexible.isChecked())
+    await flexible.check()
+    await page.getByText(/Wait for Build Mac or this computer/).waitFor()
     await button('Queue project tests').click()
     await page.getByText('Project tests waiting · abcde123').waitFor()
+    assert.equal(state.waiting.worker,worker.id)
+    assert.equal(state.waiting.local,true)
     assert.equal(await button('Queue project tests').count(),0)
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
     const waiting=page.getByRole('region',{name:'Waiting check'})
