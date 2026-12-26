@@ -36,6 +36,8 @@ struct Setup {
     state: String,
     org: Option<String>,
     used: Arc<AtomicBool>,
+    // Hold the lock while reviewing a request. Once saved, reject late submissions.
+    saved: Arc<tokio::sync::Mutex<bool>>,
     expires: tokio::time::Instant,
     done: Arc<tokio::sync::Notify>,
 }
@@ -253,9 +255,7 @@ fn picker(
         .collect();
     let count = names.len();
     let all = hidden(names, installation);
-    let nonce = Uuid::new_v4().simple();
-    let script = include_str!("picker.js");
-    let mut response = page(
+    scripted_page(
         "Choose projects",
         &format!(
             r#"<p>Choose from {count} private projects. Select only those you trust. We’ll check their setup without running any jobs.</p>
@@ -264,9 +264,18 @@ fn picker(
 <label><input id="selected-only" type="checkbox"> Show selected only</label>
 <output id="summary" aria-live="polite"></output></div>
 <form method="post" action="{path}/choose"><div id="projects">{options}</div><button id="review">Review selection</button></form>
-<form id="all" method="post" action="{path}/choose">{all}<button class="secondary">Review all listed projects</button></form>
-<script nonce="{nonce}">{script}</script>"#
+<form id="all" method="post" action="{path}/choose">{all}<button class="secondary">Review all listed projects</button></form>"#
         ),
+        include_str!("picker.js"),
+    )
+}
+
+// Only allow the script bundled for this particular page.
+fn scripted_page(title: &str, body: &str, script: &'static str) -> Response {
+    let nonce = Uuid::new_v4().simple();
+    let mut response = page(
+        title,
+        &format!(r#"{body}<script nonce="{nonce}">{script}</script>"#),
     );
     response.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
@@ -277,13 +286,21 @@ fn picker(
     response
 }
 
+fn confirmation_page(title: &str, body: &str) -> Response {
+    scripted_page(
+        title,
+        &format!(r#"{body}<div role="status" id="checking"></div>"#),
+        include_str!("confirm.js"),
+    )
+}
+
 fn review(names: &[(String, u64)], path: &str, installation: u64) -> Response {
     let count = names.len();
     let list: String = names
         .iter()
         .map(|(n, id)| format!(r#"<li>{n}<input type="hidden" name="project" value="{installation}:{id}:{n}"></li>"#))
         .collect();
-    page(
+    confirmation_page(
         "Connect these projects?",
         &format!(
             r#"<p>Projects selected <b>{count}</b></p><p>Anyone with access to this dashboard can run checks for these projects. This list replaces any previous selection for this account. New projects stay disconnected until you choose them.</p>
@@ -383,7 +400,7 @@ impl Readiness {
         body.push_str(&format!(r#"<p>When all selected projects are ready, try again. Automatic checks stay off.</p>
 <form method="post" action="{path}/choose">{fields}<button name="confirm" value="yes">Check again and connect all selected projects</button>
 <button class="secondary" formaction="{path}/edit">Change selection</button></form>"#));
-        page("Review project setup", &body)
+        confirmation_page("Review project setup", &body)
     }
 }
 
@@ -433,6 +450,36 @@ fn selection(
     Ok((choices, confirmed))
 }
 
+// Keep a small, fixed number of requests in flight. Dropping the set on
+// cancellation aborts outstanding tasks. A finished subset is never saved.
+const MAX_INSPECTIONS: usize = 3;
+
+async fn inspect_projects(
+    choices: &[(String, u64)],
+    open: impl Fn(&str, u64) -> Result<Github>,
+) -> Result<Readiness> {
+    let mut pending = tokio::task::JoinSet::new();
+    let mut results = Vec::with_capacity(choices.len());
+    for (index, (name, id)) in choices.iter().enumerate() {
+        if pending.len() == MAX_INSPECTIONS {
+            results.push(pending.join_next().await.unwrap()?);
+        }
+        let gh = open(name, *id)?;
+        pending.spawn(async move { (index, gh.inspect(Scenario::Check).await) });
+    }
+    while let Some(result) = pending.join_next().await {
+        results.push(result?);
+    }
+    // Project discovery already sorted the names. Preserve that order even
+    // when an earlier repository responds more slowly than its neighbors.
+    results.sort_unstable_by_key(|(index, _)| *index);
+    let mut checks = Readiness::default();
+    for (index, result) in results {
+        checks.record(&choices[index], result);
+    }
+    Ok(checks)
+}
+
 async fn choose(State(s): State<Setup>, Form(fields): Form<Vec<(String, String)>>) -> Response {
     process_selection(s, fields, false).await
 }
@@ -442,6 +489,31 @@ async fn edit(State(s): State<Setup>, Form(fields): Form<Vec<(String, String)>>)
 }
 
 async fn process_selection(s: Setup, fields: Vec<(String, String)>, editing: bool) -> Response {
+    let Ok(mut saved) = s.saved.try_lock() else {
+        return page(
+            "Already checking projects",
+            "Wait for the first request to finish.",
+        );
+    };
+    if *saved {
+        return page("Setup complete", "Return to GitterUp to see your projects.");
+    }
+    let request = validate_selection(&s, fields, editing, &mut saved);
+    match tokio::time::timeout_at(s.expires, request).await {
+        Ok(response) => response,
+        Err(_) => page(
+            "Setup expired",
+            "No changes were saved. Reopen setup and choose fewer projects at a time.",
+        ),
+    }
+}
+
+async fn validate_selection(
+    s: &Setup,
+    fields: Vec<(String, String)>,
+    editing: bool,
+    saved: &mut bool,
+) -> Response {
     let Ok(app) = s.registration() else {
         return StatusCode::FORBIDDEN.into_response();
     };
@@ -467,39 +539,35 @@ async fn process_selection(s: Setup, fields: Vec<(String, String)>, editing: boo
     if !confirmed {
         return review(&choices, &s.path, installation);
     }
-    let mut selected = Selection {
-        app,
-        installation,
-        project: choices[0].0.clone(),
-        ids: Default::default(),
-        additional: Vec::new(),
+    let checks = inspect_projects(&choices, |name, id| {
+        Github::installed(Selection {
+            app: app.clone(),
+            installation,
+            project: name.to_owned(),
+            ids: [(name.to_owned(), id)].into(),
+            additional: Vec::new(),
+        })
+    })
+    .await;
+    let Ok(checks) = checks else {
+        return page(
+            "Couldn’t check projects",
+            "No changes were saved. Return to setup and try again.",
+        );
     };
-    let mut checks = Readiness::default();
-    for choice in &choices {
-        let (name, id) = choice;
-        selected.ids.clear();
-        selected.ids.insert(name.clone(), *id);
-        selected.project.clone_from(name);
-        let Ok(gh) = Github::installed(selected.clone()) else {
-            return StatusCode::BAD_REQUEST.into_response();
-        };
-        let Ok(result) = tokio::time::timeout_at(s.expires, gh.inspect(Scenario::Check)).await
-        else {
-            return page(
-                "Setup expired",
-                "Reopen setup and choose fewer projects at a time.",
-            );
-        };
-        checks.record(choice, result);
-    }
     if checks.ready.len() != choices.len() {
         return checks.report(&s.path, installation, &choices);
     }
-    selected.ids = choices.iter().cloned().collect();
+    let ids = choices.iter().cloned().collect();
     let mut choices: Vec<_> = choices.into_iter().map(|(name, _)| name).collect();
     let summary = choices.join(", ");
-    selected.project = choices.remove(0);
-    selected.additional = choices;
+    let selected = Selection {
+        app,
+        installation,
+        ids,
+        project: choices.remove(0),
+        additional: choices,
+    };
     if crate::organizations::validate(&s.base, &s.root, &selected).is_err() {
         return page(
             "Review the connection",
@@ -520,6 +588,7 @@ async fn process_selection(s: Setup, fields: Vec<(String, String)>, editing: boo
             "Check available storage and try again.",
         );
     }
+    *saved = true;
     s.done.notify_one();
     if s.adding {
         return page(
@@ -584,6 +653,7 @@ pub(crate) async fn begin(
         root,
         org,
         used: Default::default(),
+        saved: Default::default(),
         expires: tokio::time::Instant::now() + Duration::from_secs(600),
         done: Default::default(),
     };
@@ -620,6 +690,133 @@ pub(crate) async fn begin(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn large_selection_bounds_requests_and_keeps_discovery_order() {
+        use axum::http::{HeaderMap, Uri};
+        use std::sync::atomic::AtomicUsize;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let high = peak.clone();
+        let first = Arc::new(tokio::sync::Barrier::new(MAX_INSPECTIONS));
+        let routes = Router::new().fallback(get(move |uri: Uri, headers: HeaderMap| {
+            let (active, peak, first) = (active.clone(), high.clone(), first.clone());
+            async move {
+                // A different fake credential identifies each project's three reads.
+                let id: u64 = headers["authorization"]
+                    .to_str()
+                    .unwrap()
+                    .strip_prefix("Bearer example-")
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                if uri.path() == "/" {
+                    let current = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(current, Ordering::SeqCst);
+                    if id <= MAX_INSPECTIONS as u64 {
+                        first.wait().await;
+                    }
+                    if id == 1 {
+                        tokio::time::sleep(Duration::from_millis(30)).await;
+                    }
+                    active.fetch_sub(1, Ordering::SeqCst);
+                    return axum::Json(json!({
+                        "id": if id == 499 {999} else {id},
+                        "private":true,"archived":false,"fork":false,"default_branch":"main"
+                    }))
+                    .into_response();
+                }
+                if uri.path() == "/commits/HEAD" {
+                    return axum::Json(json!({"sha":format!("revision-{id}")})).into_response();
+                }
+                assert_eq!(uri.query().unwrap(), format!("ref=revision-{id}"));
+                match id {
+                    3 => StatusCode::NOT_FOUND.into_response(),
+                    5 => "changed".into_response(),
+                    8 => StatusCode::FORBIDDEN.into_response(),
+                    _ => SOURCE.into_response(),
+                }
+            }
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        let choices: Projects = (1..=500)
+            .map(|i| (format!("example/project-{i:03}"), i))
+            .collect();
+        let checks = inspect_projects(&choices, |name, id| {
+            let mut client = Github::new(name, format!("example-{id}"))?;
+            client.use_test_server(port);
+            Ok(client)
+        });
+        let report = tokio::time::timeout(Duration::from_secs(20), checks)
+            .await
+            .unwrap()
+            .unwrap();
+        server.abort();
+        assert_eq!(peak.load(Ordering::SeqCst), 3);
+        assert_eq!(report.missing.len(), 1);
+        assert_eq!(report.missing[0].0, "example/project-003");
+        assert_eq!(report.changed, ["example/project-005"]);
+        assert_eq!(
+            report.unavailable,
+            ["example/project-008", "example/project-499"]
+        );
+        let expected: Projects = choices
+            .into_iter()
+            .filter(|(_, id)| !matches!(id, 3 | 5 | 8 | 499))
+            .collect();
+        assert_eq!(report.ready, expected);
+    }
+
+    #[tokio::test]
+    async fn expired_batch_does_not_start_waiting_projects() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let choices: Projects = (1..=10)
+            .map(|i| (format!("example/project-{i}"), i))
+            .collect();
+        let opened = std::cell::Cell::new(0);
+        // Leave the listener silent. Only the first three clients may start.
+        let checks = inspect_projects(&choices, |name, _| {
+            opened.set(opened.get() + 1);
+            let mut client = Github::new(name, "example".into())?;
+            client.use_test_server(port);
+            Ok(client)
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), checks)
+                .await
+                .is_err()
+        );
+        assert_eq!(opened.get(), MAX_INSPECTIONS);
+    }
+
+    #[tokio::test]
+    async fn concurrent_and_late_submissions_cannot_replace_a_selection() {
+        let s = setup();
+        let mut saving = s.saved.lock().await;
+        let duplicate = process_selection(s.clone(), vec![], false).await;
+        let html = axum::body::to_bytes(duplicate.into_body(), 16000)
+            .await
+            .unwrap();
+        assert!(
+            std::str::from_utf8(&html)
+                .unwrap()
+                .contains("Already checking projects")
+        );
+        *saving = true;
+        drop(saving);
+        let late = process_selection(s.clone(), vec![], false).await;
+        let html = axum::body::to_bytes(late.into_body(), 16000).await.unwrap();
+        assert!(
+            std::str::from_utf8(&html)
+                .unwrap()
+                .contains("Setup complete")
+        );
+        assert!(!s.root.join("project.json").exists());
+    }
+
     #[test]
     fn restore_only_unchanged_projects_from_the_same_connection() {
         let saved: Selection = serde_json::from_value(json!({
@@ -805,6 +1002,7 @@ mod tests {
             state: Uuid::new_v4().simple().to_string(),
             org: None,
             used: Default::default(),
+            saved: Default::default(),
             expires: tokio::time::Instant::now() + Duration::from_secs(600),
             done: Default::default(),
         }

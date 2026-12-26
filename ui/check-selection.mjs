@@ -22,17 +22,21 @@ try{
     const page=await browser.newPage({viewport:{width,height:780}})
     page.setDefaultTimeout(5000)
     const submissions=[]
+    const render=async(route,file)=>route.fulfill({
+      path:join(dir,file),contentType:'text/html',
+      headers:{'Content-Security-Policy':await readFile(join(dir,file+'.policy'),'utf8')}
+    })
     let external=false
-    await page.route('**/*',route=>{
+    await page.route('**/*',async route=>{
       const req=route.request()
-      if(req.url()===origin+'/local')return route.fulfill({path:join(dir,'choose'),contentType:'text/html'})
+      if(req.url()===origin+'/local')return render(route,'choose')
       if(req.url()!==origin+'/local/choose'){
         external=true
         return route.abort()
       }
       const fields=new URLSearchParams(req.postData())
       submissions.push({projects:fields.getAll('project'),confirm:fields.get('confirm')})
-      return route.fulfill({path:join(dir,submissions.length===1?'review':'report'),contentType:'text/html'})
+      return render(route,submissions.length===1?'review':'report')
     })
     const button=name=>page.getByRole('button',{name,exact:true})
     const fits=async()=>assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
@@ -41,6 +45,14 @@ try{
     await button('Review all listed projects').click()
     await button('Connect').waitFor()
     await fits()
+    // Pause the first navigation after the page handles the submit event.
+    await page.evaluate(()=>window.addEventListener('submit',event=>event.preventDefault(),{once:true}))
+    await button('Connect').click()
+    await page.getByText('Checking 5 projects on GitHub… Keep this tab open.').waitFor()
+    await fits()
+    await button('Connect').click()
+    assert.equal(submissions.length,1)
+    await page.evaluate(()=>window.dispatchEvent(new Event('pageshow')))
     await button('Connect').click()
     await button('Connect ready projects').waitFor()
     await fits()
@@ -67,10 +79,7 @@ try{
       }
       const fields=new URLSearchParams(request.postData())
       visits.push([path,fields.getAll('project'),fields.get('confirm')])
-      const headers=file==='pair'?{}:{
-        'Content-Security-Policy':await readFile(join(dir,file+'.policy'),'utf8')
-      }
-      return route.fulfill({path:join(dir,file),contentType:'text/html',headers})
+      return render(route,file)
     })
     await page.goto(origin+'/local')
     const search=page.getByRole('searchbox')
