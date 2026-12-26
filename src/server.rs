@@ -458,6 +458,7 @@ impl App {
                 gh,
                 ..self.manager.clone()
             };
+            let _ = manager.enable_default_queue();
             projects.push(manager);
         }
         projects.sort_by_key(|m| m.project.to_ascii_lowercase());
@@ -496,6 +497,11 @@ async fn load_organization(
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn organization_suggestions() -> Result<Json<serde_json::Value>, Error> {
+    let orgs = crate::setup::local_gh_orgs().await;
+    Ok(Json(json!({"orgs": orgs})))
+}
+
 async fn organization(
     axum::Extension(app): axum::Extension<App>,
     Path(org): Path<String>,
@@ -525,6 +531,18 @@ async fn begin_organization(
         .connections
         .clone()
         .ok_or_else(|| (StatusCode::FORBIDDEN, "Connect a GitHub App first.".into()))?;
+    match crate::setup::check_github_org(&org).await {
+        Ok(true) => (),
+        Ok(false) => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "GitHub organization “{org}” was not found. Check the spelling and try again."
+                ),
+            ));
+        }
+        Err(error) => return Err((StatusCode::BAD_REQUEST, error.to_string())),
+    }
     let mut pending = app.pending.lock().await;
     let url = if let Some((owner, url)) = pending.as_ref() {
         if !owner.eq_ignore_ascii_case(&org) {
@@ -660,6 +678,21 @@ fn snapshot(app: &App) -> anyhow::Result<serde_json::Value> {
     };
     let catalog = app.projects.read().unwrap();
     let projects = catalog.iter().map(|m| &m.project).collect::<Vec<_>>();
+    let catalog_keys = catalog.iter().map(Manager::storage_key).collect::<Vec<_>>();
+    let mut all_jobs = m.fleet_jobs(&catalog_keys, 50)?;
+    {
+        let active = m.active.lock().unwrap();
+        for r in active.values() {
+            if r.saving
+                && let Some(job) = all_jobs.iter_mut().find(|j| j.name == r.job)
+            {
+                job.stage = "saving".into();
+                job.finished = None;
+                job.cleanup = "pending".into();
+            }
+        }
+    }
+    let host_name = crate::link::pairing::local_hostname();
     let mut overview = overview::read(&catalog, &m.active)?;
     let waiting = m.waiting()?;
     let allowed = m.allowed()?;
@@ -691,7 +724,7 @@ fn snapshot(app: &App) -> anyhow::Result<serde_json::Value> {
         None => workers.first(),
     };
     Ok(
-        json!({"additional":additional,"ubuntuWorker":ubuntu_worker(m),"workers":workers,"allowed":allowed,"image":image,"revision":revision,"checksDisabled":m.checks_disabled()?,"managerOnly":m.manager_only,"container":m.computers.published.is_some(),"recovering":recovering,"addProject":app.connections.is_some(),"addOrganization":app.connections.is_some() && m.computers.published.is_none(),"desktop":app.desktop,"paused":paused,"reserved":reserved,"projects":projects,"overview":overview,"localCapacity":local_capacity,"waiting":waiting,"occupancy":occupancy,"watch":watch,"lastScan":last_scan,"pairing":m.computers.status(),"worker":worker,"project":m.project,"jobs":jobs,"platform":"Ubuntu"}),
+        json!({"hostName":host_name,"allJobs":all_jobs,"additional":additional,"ubuntuWorker":ubuntu_worker(m),"workers":workers,"allowed":allowed,"image":image,"revision":revision,"checksDisabled":m.checks_disabled()?,"managerOnly":m.manager_only,"container":m.computers.published.is_some(),"recovering":recovering,"addProject":app.connections.is_some(),"addOrganization":app.connections.is_some() && m.computers.published.is_none(),"desktop":app.desktop,"paused":paused,"reserved":reserved,"projects":projects,"overview":overview,"localCapacity":local_capacity,"waiting":waiting,"occupancy":occupancy,"watch":watch,"lastScan":last_scan,"pairing":m.computers.status(),"worker":worker,"project":m.project,"jobs":jobs,"platform":"Ubuntu"}),
     )
 }
 async fn state(
@@ -726,6 +759,7 @@ fn routes(app: App) -> Router {
         .route("/api/projects/manual", post(projects::manual))
         .route("/api/available/{id}/{kind}", post(available))
         .route("/api/projects/computers", post(projects::computers))
+        .route("/api/organizations/suggestions", get(organization_suggestions))
         .route("/api/organizations/{name}", post(organization))
         .route("/api/organizations/{name}/link", post(organization_link))
         .route("/api/organizations/{name}/load", post(load_organization))
@@ -769,6 +803,9 @@ pub(crate) async fn serve(
     let listener =
         tokio::net::TcpListener::bind((if container { "0.0.0.0" } else { "127.0.0.1" }, port))
             .await?;
+    for manager in &managers {
+        let _ = manager.enable_default_queue();
+    }
     let app = App {
         manager: managers[0].clone(),
         projects: Arc::new(RwLock::new(managers)),
@@ -851,7 +888,7 @@ mod tests {
         assert_eq!(original["jobs"][0]["name"], previous.name);
         let other = app.projects.read().unwrap()[0].clone();
         assert!(other.jobs().unwrap().is_empty());
-        assert!(other.watch().unwrap().is_none());
+        assert!(other.watch().unwrap().is_some());
         assert!(Arc::ptr_eq(&app.manager.active, &other.active));
         let mut reinstalled = app.manager.clone();
         let mut selection = Selection::load(&root).unwrap();

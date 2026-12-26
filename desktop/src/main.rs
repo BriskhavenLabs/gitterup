@@ -391,6 +391,21 @@ impl Setup {
         notify: impl FnMut(&str),
     ) -> Result<Value> {
         match action {
+            "discover_managers" => {
+                let result = manager(source, dir).arg("discover").output()?;
+                ensure!(
+                    result.status.success(),
+                    "Could not scan the local network for managers."
+                );
+                Ok(serde_json::from_slice(&result.stdout)?)
+            }
+            "list_gh_orgs" => {
+                let result = manager(source, dir).arg("gh-orgs").output()?;
+                if !result.status.success() {
+                    return Ok(json!({"orgs": []}));
+                }
+                Ok(serde_json::from_slice(&result.stdout).unwrap_or_else(|_| json!({"orgs": []})))
+            }
             "enroll" => {
                 ensure!(
                     self.manager_role == Some(Role::Manager),
@@ -551,6 +566,17 @@ impl Setup {
                             && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
                         "Enter the organization name only."
                     );
+                    let check = manager(&binary, dir)
+                        .args(["check-org", &name])
+                        .output()?;
+                    if !check.status.success() {
+                        let stderr = String::from_utf8_lossy(&check.stderr);
+                        let reason = stderr
+                            .lines()
+                            .find_map(|line| line.strip_prefix("Error: "))
+                            .unwrap_or("GitHub organization was not found. Check the spelling and try again.");
+                        bail!("{reason}")
+                    }
                     cmd.args(["--org", &name]);
                 }
                 resume::remember(dir, role)?;

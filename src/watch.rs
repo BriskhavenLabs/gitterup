@@ -226,6 +226,47 @@ impl Manager {
             review_run: None,
         })
     }
+    /// Enable automatic GitHub queue polling by default for a connected, enabled
+    /// project without requiring a manual per-repo opt-in. Uses the saved GitHub
+    /// repository ID so startup needs no network calls. Returns true if a default
+    /// watch was created, false if already watching or disabled.
+    pub(crate) fn enable_default_queue(&self) -> Result<bool> {
+        if self.checks_disabled()? || self.watch()?.is_some() {
+            return Ok(false);
+        }
+        let Some(repo) = self.gh.repo_id() else {
+            return Ok(false);
+        };
+        let allowed = self.allowed()?;
+        let can_local = !self.manager_only && allowed.local;
+        let paired = allowed.worker.and_then(|id| self.computers.find(id));
+        let (worker, either, computer) = match (can_local, paired) {
+            (true, Some(w)) => (Some(w.id), true, format!("{} or this computer", w.name)),
+            (true, None) => (None, false, "This computer".into()),
+            (false, Some(w)) => (Some(w.id), false, w.name),
+            (false, None) => return Ok(false),
+        };
+        let _lock = self.active.lock().unwrap();
+        if self.watch()?.is_some() || self.checks_disabled()? {
+            return Ok(false);
+        }
+        self.write_watch(&Watch {
+            queue: true,
+            first_pending: false,
+            extras: Vec::new(),
+            either,
+            version: Uuid::new_v4(),
+            repo,
+            branch: "main".into(),
+            worker,
+            computer,
+            sha: String::new(),
+            warning: None,
+            review_run: None,
+        })?;
+        Ok(true)
+    }
+
     /// Stop future checks for this project. Active jobs continue. Return persistence errors.
     pub(crate) fn disable(&self) -> Result<()> {
         let _guard = self.active.lock().unwrap();
@@ -1252,6 +1293,8 @@ mod tests {
                         label: "gitterup".into(),
                         branch: "main".into(),
                         sha: "same".into(),
+                        workflow_name: "CI".into(),
+                        job_name: "Check".into(),
                     }),
                 )),
             )

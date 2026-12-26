@@ -23,7 +23,7 @@
   <button disabled={!online||pending} onclick={review}>{pending?'Reading workflows…':report?'Review again':'Review workflows'}</button>
   {#if error}<p role="alert">{error}</p>{/if}
   {#if report}
-    <p role="status">{report.jobs.filter(job=>job.state==='Compatible').length} of {report.jobs.length} jobs match GitterUp’s test files · {report.revision.slice(0,8)}</p>
+    <p role="status">{report.jobs.filter(job=>job.state==='Compatible').length} of {report.jobs.length} jobs are compatible Ubuntu/Linux jobs · {report.revision.slice(0,8)}</p>
     {#if report.remaining}<p>Partial review. {report.remaining} more files were skipped.</p>{/if}
     <p>Keep other jobs on their current computers. Review any tools, permissions and linked workflows separately.</p>
     {#if plan}

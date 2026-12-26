@@ -32,8 +32,45 @@ fn addresses() -> Vec<Ipv4Addr> {
     addresses.sort_by_key(|ip| !ip.is_private());
     addresses
 }
-async fn advertise(socket: UdpSocket, address: SocketAddrV4) {
+/// A manager discovered via LAN UDP broadcast during worker pairing.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct DiscoveredManager {
+    pub(crate) name: String,
+    pub(crate) address: SocketAddrV4,
+}
+
+/// Return a short human-readable display name for this computer.
+/// Uses the macOS ComputerName when available and falls back to the local hostname.
+pub(crate) fn local_hostname() -> String {
+    #[cfg(target_os = "macos")]
+    if let Ok(output) = std::process::Command::new("/usr/sbin/scutil")
+        .args(["--get", "ComputerName"])
+        .output()
+        && output.status.success()
+    {
+        let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if name_ok(&value) {
+            return value;
+        }
+    }
+    if let Ok(output) = std::process::Command::new("hostname").arg("-s").output()
+        && output.status.success()
+    {
+        let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if name_ok(&value) {
+            return value;
+        }
+    }
+    "Build Mac".into()
+}
+
+async fn advertise(socket: UdpSocket, address: SocketAddrV4, name: String) {
     let mut buf = [0; 64];
+    let payload = serde_json::to_vec(&json!({
+        "port": address.port(),
+        "name": name,
+    }))
+    .unwrap_or_else(|_| address.port().to_be_bytes().to_vec());
     while let Ok((n, peer)) = socket.recv_from(&mut buf).await {
         if &buf[..n] != PROBE {
             continue;
@@ -41,49 +78,89 @@ async fn advertise(socket: UdpSocket, address: SocketAddrV4) {
         if let std::net::SocketAddr::V4(remote) = peer
             && validate(remote).is_ok()
         {
-            let _ = socket
-                .send_to(address.port().to_be_bytes().as_slice(), remote)
-                .await;
+            let _ = socket.send_to(&payload, remote).await;
         }
     }
 }
-async fn discover() -> Result<SocketAddrV4> {
+
+/// Scan the local network for GitterUp managers currently open for pairing.
+/// Return all distinct responding managers sorted by name, or an empty list if none answer.
+pub(crate) async fn discover_all() -> Result<Vec<DiscoveredManager>> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
     socket.set_broadcast(true)?;
-    for _ in 0..3 {
+    for _ in 0..2 {
         socket
             .send_to(PROBE, (Ipv4Addr::BROADCAST, DISCOVERY))
             .await?;
-        if let Some(address) = collect_replies(&socket, DISCOVERY).await? {
-            return Ok(address);
+        let found = collect_replies(&socket, DISCOVERY).await?;
+        if !found.is_empty() {
+            return Ok(found);
         }
     }
-    bail!("No computer found. Try again or enter the address shown beside the code.")
+    Ok(Vec::new())
 }
 
-// Listen for a full response window before selecting a manager. A repeated
-// broadcast reply is harmless. Never try the pairing code at several endpoints.
-async fn collect_replies(socket: &UdpSocket, port: u16) -> Result<Option<SocketAddrV4>> {
-    let mut buf = [0; 8];
-    let mut found = None;
-    let deadline = Instant::now() + Duration::from_secs(1);
+async fn discover() -> Result<SocketAddrV4> {
+    let found = discover_all().await?;
+    match found.as_slice() {
+        [only] => Ok(only.address),
+        [] => bail!("No computer found. Try again or enter the address shown beside the code."),
+        _ => bail!("Several managers answered. Select a manager or enter its address."),
+    }
+}
+
+// Listen for a full response window and return every distinct valid manager that answered.
+// Accepts both JSON replies ({port, name}) and legacy 2-byte big-endian port replies.
+async fn collect_replies(socket: &UdpSocket, port: u16) -> Result<Vec<DiscoveredManager>> {
+    let mut buf = [0; 512];
+    let mut found: Vec<DiscoveredManager> = Vec::new();
+    let deadline = Instant::now() + Duration::from_millis(800);
     while Instant::now() < deadline {
         let Ok(packet) = tokio::time::timeout_at(deadline, socket.recv_from(&mut buf)).await else {
             break;
         };
-        let (2, std::net::SocketAddr::V4(peer)) = packet? else {
+        let (len, std::net::SocketAddr::V4(peer)) = packet? else {
             continue;
         };
-        let address = SocketAddrV4::new(*peer.ip(), u16::from_be_bytes([buf[0], buf[1]]));
-        if peer.port() != port || validate(address).is_err() {
+        if peer.port() != port {
             continue;
         }
-        ensure!(
-            found.is_none() || found == Some(address),
-            "Several managers answered. Enter the manager address shown with your code."
-        );
-        found = Some(address);
+        let parsed = if len == 2 {
+            Some((u16::from_be_bytes([buf[0], buf[1]]), peer.ip().to_string()))
+        } else {
+            serde_json::from_slice::<Value>(&buf[..len])
+                .ok()
+                .and_then(|v| {
+                    let p = u16::try_from(v["port"].as_u64()?).ok()?;
+                    let name = v["name"]
+                        .as_str()
+                        .filter(|s| name_ok(s))
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| peer.ip().to_string());
+                    Some((p, name))
+                })
+        };
+        let Some((listen_port, name)) = parsed else {
+            continue;
+        };
+        let address = SocketAddrV4::new(*peer.ip(), listen_port);
+        if validate(address).is_err() {
+            continue;
+        }
+        if let Some(existing) = found.iter_mut().find(|m| m.address == address) {
+            if existing.name == peer.ip().to_string() && name != existing.name {
+                existing.name = name;
+            }
+        } else {
+            found.push(DiscoveredManager { name, address });
+        }
     }
+    found.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+            .then_with(|| a.address.cmp(&b.address))
+    });
     Ok(found)
 }
 
@@ -409,10 +486,11 @@ impl Computers {
             committing: false,
         });
         let computers = self.clone();
+        let beacon_name = name.clone();
         let task = tokio::spawn(async move {
             let broadcast = async {
                 if let Some(socket) = beacon {
-                    advertise(socket, address).await;
+                    advertise(socket, address, beacon_name).await;
                 }
                 std::future::pending::<()>().await
             };
@@ -573,7 +651,7 @@ impl Computers {
 mod tests {
     use super::*;
     #[tokio::test]
-    async fn discovery_accepts_duplicates_but_never_chooses_between_managers() {
+    async fn discovery_returns_deduped_managers_with_names() {
         let worker = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let source = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let destination = worker.local_addr().unwrap();
@@ -586,20 +664,33 @@ mod tests {
         }
         assert_eq!(
             collect_replies(&worker, port).await.unwrap(),
-            Some(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 5784))
+            vec![DiscoveredManager {
+                name: "127.0.0.1".into(),
+                address: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 5784),
+            }]
         );
-        for reply in [5784u16, 5786] {
+        for payload in [
+            json!({"port": 5784, "name": "Studio Mac"}),
+            json!({"port": 5786, "name": "Build Mac"}),
+            json!({"port": 5784, "name": "Studio Mac"}),
+        ] {
             source
-                .send_to(&reply.to_be_bytes(), destination)
+                .send_to(&serde_json::to_vec(&payload).unwrap(), destination)
                 .await
                 .unwrap();
         }
-        assert!(
-            collect_replies(&worker, port)
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("Several managers")
+        assert_eq!(
+            collect_replies(&worker, port).await.unwrap(),
+            vec![
+                DiscoveredManager {
+                    name: "Build Mac".into(),
+                    address: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 5786),
+                },
+                DiscoveredManager {
+                    name: "Studio Mac".into(),
+                    address: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 5784),
+                },
+            ]
         );
     }
 

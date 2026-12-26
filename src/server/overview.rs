@@ -8,6 +8,7 @@ use uuid::Uuid;
 pub(super) struct Project {
     name: String,
     disabled: bool,
+    watching: bool,
     warning: bool,
     #[serde(rename = "accessWarning", skip_serializing_if = "Option::is_none")]
     access_warning: Option<String>,
@@ -231,11 +232,13 @@ pub(super) fn read(catalog: &[Manager], reservations: &Active) -> anyhow::Result
             } else {
                 None
             };
+            let watching = automatic.is_some();
             projects.push(Project {
                 automatic,
                 automatic_issue: None,
                 name: catalog[i].project.clone(),
                 disabled: row.get(1)?,
+                watching,
                 warning: row.get(2)?,
                 access_warning: catalog[i].gh.access_warning(),
                 waiting,

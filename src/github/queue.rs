@@ -17,6 +17,8 @@ pub(crate) struct Ticket {
     pub(crate) label: String,
     pub(crate) branch: String,
     pub(crate) sha: String,
+    pub(crate) workflow_name: String,
+    pub(crate) job_name: String,
 }
 
 pub(crate) enum Lookup {
@@ -71,7 +73,13 @@ pub(crate) fn requested_label(labels: &[Value]) -> Option<&'static str> {
     }
 }
 
-fn waiting_jobs(reply: &Value, run: u64, branch: &str, sha: &str) -> Vec<Ticket> {
+fn waiting_jobs(
+    reply: &Value,
+    run: u64,
+    branch: &str,
+    sha: &str,
+    workflow_name: &str,
+) -> Vec<Ticket> {
     let Some(jobs) = reply["jobs"].as_array() else {
         return Vec::new();
     };
@@ -97,12 +105,15 @@ fn waiting_jobs(reply: &Value, run: u64, branch: &str, sha: &str) -> Vec<Ticket>
             .as_str()
             .filter(|s| !s.is_empty())
             .unwrap_or(sha);
+        let job_name = job["name"].as_str().unwrap_or_default().trim();
         tickets.push(Ticket {
             run,
             job: job_id,
             label: label.to_owned(),
             branch: job_branch.to_owned(),
             sha: job_sha.to_owned(),
+            workflow_name: workflow_name.trim().to_owned(),
+            job_name: job_name.to_owned(),
         });
     }
     tickets.sort_unstable_by_key(|t| t.job);
@@ -118,7 +129,7 @@ impl Github {
         repo: u64,
         claimed_job: impl Fn(u64) -> Result<bool>,
     ) -> Result<Lookup> {
-        let mut runs: Vec<(u64, String, String)> = Vec::new();
+        let mut runs: Vec<(u64, String, String, String)> = Vec::new();
         for status in ["queued", "in_progress"] {
             let response = self
                 .get(&format!("/actions/runs?status={status}&per_page=50&page=1"))
@@ -135,17 +146,18 @@ impl Github {
                 };
                 let sha = run["head_sha"].as_str().unwrap_or_default().to_owned();
                 let branch = run["head_branch"].as_str().unwrap_or_default().to_owned();
-                runs.push((id, branch, sha));
+                let workflow_name = run["name"].as_str().unwrap_or_default().to_owned();
+                runs.push((id, branch, sha, workflow_name));
             }
         }
-        runs.sort_unstable_by_key(|(id, _, _)| *id);
-        runs.dedup_by_key(|(id, _, _)| *id);
+        runs.sort_unstable_by_key(|(id, _, _, _)| *id);
+        runs.dedup_by_key(|(id, _, _, _)| *id);
 
-        for (run, branch, sha) in runs {
+        for (run, branch, sha, workflow_name) in runs {
             let jobs = self
                 .get(&format!("/actions/runs/{run}/jobs?per_page=100"))
                 .await?;
-            for ticket in waiting_jobs(&jobs, run, &branch, &sha) {
+            for ticket in waiting_jobs(&jobs, run, &branch, &sha, &workflow_name) {
                 if !claimed_job(ticket.job)? {
                     return Ok(Lookup::Ready(ticket));
                 }
@@ -172,7 +184,8 @@ impl Github {
             .get(&format!("/actions/runs/{id}/jobs?per_page=100"))
             .await?;
         let branch = job.branch.as_deref().unwrap_or_default();
-        let found = waiting_jobs(&jobs, id, branch, &job.sha)
+        let workflow_name = run["name"].as_str().unwrap_or_default();
+        let found = waiting_jobs(&jobs, id, branch, &job.sha, workflow_name)
             .into_iter()
             .find(|t| t.job == target_job);
         ensure!(
@@ -234,16 +247,19 @@ mod tests {
         let jobs = json!({
             "total_count": 3,
             "jobs": [
-                {"id": 10, "run_id": 42, "status": "queued", "runner_id": null, "head_sha": "abc123", "head_branch": "feature/test", "labels": ["self-hosted", "Linux", "gitterup"]},
-                {"id": 11, "run_id": 42, "status": "queued", "runner_id": null, "head_sha": "abc123", "head_branch": "main", "labels": ["self-hosted", "Linux", "ARM64", "gitterup-deploy"]},
-                {"id": 12, "run_id": 42, "status": "queued", "runner_id": null, "head_sha": "abc123", "head_branch": "main", "labels": ["self-hosted", "Linux", "gitterup", "gitterup-deploy"]}
+                {"id": 10, "name": "Check", "run_id": 42, "status": "queued", "runner_id": null, "head_sha": "abc123", "head_branch": "feature/test", "labels": ["self-hosted", "Linux", "gitterup"]},
+                {"id": 11, "name": "Deploy", "run_id": 42, "status": "queued", "runner_id": null, "head_sha": "abc123", "head_branch": "main", "labels": ["self-hosted", "Linux", "ARM64", "gitterup-deploy"]},
+                {"id": 12, "name": "Mixed", "run_id": 42, "status": "queued", "runner_id": null, "head_sha": "abc123", "head_branch": "main", "labels": ["self-hosted", "Linux", "gitterup", "gitterup-deploy"]}
             ]
         });
-        let found = waiting_jobs(&jobs, 42, "feature/test", "abc123");
+        let found = waiting_jobs(&jobs, 42, "feature/test", "abc123", "Deploy");
         assert_eq!(found.len(), 2);
         assert_eq!(found[0].job, 10);
         assert_eq!(found[0].label, CHECK_LABEL);
+        assert_eq!(found[0].workflow_name, "Deploy");
+        assert_eq!(found[0].job_name, "Check");
         assert_eq!(found[1].job, 11);
         assert_eq!(found[1].label, DEPLOY_LABEL);
+        assert_eq!(found[1].job_name, "Deploy");
     }
 }

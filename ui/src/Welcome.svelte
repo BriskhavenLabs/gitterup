@@ -16,6 +16,13 @@
   let code=$state('')
   let address=$state('')
   let manager=$state('')
+  type DiscoveredManager={name:string;address:string}
+  let discovered=$state<DiscoveredManager[]>([])
+  let selectedManager=$state('')
+  let scanning=$state(false)
+  let scannedOnce=$state(false)
+  let ghOrgs=$state<string[]>([])
+  let loadedOrgs=$state(false)
   type WorkerStatus={connected:boolean;assigned:boolean;running:boolean}
   let workerStatus=$state<WorkerStatus|null>(null)
   let workerTitle=$derived(!workerStatus?'Checking connection':workerStatus.connected?'Worker connected':workerStatus.running?'Waiting for the manager':'Checking worker startup')
@@ -127,10 +134,51 @@
       timer=window.setTimeout(()=>poll(id),1500)
     }catch(e){if(id===session){setupLink='';step='connect';failure(e)}}
   }
-  async function enroll(){
-    error='';busy='Looking for the manager'
+  async function scanManagers(){
+    scanning=true;error=''
     try{
-      await invoke('first_run',{action:'enroll',enrollment:{name:name.trim(),code:code.replace(/\s/g,''),address:advanced&&address.trim()?address.trim():null}})
+      const result=await send<{managers:DiscoveredManager[];hostname?:string}>('discover_managers')
+      discovered=result?.managers??[]
+      if(result?.hostname && name==='Build Mac')name=result.hostname
+      if(discovered.length===1){
+        selectedManager=discovered[0].address
+      }else if(discovered.length>1 && !discovered.some(m=>m.address===selectedManager)){
+        selectedManager=discovered[0].address
+      }else if(!discovered.length){
+        selectedManager=''
+      }
+    }catch{
+      discovered=[]
+    }finally{
+      scanning=false
+      scannedOnce=true
+    }
+  }
+  async function loadGhOrgs(){
+    if(loadedOrgs)return
+    loadedOrgs=true
+    try{
+      const result=await send<{orgs:string[]}>('list_gh_orgs')
+      ghOrgs=result?.orgs??[]
+    }catch{
+      ghOrgs=[]
+    }
+  }
+  $effect(()=>{
+    if(step==='enroll' && !scannedOnce && !scanning){
+      scanManagers()
+    }
+  })
+  $effect(()=>{
+    if(step==='connect' && organization && !registered && !loadedOrgs){
+      loadGhOrgs()
+    }
+  })
+  async function enroll(){
+    error='';busy='Connecting to the manager'
+    const chosenAddress=advanced&&address.trim()?address.trim():(selectedManager||null)
+    try{
+      await invoke('first_run',{action:'enroll',enrollment:{name:name.trim(),code:code.replace(/\s/g,''),address:chosenAddress}})
       code='';busy='';step='approval';timer=window.setTimeout(pairStatus,600)
     }catch(e){failure(e)}
   }
@@ -292,11 +340,32 @@
         {/if}
       {:else if step==='enroll'}
         <p>In your GitterUp dashboard, choose <b>Add computer</b>, then <b>Create code</b>.</p>
+        <div class="managers">
+          <div class="managers-head">
+            <b>Managers on your network</b>
+            <button type="button" class="quiet" disabled={scanning||!!busy} onclick={scanManagers}>{scanning?'Scanning…':'Rescan'}</button>
+          </div>
+          {#if scanning && !discovered.length}
+            <p class="hint">Scanning local network…</p>
+          {:else if discovered.length}
+            <div class="manager-list" role="radiogroup" aria-label="Select a manager">
+              {#each discovered as item (item.address)}
+                <label class={['manager-option',{selected:selectedManager===item.address&&!advanced}]}>
+                  <input type="radio" name="manager" value={item.address} checked={selectedManager===item.address}
+                    onchange={()=>{selectedManager=item.address;advanced=false}} />
+                  <span><b>{item.name}</b><small>{item.address}</small></span>
+                </label>
+              {/each}
+            </div>
+          {:else}
+            <p class="hint">No managers found yet. Open <b>Add computer → Create code</b> on your manager, then choose <b>Rescan</b>.</p>
+          {/if}
+        </div>
         <label>This Mac’s name<input bind:value={name} maxlength="48"/></label>
         <label>Pairing code<input inputmode="numeric" autocomplete="off" placeholder="0000 0000" maxlength="9" bind:value={code}/></label>
         <details bind:open={advanced}>
-          <summary>Enter the manager address</summary>
-          <label>Address shown beside the code<input bind:value={address} autocomplete="off"/></label>
+          <summary>Enter manager address manually</summary>
+          <label>Address shown beside the code<input bind:value={address} autocomplete="off" placeholder="192.168.1.10:5784"/></label>
         </details>
         <button disabled={!!busy||!name.trim()||!/^\d{8}$/.test(code.replace(/\s/g,''))} onclick={enroll}>Connect</button>
       {:else if step==='approval'}
@@ -330,7 +399,24 @@
             <button aria-pressed={organization} onclick={()=>organization=true}>Organization</button>
           </div>
           {#if organization}
-            <label>Organization name<input bind:value={org} placeholder="example" maxlength="39" /></label>
+            {#if ghOrgs.length}
+              <label>Choose from your GitHub organizations
+                <select value={ghOrgs.find(s=>s.toLowerCase()===org.trim().toLowerCase())||''}
+                  onchange={e=>{if(e.currentTarget.value){org=e.currentTarget.value;error=''}}}>
+                  <option value="">Select an organization…</option>
+                  {#each ghOrgs as item}<option value={item}>{item}</option>{/each}
+                </select>
+              </label>
+            {/if}
+            <label>Organization name
+              <input bind:value={org} list={ghOrgs.length?'welcome-gh-orgs':undefined}
+                oninput={()=>error=''} placeholder="example" maxlength="39" autocomplete="off" />
+            </label>
+            {#if ghOrgs.length}
+              <datalist id="welcome-gh-orgs">
+                {#each ghOrgs as item}<option value={item}></option>{/each}
+              </datalist>
+            {/if}
           {/if}
         {/if}
         <p class="hint">GitHub groups temporary computer registration under repository administration. Choose only a trusted test project. The private key stays in Keychain.</p>
@@ -374,6 +460,14 @@
   .waiting,.alert{display:flex;align-items:center;gap:9px;margin-top:16px;font-size:14px}
   summary{display:block;text-decoration:underline;padding:4px 0}
   label{display:block;margin:15px 0;font-size:14px;font-weight:700}
-  input{display:block;padding:11px;border-radius:10px;border:1px solid #c8d3cb;width:100%;background:white;margin-top:4px;font-size:16px}
+  input,select{display:block;padding:11px;border-radius:10px;border:1px solid #c8d3cb;width:100%;background:white;margin-top:4px;font-size:16px}
+  .managers{margin:14px 0;padding:12px 14px;background:#edeee8;border-radius:12px}
+  .managers-head{display:flex;align-items:center;justify-content:space-between;font-size:14px}
+  .managers-head button{margin:0}
+  .manager-list{display:grid;gap:8px;margin-top:10px}
+  .manager-option{display:flex;align-items:center;gap:10px;margin:0;padding:10px 12px;border-radius:10px;border:1px solid #c8d3cb;background:white;cursor:pointer;font-weight:500}
+  .manager-option.selected{border-color:#fa5927;background:#fff6f2}
+  .manager-option input{width:auto;margin:0}
+  .manager-option small{display:block;color:#5c6862;font-size:12px}
   @media(max-width:660px){.welcome .hero{min-height:0}.waiting,.alert{justify-content:center}}
 </style>

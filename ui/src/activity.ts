@@ -2,6 +2,7 @@ export type RequestTarget = {local:boolean; worker:string|null; extras?:string[]
 export type Summary = {
   name:string
   disabled:boolean
+  watching?:boolean
   alerts?:string[]
   automaticIssue?:string
   accessWarning?:string

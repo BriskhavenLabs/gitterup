@@ -52,6 +52,12 @@ struct Options {
 enum Action {
     /// Join a manager using the installer’s one-time code on standard input.
     Enroll,
+    /// Scan the local network for GitterUp managers currently open for pairing.
+    Discover,
+    /// Print GitHub organizations visible to the local `gh` CLI as JSON.
+    GhOrgs,
+    /// Check whether a GitHub organization exists before opening browser setup.
+    CheckOrg { name: String },
     /// Check hardware and optionally prepare and verify the default image.
     Preflight {
         /// Report processor, memory and disk limits without creating files or starting tools.
@@ -197,6 +203,10 @@ struct Job {
     queued_job: Option<u64>,
     #[serde(default)]
     queued_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workflow_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    job_name: Option<String>,
     #[serde(default)]
     waiting_id: Option<Uuid>,
     runner_id: Option<u64>,
@@ -246,6 +256,8 @@ impl Job {
             run_id: None,
             queued_job: None,
             queued_label: None,
+            workflow_name: None,
+            job_name: None,
             waiting_id: None,
             runner_id: None,
             result: None,
@@ -402,6 +414,27 @@ impl Manager {
         let rows = stmt.query_map([self.storage_key()], |r| r.get::<_, String>(0))?;
         rows.map(|s| Ok(serde_json::from_str(&s?)?)).collect()
     }
+    fn fleet_jobs(&self, keys: &[String], limit: usize) -> Result<Vec<Job>> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let db = self.db.lock().unwrap();
+        let mut stmt = db.prepare(
+            "SELECT body FROM jobs WHERE rowid IN (
+                SELECT rowid FROM jobs WHERE project IN (SELECT value FROM json_each(?1))
+                    AND json_extract(body,'$.cleanup') IS NOT 'clean'
+                UNION SELECT rowid FROM (
+                    SELECT rowid FROM jobs WHERE project IN (SELECT value FROM json_each(?1))
+                    ORDER BY rowid DESC LIMIT ?2
+                )
+            ) ORDER BY rowid DESC",
+        )?;
+        let rows = stmt.query_map(
+            rusqlite::params![serde_json::to_string(keys)?, limit as i64],
+            |r| r.get::<_, String>(0),
+        )?;
+        rows.map(|s| Ok(serde_json::from_str(&s?)?)).collect()
+    }
     fn paired(&self, id: Uuid) -> Result<link::Link> {
         self.computers
             .find(id)
@@ -542,6 +575,8 @@ impl Manager {
                 job.queued_job = Some(ticket.job);
                 job.queued_label = Some(ticket.label);
                 job.branch = Some(ticket.branch);
+                job.workflow_name = (!ticket.workflow_name.is_empty()).then_some(ticket.workflow_name);
+                job.job_name = (!ticket.job_name.is_empty()).then_some(ticket.job_name);
             }
             self.claim(version, sha, &mut job)?
         } else if let Some(item) = waiting {
@@ -1235,6 +1270,28 @@ async fn main() -> Result<()> {
     if matches!(opts.command, Action::Status { live: true }) {
         return live::show(&root, opts.selected.as_deref()).await;
     }
+    if matches!(opts.command, Action::Discover) {
+        let managers = link::pairing::discover_all().await?;
+        let hostname = link::pairing::local_hostname();
+        println!(
+            "{}",
+            serde_json::json!({"managers": managers, "hostname": hostname})
+        );
+        return Ok(());
+    }
+    if matches!(opts.command, Action::GhOrgs) {
+        let orgs = setup::local_gh_orgs().await;
+        println!("{}", serde_json::json!({"orgs": orgs}));
+        return Ok(());
+    }
+    if let Action::CheckOrg { name } = opts.command {
+        let exists = setup::check_github_org(&name).await?;
+        ensure!(
+            exists,
+            "GitHub organization “{name}” was not found. Check the spelling and try again."
+        );
+        return Ok(());
+    }
     if matches!(
         opts.command,
         Action::Preflight {
@@ -1408,6 +1465,9 @@ async fn main() -> Result<()> {
         | Action::Invite { .. }
         | Action::Join
         | Action::Enroll
+        | Action::Discover
+        | Action::GhOrgs
+        | Action::CheckOrg { .. }
         | Action::Agent
         | Action::Connect { .. }
         | Action::Image { .. }

@@ -700,6 +700,54 @@ async fn validate_selection(
     )
 }
 
+/// Silently read GitHub organizations accessible to the local `gh` CLI, if
+/// installed and signed in. Return sorted, deduplicated organization logins or
+/// an empty list on any error or timeout. Never prompts or fails.
+pub(crate) async fn local_gh_orgs() -> Vec<String> {
+    let command = tokio::process::Command::new("gh")
+        .args(["api", "user/orgs", "--paginate", "--jq", ".[].login"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output();
+    let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(4), command).await else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let mut orgs: Vec<String> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|name| crate::organizations::valid(name))
+        .map(str::to_owned)
+        .collect();
+    orgs.sort_by_key(|name| name.to_ascii_lowercase());
+    orgs.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    orgs
+}
+
+/// Verify whether a GitHub organization exists before opening a browser.
+/// Returns `Ok(false)` when GitHub responds with `404 Not Found`, and `Ok(true)`
+/// on `200 OK` or transient/rate-limit responses so offline setups are not blocked.
+/// Fails on invalid organization names.
+pub(crate) async fn check_github_org(org: &str) -> Result<bool> {
+    ensure!(
+        crate::organizations::valid(org),
+        "Enter just the GitHub organization name."
+    );
+    let Ok(http) = client() else {
+        return Ok(true);
+    };
+    let request = http
+        .get(format!("https://api.github.com/orgs/{org}"))
+        .timeout(Duration::from_secs(5))
+        .send();
+    match request.await {
+        Ok(res) if res.status() == reqwest::StatusCode::NOT_FOUND => Ok(false),
+        _ => Ok(true),
+    }
+}
+
 /// Serve onboarding for an account under root for ten minutes. Desktop mode
 /// prints only the link. Adding mode permits only a new organization.
 /// Return startup, storage or networking errors. No browser is opened automatically.

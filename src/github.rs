@@ -165,6 +165,12 @@ impl Github {
         self.base = format!("http://127.0.0.1:{port}");
     }
 
+    /// Return the saved numeric GitHub repository ID for an App-connected project, if any.
+    /// Reads only in-memory settings and cannot fail.
+    pub(crate) fn repo_id(&self) -> Option<u64> {
+        self.access.as_ref().and_then(|a| a.project_id())
+    }
+
     /// Return the storage key for this authorization, preserving the supplied
     /// project name for developer credentials. No network access or errors.
     pub(crate) fn storage_key(&self, project: &str) -> String {

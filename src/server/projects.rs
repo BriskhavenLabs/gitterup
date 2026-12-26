@@ -37,6 +37,9 @@ pub(super) async fn access(
         _ => return Err((StatusCode::BAD_REQUEST, "Choose enable or disable".into())),
     };
     app.manager.set_checks(enabled).map_err(conflict)?;
+    if enabled {
+        let _ = app.manager.enable_default_queue();
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -238,7 +241,7 @@ mod tests {
         assert_eq!(live[0].project, "demo/Alpha");
         assert_eq!(live[0].storage_key(), "app:1:10:11:demo/Alpha");
         assert!(live[0].jobs().unwrap().is_empty());
-        assert!(live[0].watch().unwrap().is_none());
+        assert!(live[0].watch().unwrap().is_some());
         assert!(live[0].start(Scenario::Check, false).is_err());
         assert_eq!(live[1].jobs().unwrap()[0].name, job.name);
         job.cleanup = "clean".into();
