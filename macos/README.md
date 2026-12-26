@@ -6,7 +6,7 @@ This experiment checks whether an Apple Silicon Mac can install macOS on a virtu
 
 Use a dedicated Apple Silicon test Mac with macOS 14 or later, a current Swift compiler, Python 3 and a private directory on a local Apple File System (APFS) volume. Reserve at least 128 GiB of free space before downloading. The virtual machine (VM) uses at least four processors, 8 GiB of memory and an 80 GiB sparse disk. A sparse disk occupies space as the guest writes data.
 
-Use only a Mac and guest software you are authorized to use. Check the applicable software terms before installation. Stop other macOS guests first. The lab locks one folder at a time and cannot see guests managed by other products. It creates no login items or user accounts.
+Use only a Mac and guest software you are authorized to use. Check the applicable software terms before installation. Stop other macOS guests first. The lab locks one folder at a time and cannot see guests managed by other products. It creates no login items or user accounts automatically.
 
 ## Build and test the helper
 
@@ -40,6 +40,23 @@ target/guest-lab trial "$lab"
 ```
 
 The helper creates a unique folder and clones the disk, boot data and configuration. APFS shares unchanged blocks while keeping writes separate. Each trial creates a fresh virtual machine identity. The guest has no network adapter, shared folders or clipboard connection. The helper checks that the VM remains running for 45 seconds, stops it and removes the copy. For an automated repeat test, run `python3 macos/verify-trial.py "$lab"` after installation. It starts two successive guests, checks for separate file identities, rejects concurrent starts and compares the original file sizes, modification times and permissions after each run. The test compares metadata only. A running VM alone cannot prove that the operating system finished startup, that a user logged in or that a project compiled.
+
+## Open macOS setup when you are at the Mac
+
+Use a separate persistent guest for first-time setup. This keeps the installed base read-only. The first command creates a private copy and saves its virtual machine identity. Repeating it preserves the copy. The second opens a native window and resumes that same offline guest.
+
+```sh
+target/guest-lab prepare "$lab"
+target/guest-lab setup "$lab"
+```
+
+Review any terms yourself. Keep the guest offline, skip personal sign-in and use unique local credentials reserved for this lab. If setup requires a local administrator, keep it separate from the **Standard** account intended for builds. Never add signing keys, real project secrets or personal data. A future disposable clone can see everything stored in this guest.
+
+Use **Shut Down** inside the guest’s Apple menu to close the setup window. If macOS stops responding, closing the window offers **Force stop**. This can lose unsaved changes. Open setup again and shut down normally before attempting a trial.
+
+After a normal guest shutdown, run `target/guest-lab trial-prepared "$lab"` to start a disposable copy with a new identity. The shutdown record indicates only that the guest reported a stop. It does not confirm account setup, build readiness or a trustworthy disk. The regular `trial` command continues to use the clean base. Setup files live separately from disposable trials and recovery never removes them. If preparation fails, inspect the private `preparing` folder and preserve incomplete files outside the lab before retrying.
+
+The optional `python3 macos/verify-setup.py "$lab"` test creates an isolated scratch directory, simulates a shutdown record for a fresh, unused copy and runs a disposable trial. It starts the real setup helper twice with its window hidden, checks forced stops and verifies the saved identity. Interactive setup and a guest-initiated shutdown still need hands-on testing.
 
 ## Recover an interrupted trial
 

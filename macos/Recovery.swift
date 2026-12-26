@@ -63,9 +63,9 @@ func rememberTrial(root: URL, folder: URL, adding: String? = nil) throws {
   try file.close()
 }
 
-// A dead helper releases the lab lock. Its virtualization service may still
-// have the guest disk open. Refuse recovery until those handles disappear.
-private func requireClosed(_ url: URL) throws {
+/// Check the file at url for active users after the lab lock has been released.
+/// Return nothing. Fail on open references or an unsuccessful system query.
+func requireClosed(_ url: URL) throws {
   var pid: pid_t = 0
   let count = proc_listpidspath(
     UInt32(PROC_ALL_PIDS), 0, url.path, 0, &pid, Int32(MemoryLayout<pid_t>.size))

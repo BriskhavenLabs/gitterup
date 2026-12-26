@@ -13,13 +13,15 @@ struct Failure: LocalizedError {
   var errorDescription: String? { message }
 }
 
-private func newFolder(_ url: URL) throws {
+/// Create an owner-only directory at url. Fail if it already exists or creation fails.
+func newFolder(_ url: URL) throws {
   guard mkdir(url.path, 0o700) == 0 else {
     throw Failure("Cannot create a new folder. Check permissions and existing lab files.")
   }
 }
 
-private func checkSpace(_ folder: URL, _ minimum: UInt64) throws {
+/// Check free space in folder against minimum GiB. Throw on a shortfall or failed lookup.
+func checkSpace(_ folder: URL, _ minimum: UInt64) throws {
   let attributes = try files.attributesOfFileSystem(forPath: folder.path)
   guard let free = attributes[.systemFreeSize] as? NSNumber, free.uint64Value >= minimum * gib
   else {
@@ -34,8 +36,12 @@ private struct Hardware: Codable {
   let build: String
 }
 
+/// Build and return an offline guest from folder using the given identity.
+/// Create boot storage when installing. Throw on invalid files or hardware.
 @MainActor
-private func machine(_ folder: URL, installing: Bool) throws -> VZVirtualMachine {
+func machine(
+  _ folder: URL, installing: Bool, identity: VZMacMachineIdentifier = VZMacMachineIdentifier()
+) throws -> VZVirtualMachine {
   let hardware = try JSONDecoder().decode(
     Hardware.self, from: Data(contentsOf: folder.appendingPathComponent("hardware.json")))
   guard let model = VZMacHardwareModel(dataRepresentation: hardware.model), model.isSupported else {
@@ -43,7 +49,7 @@ private func machine(_ folder: URL, installing: Bool) throws -> VZVirtualMachine
   }
   let platform = VZMacPlatformConfiguration()
   platform.hardwareModel = model
-  platform.machineIdentifier = VZMacMachineIdentifier()
+  platform.machineIdentifier = identity
   let aux = folder.appendingPathComponent("auxiliary")
   if installing {
     platform.auxiliaryStorage = try VZMacAuxiliaryStorage(
@@ -137,28 +143,31 @@ private func install(_ root: URL) async throws {
 
 let parts = ["hardware.json", "auxiliary", "disk.img"]
 
-// Use an exclusive copy-on-write clone for every writable file. Refuse to
-// fall back to copying the whole disk or following links out of the base.
-private func disposableCopy(_ root: URL) throws -> URL {
-  let base = root.appendingPathComponent("base")
+/// Clone the named guest file from base into folder and make it private.
+/// Return nothing. Reject links and fail if an exclusive clone is unavailable.
+func clonePart(_ name: String, from base: URL, into folder: URL) throws {
   guard try base.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
     throw Failure("The base folder must not be a symbolic link.")
   }
+  let source = base.appendingPathComponent(name)
+  let info = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+  guard info.isRegularFile == true, info.isSymbolicLink != true,
+    clonefile(source.path, folder.appendingPathComponent(name).path, UInt32(CLONE_NOFOLLOW))
+      == 0
+  else {
+    throw Failure("Cannot clone the guest. Use a complete local base on an APFS drive.")
+  }
+  try files.setAttributes(
+    [.posixPermissions: 0o600], ofItemAtPath: folder.appendingPathComponent(name).path)
+}
+
+private func disposableCopy(_ root: URL, base: URL) throws -> URL {
   let folder = root.appendingPathComponent("trial-" + UUID().uuidString)
   try newFolder(folder)
   try rememberTrial(root: root, folder: folder)
   do {
     for name in parts {
-      let source = base.appendingPathComponent(name)
-      let info = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-      guard info.isRegularFile == true, info.isSymbolicLink != true,
-        clonefile(source.path, folder.appendingPathComponent(name).path, UInt32(CLONE_NOFOLLOW))
-          == 0
-      else {
-        throw Failure("Cannot clone the guest. Use a complete local base on an APFS drive.")
-      }
-      try files.setAttributes(
-        [.posixPermissions: 0o600], ofItemAtPath: folder.appendingPathComponent(name).path)
+      try clonePart(name, from: base, into: folder)
       try rememberTrial(root: root, folder: folder, adding: name)
     }
     return folder
@@ -175,9 +184,10 @@ private func unfinished(_ root: URL) throws -> [String] {
 }
 
 @MainActor
-private func trial(_ root: URL) async throws {
+private func trial(_ root: URL, prepared: Bool = false) async throws {
   try checkSpace(root, 24)
-  let folder = try disposableCopy(root)
+  let source = try prepared ? preparedSource(root) : root.appendingPathComponent("base")
+  let folder = try disposableCopy(root, base: source)
   let guest: VZVirtualMachine
   do {
     guest = try machine(folder, installing: false)
@@ -236,7 +246,8 @@ private struct GuestLab {
       let args = CommandLine.arguments
       guard args.count == 3 else {
         throw Failure(
-          "Use guest-lab probe, download, install, recover or trial followed by the lab directory.")
+          "Use guest-lab probe, download, install, prepare, setup, trial-prepared, recover or trial followed by the lab directory."
+        )
       }
       guard VZVirtualMachine.isSupported else { throw Failure("Virtualization is unavailable.") }
       let root = URL(fileURLWithPath: args[2], isDirectory: true)
@@ -253,7 +264,7 @@ private struct GuestLab {
         throw Failure(
           "A previous installation is unfinished. Inspect the staging folder before trying again.")
       }
-      if args[1] == "trial" || args[1] == "recover" {
+      if ["trial", "trial-prepared", "recover"].contains(args[1]) {
         if try removeTrial(root: root, recovering: true) {
           print("Recovered an interrupted disposable guest.")
         }
@@ -262,6 +273,9 @@ private struct GuestLab {
         throw Failure("An earlier trial is still present. Inspect it before running the lab again.")
       }
       switch args[1] {
+      case "prepare": try prepareSetup(root)
+      case "setup": try openSetup(root)
+      case "trial-prepared": try await trial(root, prepared: true)
       case "recover": print("No remaining trial guests.")
       case "trial": try await trial(root)
       case "download": try await download(root)
