@@ -6,7 +6,7 @@ Run a GitHub Actions check on your own computer. Follow the result and watch the
 
 The first working path is a **private machine check** on an Apple Silicon Mac. It compiles a tiny C program on a disposable Ubuntu ARM64 virtual machine. It does not check out your code, publish an artifact, approve changes or deploy anything. The local Rust manager can serve a Svelte dashboard and keeps recent results in SQLite. Closing the dashboard leaves the service running.
 
-This is an early developer build. The Mac app includes the manager. Pair one additional Apple Silicon Mac or [Ubuntu worker](LINUX.md). For a dedicated manager, [Docker Compose](COMPOSE.md) offers guided GitHub App setup with `sh compose-app.sh`.
+This is an early developer build. The Mac app includes the manager. Pair additional Apple Silicon Macs or [Ubuntu workers](LINUX.md). For a dedicated manager, [Docker Compose](COMPOSE.md) offers guided GitHub App setup with `sh compose-app.sh`.
 
 The [macOS guest lab](macos/README.md) tests disposable virtual machines on Apple Silicon. Native Mac builds remain experimental and unavailable in the dashboard.
 
@@ -338,13 +338,17 @@ Run `gitterup run --live --scenario project` through the running manager. The ma
 
 ## Try a second Mac
 
-This developer preview supports one additional Apple Silicon Mac and one active job per computer. The dashboard stays on the manager. The second Mac connects to a separate port over mutually authenticated Transport Layer Security (TLS). Both computers check the other computer’s certificate. Only the manager needs GitHub access.
+The native manager supports multiple paired computers and one active job per computer. Each project can use one selected remote computer and optionally the manager itself. The dashboard stays on the manager. Each worker connects to a separate port over mutually authenticated Transport Layer Security (TLS). Both computers check the other computer’s certificate. Only the manager needs GitHub access.
 
 1. Open GitterUp on the second Mac. Choose **Join an existing installation** and finish preparing the computer. No GitHub login is needed there.
 2. On your main Mac choose **Add computer**. Enter a name you recognize and choose **Create code**. Keep the eight digits private. The code works once, expires after five minutes and closes after five failed attempts.
 3. On the second Mac enter a name and the code, then choose **Connect**. Check the name on your main Mac before choosing **Confirm computer**. Confirm the manager name on the second Mac and choose **Start worker at login**. Pair only computers you trust to read the projects you assign to them.
 4. On the main Mac, check **Manage computer** for connection, core count and free space. Check the project name and choose **Allow for this project**. This selects the new Mac when idle. It does not start a build. Change access later under **Manage projects**.
 5. Verify the new Mac under **Run on**, choose **Machine check** and press **Git it up!**. Open the result to verify cleanup.
+
+**Add another worker** from **Manage computer** → **Add another computer**. Pairing grants no project access. Choose a project, open **Manage computer**, then select the **Paired computer** by name and ID. Choose **Allow for this project** or **Switch this project**. Switching replaces that project’s remote target and drops incompatible waiting requests and automatic checks. Finish current remote work and cleanup before switching. Other projects keep their choices. Removing a worker disconnects it from all projects. There is no automatic replacement.
+
+Use `gitterup machines list` to see every pairing and which computers are allowed in the selected project. The native manager keeps its original pairing and stores additional private identities under `paired-workers` in its data directory. Back up the complete data directory. The Compose manager still has a single published worker port and accepts one pairing.
 
 **If discovery fails**, choose **Can’t find the manager?** under the code. On the second Mac choose **Enter the manager address** and enter the displayed address including the port. If your Macs share a private virtual network, cancel the first invitation and choose that network under **Choose a different network** before creating a new code. The connection needs a stable private address. Never forward the worker port to the internet.
 
@@ -354,7 +358,7 @@ Discovery uses a local UDP broadcast on port 45974 during pairing. Discovery alo
 
 For development, the older `invite` and `join` commands require a trusted encrypted pipe between the computers. This path transfers a permanent private key. Use guided pairing for normal installation. Keep `manager-link.json` and `worker-link.json` private. They are created with owner-only permissions on macOS. The default data directory on each Mac is `~/Library/Application Support/gitterup`.
 
-The optional browser tests `node check-pairing.mjs` and `node check-pairing.mjs --discover` run from `ui/` after a debug build. They require a private network interface and start temporary profiles on the same computer. The first exercises address entry and the second uses broadcast discovery. Both verify a real paired connection and removal. Run `node check-pairing.mjs --manager-only` to verify the dashboard requires a paired computer in that mode. They simulate desktop controls and do not install services, contact GitHub or run a guest.
+The optional browser test `node check-pairing.mjs --multi` uses two temporary workers and two fictional projects to exercise permissions, maintenance, restart and independent removal. The optional browser tests `node check-pairing.mjs` and `node check-pairing.mjs --discover` run from `ui/` after a debug build. They require a private network interface and start temporary profiles on the same computer. The first exercises address entry and the second uses broadcast discovery. Both verify a real paired connection and removal. Run `node check-pairing.mjs --manager-only` to verify the dashboard requires a paired computer in that mode. They simulate desktop controls and do not install services, contact GitHub or run a guest.
 
 ## Run once on either computer
 

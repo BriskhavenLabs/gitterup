@@ -2,21 +2,36 @@
   import { Monitor, Plus, X } from '@lucide/svelte'
   type Invitation={id?:string;code?:string;address?:string;name?:string;remaining?:number;candidate?:string;failed?:number;message?:string;committing?:boolean}
   type Worker={id:string;name:string;online:boolean;capacity?:{cores:number;free_gib:number;busy:boolean}|null}
-  let {project,allowWorker,ready,canWorker,container=false,pairing,worker,busy,token}:{
+  let {project,allowWorker,ready,canWorker,container=false,pairing,worker:current,workers,occupied,busy:currentBusy,token}:{
     project:string;allowWorker:(id:string)=>Promise<void>;ready:boolean;canWorker:boolean
-    container?:boolean;pairing:Invitation;worker:Worker|null;busy:boolean;token:string
+    workers?:Worker[];occupied?:Record<string,string>;container?:boolean;pairing:Invitation;worker:Worker|null;busy:boolean;token:string
   }=$props()
   let expanded=$state(false)
+  let selection=$state('')
+  let before=$state<string[]|null>(null)
+  const all=$derived(workers??(current?[current]:[]))
+  const worker=$derived(all.find(w=>w.id===selection)??current)
+  const busy=$derived(worker?.id===current?.id?currentBusy:!!(worker&&occupied?.[worker.id]))
+  const switching=$derived(canWorker&&current?.id!==worker?.id)
+  $effect(()=>{
+    if(before && !pairing.code){
+      const added=all.find(w=>!before?.includes(w.id))
+      if(added){selection=added.id;before=null}
+    }
+  })
   let pending=$state(false)
-  let removing=$state(false)
+  let removalId=$state('')
+  const removing=$derived(!!worker && removalId===worker.id)
   let error=$state('')
   let name=$state('Main manager')
   let networks=$state<string[]>([])
   let ip=$state('')
   const headers=$derived({'X-GitterUp':token,'Content-Type':'application/json'})
-  async function show(){
-    expanded=true;error='';removing=false
-    if(worker||pairing.code)return
+  async function show(add=false){
+    expanded=true;error='';removalId=''
+    selection=''
+    before=add?all.map(w=>w.id):null
+    if((worker&&!add)||pairing.code)return
     try{
       const res=await fetch('/api/computers',{headers})
       if(!res.ok)throw Error('Reconnect to the manager.')
@@ -34,42 +49,56 @@
     pending=true;error=''
     try{
       const res=await fetch('/api/computers',{method:'POST',headers,body:JSON.stringify({
-        action, name:action==='confirm'?pairing.candidate:name.trim(),ip:ip||null,id:action==='confirm'?pairing.id:worker?.id
+        action, name:action==='confirm'?pairing.candidate:name.trim(),ip:ip||null,id:action==='confirm'?pairing.id:action==='remove'?removalId:worker?.id
       })})
       if(!res.ok)throw Error(await res.text())
-      if(action==='cancel'||action==='remove'){expanded=false;removing=false}
+      if(action==='cancel'||action==='remove'){expanded=false;removalId=''}
     }catch(e){error=(e as Error).message}finally{pending=false}
   }
   const remaining=$derived(pairing.remaining||0)
 </script>
 {#if !expanded}
-  <button class="subtle" onclick={show}>
+  <button class="subtle" onclick={()=>show()}>
     {#if worker}<Monitor size={16}/>Manage computer{:else}<Plus size={16}/>{pairing.code?'Show pairing code':'Add computer'}{/if}
   </button>
 {:else}
   <section aria-label="Computers">
     <button class="close subtle" aria-label="Close computer settings" onclick={()=>expanded=false}><X size={18}/></button>
     {#if error}<p role="alert">{error}</p>{/if}
-    {#if worker}
+    {#if worker && !pairing.code && !before}
+      {#if all.length>1}
+        <label>Paired computer
+          <select aria-label="Paired computer" value={worker.id} disabled={pending} onchange={event=>{selection=event.currentTarget.value;removalId='';error=''}}>
+            {#each all as entry}<option value={entry.id}>{entry.name} · {entry.id.slice(0,8)}{entry.online?'':' · Offline'}</option>{/each}
+          </select>
+        </label>
+      {/if}
       <h2>{worker.name}</h2>
       {#if !worker.online}
         <p>Offline. Open GitterUp on this computer to reconnect.</p>
-      {:else if canWorker}
+      {:else if canWorker && !switching}
         <p role="status">Connected. Allowed to run checks for <b>{project}</b>.</p>
       {:else if !removing}
         <p>Connected. Allow this computer to read and run code from <b>{project}</b>?</p>
-        <p>This won’t start a check or change access for other projects.</p>
-        <button disabled={!ready||pending} onclick={()=>allow(worker!.id)}>Allow for this project</button>
+        {#if switching}
+          <p>This replaces {current?.name} for this project. Pending requests and automatic checks that need the previous computer will stop.</p>
+        {:else}
+          <p>This won’t start a check or change access for other projects.</p>
+        {/if}
+        <button disabled={!ready||pending} onclick={()=>allow(worker!.id)}>{switching?'Switch this project':'Allow for this project'}</button>
       {/if}
       {#if worker.online && worker.capacity}
         <p>{worker.capacity.cores} cores · {worker.capacity.free_gib} GiB free · {worker.capacity.busy?'In use':worker.capacity.free_gib<15?'Needs more disk space':'One check at a time'}</p>
       {/if}
       {#if removing}
-        <p>This removes access for {worker.name}. To connect it again you’ll need to pair it again. Its local files stay on that computer.</p>
+        <p>This removes access for {worker.name} across all projects. To connect it again you’ll need to pair it again. Its local files stay on that computer.</p>
         <button disabled={busy||pending} onclick={()=>change('remove')}>Confirm removal</button>
-        <button class="subtle" onclick={()=>removing=false}>Keep computer</button>
+        <button class="subtle" onclick={()=>removalId=''}>Keep computer</button>
       {:else}
-        <button class="subtle" disabled={busy||pending} onclick={()=>removing=true}>Remove computer</button>
+        {#if !container}
+          <button class="subtle" disabled={pending} onclick={()=>show(true)}>Add another computer</button>
+        {/if}
+        <button class="subtle" disabled={busy||pending} onclick={()=>removalId=worker!.id}>Remove computer</button>
       {/if}
     {:else if pairing.code}
       {#if pairing.candidate}

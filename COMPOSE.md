@@ -47,7 +47,7 @@ By default, the worker port accepts connections from the same host. For a differ
 
 Choose **Add computer**, then **Create code**. On Linux, enter the address and code in the [worker installer](LINUX.md). In the Mac app, choose **Join an existing installation**, verify the computer and select **Enter the manager address**. Enter the address and code shown on the dashboard. Confirm the computer name on the manager, then start the worker. Check the project name and choose **Allow for this project**. You can change permissions under **Manage projects**. Choose **Git it up!** when connected. Compose uses manual addressing because discovery broadcasts stay inside the container network.
 
-The manager accepts one paired worker. To run a native manager with the same restriction, use `gitterup serve --manager-only` with a fresh data directory.
+Compose publishes one worker port and accepts one paired worker. A native manager can pair multiple workers. Use `gitterup serve --manager-only` with a fresh data directory to keep builds off the manager itself.
 
 ## Stop or update
 

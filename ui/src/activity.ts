@@ -10,6 +10,7 @@ export type Summary = {
 }
 type Capacity={cores:number;free_gib:number;busy:boolean}
 export type Computers={
+  workers?:{id:string;name:string;online:boolean;capacity?:Capacity|null}[]
   worker:{id:string;name:string;online:boolean;capacity?:Capacity|null}|null
   localCapacity?:Capacity|null
   paused?:string[]
@@ -24,7 +25,7 @@ export type Computers={
  */
 export function waitReason(request:RequestTarget,data:Computers):string{
   const reasons:string[]=[]
-  const worker=data.worker
+  const worker=data.workers?.find(w=>w.id===request.worker)??data.worker
   if(request.worker && request.worker!==worker?.id)return 'The paired computer changed. Cancel this request and choose again.'
   function check(id:string,name:string,capacity?:Capacity|null){
     if(data.paused?.includes(id))reasons.push(name+' is paused')

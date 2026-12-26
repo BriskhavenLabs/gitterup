@@ -326,8 +326,9 @@ impl Manager {
             (key == "local" && !self.manager_only)
                 || self
                     .computers
-                    .worker()
-                    .is_some_and(|w| w.id.to_string() == key),
+                    .workers()
+                    .iter()
+                    .any(|w| w.id.to_string() == key),
             "This computer is no longer paired"
         );
         let sql = if paused {
@@ -366,8 +367,7 @@ impl Manager {
     }
     fn paired(&self, id: Uuid) -> Result<link::Link> {
         self.computers
-            .worker()
-            .filter(|w| w.id == id)
+            .find(id)
             .context("The paired computer has changed")
     }
     // Prefer the paired worker so the owner's computer stays free. The caller
@@ -384,8 +384,7 @@ impl Manager {
         );
         let paired = self
             .computers
-            .worker()
-            .filter(|p| p.id == id)
+            .find(id)
             .context("Pairing changed. Review the computers before running checks.")?;
         let occupied = self.occupancy()?;
         let paused = self.paused()?;
@@ -449,8 +448,9 @@ impl Manager {
         let mut job = Job::new(&self.project, scenario);
         if remote {
             let worker = self
-                .computers
-                .worker()
+                .allowed()?
+                .worker
+                .and_then(|id| self.computers.find(id))
                 .filter(|w| w.online())
                 .context("The paired computer is offline")?;
             job.arch = worker.capacity().map(|c| c.arch).unwrap_or_default();
@@ -934,34 +934,33 @@ impl Manager {
     fn resume_cleanup(&self) -> Result<()> {
         use rusqlite::OptionalExtension;
         let mut active = self.active.lock().unwrap();
-        let Some(worker) = self.computers.worker() else {
-            return Ok(());
-        };
-        if active.contains_key(&Some(worker.id)) || !worker.online() {
-            return Ok(());
-        }
-        // Match the unfinished-jobs index so idle checks skip completed history.
-        let body: Option<String> = self
-            .db
-            .lock()
-            .unwrap()
-            .query_row(
-                "SELECT body FROM jobs WHERE project=?1
+        for worker in self.computers.workers() {
+            if active.contains_key(&Some(worker.id)) || !worker.online() {
+                continue;
+            }
+            // Match the unfinished-jobs index so idle checks skip completed history.
+            let body: Option<String> = self
+                .db
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT body FROM jobs WHERE project=?1
              AND json_extract(body,'$.cleanup') IS NOT 'clean'
              AND json_extract(body,'$.cleanup')='blocked'
              AND json_extract(body,'$.stage')='reconnect'
              AND json_extract(body,'$.worker_id')=?2 LIMIT 1",
-                rusqlite::params![self.storage_key(), worker.id.to_string()],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if let Some(body) = body {
-            let job: Job = serde_json::from_str(&body)?;
-            ensure!(
-                job.result.is_some(),
-                "Cannot resume cleanup without the original result"
-            );
-            self.reserve_recovery(job, &mut active);
+                    rusqlite::params![self.storage_key(), worker.id.to_string()],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(body) = body {
+                let job: Job = serde_json::from_str(&body)?;
+                ensure!(
+                    job.result.is_some(),
+                    "Cannot resume cleanup without the original result"
+                );
+                self.reserve_recovery(job, &mut active);
+            }
         }
         Ok(())
     }
@@ -1190,13 +1189,13 @@ async fn main() -> Result<()> {
         "Choose one project with --selected owner/project before this command"
     );
     let (project, gh) = projects.remove(0);
-    let worker = if matches!(
+    let computers = if matches!(
         opts.command,
         Action::Serve { .. } | Action::Recover | Action::Run { .. }
     ) {
-        link::Link::open(&root, published).await?
+        link::pairing::Computers::restore(root.clone(), published).await?
     } else {
-        None
+        link::pairing::Computers::new(root.clone(), None, published)
     };
     let m = Manager {
         serving: matches!(opts.command, Action::Serve { .. }),
@@ -1210,7 +1209,7 @@ async fn main() -> Result<()> {
                     ..
                 }
             ),
-        computers: link::pairing::Computers::new(root.clone(), worker, published),
+        computers,
         db: database(&root.join("jobs.sqlite"))?,
         gh,
         project,

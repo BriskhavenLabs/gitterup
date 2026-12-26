@@ -7,21 +7,22 @@
  * Fails on a timeout, missing confirmation, connection error or failed removal.
  */
 import {chromium} from 'playwright'
-import {spawn} from 'node:child_process'
+import {spawn,execFileSync} from 'node:child_process'
 import {once} from 'node:events'
 import {preview} from 'vite'
-import {mkdtemp,rm} from 'node:fs/promises'
+import {mkdtemp,rm,writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import assert from 'node:assert/strict'
 
 const root=await mkdtemp(join(tmpdir(),'gu-pairing-'))
 const children=[]
+const multiple=process.argv.includes('--multi')
 const env={...process.env}
 for(const name of ['GH_TOKEN','GITHUB_TOKEN','GITTERUP_GH_USER','GITTERUP_PROJECT'])delete env[name]
 function launch(role,args){
   const child=spawn('../target/debug/gitterup',['--data',join(root,role),...args],{
-    env:role==='manager'?{...env,GH_TOKEN:'offline',GITTERUP_PROJECT:'example/project'}:env
+    env:role==='manager'?{...env,GH_TOKEN:'offline',GITTERUP_PROJECT:multiple?'example/project,example/second':'example/project'}:env
   })
   children.push(child)
   return child
@@ -30,7 +31,7 @@ let browser,server
 try{
   const dedicated=process.argv.includes('--manager-only')
   const service=launch('manager',['serve','--port','0',...(dedicated?['--manager-only']:[])])
-  const url=await Promise.race([
+  let url=await Promise.race([
     once(service.stdout,'data').then(([chunk])=>String(chunk).trim()),
     once(service,'exit').then(()=>{throw Error('Manager stopped')})
   ])
@@ -92,7 +93,7 @@ try{
   assert.deepEqual(initial.allowed,{local:!dedicated,worker:null})
   if(dedicated)assert.ok(await button(main,'Git it up!').isDisabled())
   const allow=button(main,'Allow for this project')
-  await main.route('**/api/projects/computers',route=>route.fulfill({status:409,body:'Review permissions.'}),{times:1})
+  await main.route('**/api/projects/computers**',route=>route.fulfill({status:409,body:'Review permissions.'}),{times:1})
   await allow.click()
   await main.getByRole('alert').filter({hasText:'Review permissions.'}).waitFor()
   assert.deepEqual((await state()).allowed,initial.allowed)
@@ -105,6 +106,67 @@ try{
   assert.ok(await button(main,'Git it up!').isEnabled())
   if(dedicated)assert.equal(await main.getByLabel('Run on').count(),0)
   else assert.equal(await main.getByLabel('Run on').inputValue(),'paired')
+  if(multiple){
+    await button(main,'Add another computer').click()
+    await button(main,'Create code').click()
+    await main.locator('output').waitFor()
+    const {pairing}=await state()
+    const second=launch('second',['enroll'])
+    const exit=once(second,'exit')
+    second.stdin.end(JSON.stringify({name:'Second worker',address:pairing.address,code:pairing.code}))
+    await main.getByRole('heading',{name:'Connect Second worker?'}).waitFor()
+    await button(main,'Confirm computer').click()
+    assert.equal((await exit)[0],0)
+    launch('second',['agent'])
+    await button(main,'Switch this project').waitFor()
+    const paired=await state()
+    assert.equal(paired.workers.length,2)
+    assert.ok(paired.workers.every(w=>w.online))
+    const firstId=initial.worker.id
+    const otherId=paired.workers.find(w=>w.id!==firstId).id
+    assert.equal(paired.allowed.worker,firstId)
+    const api=(path,body)=>fetch(new URL('/api/'+path+'?project=example/second',url),{
+      method:body?'POST':'GET',headers:{'X-GitterUp':new URL(url).hash.slice(1),'Content-Type':'application/json'},
+      body:body&&JSON.stringify(body)})
+    const other=await (await api('status')).json()
+    assert.equal(other.allowed.worker,null)
+    assert.ok((await api('projects/computers',{previous:other.allowed,next:{local:true,worker:firstId}})).ok)
+    await button(main,'Switch this project').click()
+    await main.getByText('Connected. Allowed to run checks for example/project.').waitFor()
+    assert.equal((await state()).allowed.worker,otherId)
+    assert.equal((await (await api('status')).json()).worker.id,firstId)
+    await writeFile(join(root,'manager','dashboard.url'),url,{mode:0o600,flag:'wx'})
+    const machines=(...args)=>execFileSync('../target/debug/gitterup',['--data',join(root,'manager'),'machines',...args],{env,encoding:'utf8'})
+    const listing=machines('list')
+    assert.ok(listing.includes(firstId)&&listing.includes(otherId))
+    machines('drain',firstId,'--timeout','5')
+    assert.deepEqual((await state()).paused,[firstId])
+    machines('resume',firstId)
+    await main.goto('about:blank')
+    const stopped=once(service,'exit')
+    service.kill()
+    await stopped
+    const restarted=launch('manager',['serve','--port','0'])
+    url=await Promise.race([
+      once(restarted.stdout,'data').then(([chunk])=>String(chunk).trim()),
+      once(restarted,'exit').then(()=>{throw Error('Restart failed')})
+    ])
+    await main.goto(url)
+    await button(main,'Manage computer').click()
+    await main.getByText('Connected. Allowed to run checks for example/project.').waitFor()
+    assert.equal((await state()).worker.id,otherId)
+    assert.equal((await state()).workers.length,2)
+    await main.getByLabel('Paired computer',{exact:true}).selectOption(firstId)
+    await button(main,'Switch this project').waitFor()
+    await button(main,'Remove computer').click()
+    await button(main,'Confirm removal').click()
+    await button(main,'Manage computer').click()
+    await main.getByText('Connected. Allowed to run checks for example/project.').waitFor()
+    assert.equal((await state()).workers.length,1)
+    assert.equal((await (await api('status')).json()).allowed.worker,null)
+    assert.equal((await state()).worker.id,otherId)
+    console.log('Two workers passed enrollment, permission isolation, maintenance, restart and independent removal.')
+  }
   await button(main,'Remove computer').click()
   await button(main,'Confirm removal').click()
   await button(main,'Add computer').waitFor()

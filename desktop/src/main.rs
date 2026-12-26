@@ -336,7 +336,9 @@ impl Setup {
                     "Verify this Mac first."
                 );
                 ensure!(
-                    !dir.join("project.json").exists() && !dir.join("manager-link.json").exists(),
+                    !dir.join("project.json").exists()
+                        && !dir.join("manager-link.json").exists()
+                        && !dir.join("paired-workers").exists(),
                     "This Mac is already a manager."
                 );
                 self.stop();

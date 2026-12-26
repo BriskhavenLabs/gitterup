@@ -127,7 +127,9 @@ async fn enroll(root: &Path, request: Join) -> Result<String> {
     );
     let file = root.join("worker-link.json");
     ensure!(
-        !file.try_exists()? && !root.join("manager-link.json").try_exists()?,
+        !file.try_exists()?
+            && !root.join("manager-link.json").try_exists()?
+            && !root.join("paired-workers").try_exists()?,
         "This computer is already connected."
     );
     let address = match request.address {
@@ -198,7 +200,7 @@ struct Pending {
 #[derive(Default)]
 struct State {
     pending: Option<Pending>,
-    worker: Option<Link>,
+    workers: Vec<(PathBuf, Link)>,
     message: Option<String>,
 }
 #[derive(Clone, Default)]
@@ -224,17 +226,82 @@ impl Computers {
         published: Option<SocketAddrV4>,
     ) -> Self {
         Self {
-            root,
+            root: root.clone(),
             published,
             state: Arc::new(Mutex::new(State {
-                worker,
+                workers: worker.into_iter().map(|w| (root.clone(), w)).collect(),
                 ..Default::default()
             })),
         }
     }
-    /// Return a snapshot of the paired computer if present.
+    /// Reopen the original pairing and additional native listeners under root.
+    /// Return the registry, or fail if a saved identity cannot be restored.
+    pub(crate) async fn restore(root: PathBuf, published: Option<SocketAddrV4>) -> Result<Self> {
+        let extra = root.join("paired-workers");
+        let mut dirs = vec![];
+        if extra.try_exists()? {
+            ensure!(!extra.is_symlink(), "Unexpected pairing folder");
+            for entry in std::fs::read_dir(&extra)? {
+                let entry = entry?;
+                ensure!(
+                    entry.file_type()?.is_dir(),
+                    "Unexpected item in pairing folder"
+                );
+                if !entry.path().join("manager-link.json").try_exists()? {
+                    continue;
+                }
+                ensure!(
+                    published.is_none(),
+                    "Additional computers need a native manager"
+                );
+                let id = Uuid::parse_str(&entry.file_name().to_string_lossy())?;
+                dirs.push((id, entry.path()));
+            }
+            dirs.sort();
+        }
+        let original = Link::open(&root, published).await?;
+        let registry = Self::new(root, original, published);
+        for (id, dir) in dirs {
+            let worker = Link::open(&dir, None)
+                .await?
+                .context("Missing saved pairing")?;
+            ensure!(
+                worker.id == id && registry.find(id).is_none(),
+                "Saved pairing identity mismatch"
+            );
+            registry.state.lock().unwrap().workers.push((dir, worker));
+        }
+        Ok(registry)
+    }
+    /// Return all saved workers in display order, including offline computers.
+    pub(crate) fn workers(&self) -> Vec<Link> {
+        self.state
+            .lock()
+            .unwrap()
+            .workers
+            .iter()
+            .map(|(_, w)| w.clone())
+            .collect()
+    }
+    /// Look up an exact pairing. Return None after removal, without falling back.
+    pub(crate) fn find(&self, id: Uuid) -> Option<Link> {
+        self.state
+            .lock()
+            .unwrap()
+            .workers
+            .iter()
+            .find(|(_, w)| w.id == id)
+            .map(|(_, w)| w.clone())
+    }
+    /// Return the first pairing for display on projects without a selection.
+    #[cfg(test)]
     pub(crate) fn worker(&self) -> Option<Link> {
-        self.state.lock().unwrap().worker.clone()
+        self.state
+            .lock()
+            .unwrap()
+            .workers
+            .first()
+            .map(|(_, w)| w.clone())
     }
     /// Return invitation details only for the authenticated local dashboard.
     pub(crate) fn status(&self) -> Value {
@@ -280,10 +347,8 @@ impl Computers {
         };
         let mut state = self.state.lock().unwrap();
         ensure!(
-            state.pending.is_none()
-                && state.worker.is_none()
-                && !self.root.join("manager-link.json").try_exists()?,
-            "A computer is already paired or waiting."
+            state.pending.is_none() && (self.published.is_none() || state.workers.is_empty()),
+            "An invitation is open or the published port is already paired."
         );
         let deadline = Instant::now() + lifetime;
         let code = format!("{:08}", OsRng.gen_range(0..100_000_000u32));
@@ -383,12 +448,32 @@ impl Computers {
                 peer: hello.certificate,
             };
             identity.server()?;
-            let file = self.root.join("manager-link.json");
+            let dir = if self.root.join("manager-link.json").try_exists()? {
+                ensure!(
+                    self.published.is_none(),
+                    "The published port is already paired."
+                );
+                let extra = self.root.join("paired-workers");
+                std::fs::create_dir_all(&extra)?;
+                ensure!(!extra.is_symlink(), "Unexpected pairing folder");
+                let dir = extra.join(identity.id.to_string());
+                std::fs::create_dir(&dir)?;
+                dir
+            } else {
+                self.root.clone()
+            };
+            let file = dir.join("manager-link.json");
             create(&file, &serde_json::to_vec(&identity)?)?;
-            let worker = Link::open(&self.root, self.published)
-                .await?
-                .context("Missing computer identity")?;
-            self.state.lock().unwrap().worker = Some(worker);
+            let worker = match Link::open(&dir, self.published).await {
+                Ok(Some(w)) => w,
+                result => {
+                    std::fs::remove_file(file)?;
+                    return Err(result
+                        .err()
+                        .unwrap_or_else(|| anyhow!("Missing computer identity")));
+                }
+            };
+            self.state.lock().unwrap().workers.push((dir, worker));
             send(&mut stream, &seal(&cipher, 2, &welcome)?).await?;
             return Ok(());
         }
@@ -428,14 +513,19 @@ impl Computers {
     /// Revoke the named identity while idle. The caller must serialize with job reservations.
     pub(crate) fn remove(&self, id: Uuid) -> Result<()> {
         let mut state = self.state.lock().unwrap();
-        let worker = state
-            .worker
-            .as_ref()
-            .filter(|w| w.id == id)
+        let index = state
+            .workers
+            .iter()
+            .position(|(_, worker)| worker.id == id)
             .context("Check the selected computer.")?;
-        std::fs::remove_file(self.root.join("manager-link.json"))?;
+        let (dir, worker) = &state.workers[index];
+        std::fs::remove_file(dir.join("manager-link.json"))?;
         worker.stop();
-        state.worker = None;
+        if dir != &self.root {
+            let _ = std::fs::remove_dir(dir);
+            let _ = std::fs::remove_dir(self.root.join("paired-workers"));
+        }
+        state.workers.remove(index);
         Ok(())
     }
 }
@@ -481,6 +571,48 @@ mod tests {
         .await
         .unwrap();
     }
+    #[test]
+    fn two_projects_reserve_only_their_own_worker_and_can_run_together() {
+        use crate::{Scenario, Target, placement::Allowed};
+        let a = crate::tests::fixture();
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        for id in [first, second] {
+            a.computers
+                .state
+                .lock()
+                .unwrap()
+                .workers
+                .push((PathBuf::new(), Link::reported(id, true, 30, false)));
+        }
+        let mut b = a.clone();
+        b.project = "other/project".into();
+        let choice = |id| Allowed {
+            local: false,
+            worker: Some(id),
+        };
+        a.set_allowed(choice(first)).unwrap();
+        assert!(b.start(Scenario::Check, true).is_err());
+        b.set_allowed(choice(second)).unwrap();
+        assert!(
+            a.reserve(Scenario::Project, Target::Worker(second), None)
+                .is_err()
+        );
+        assert!(
+            b.reserve(Scenario::Project, Target::Worker(first), None)
+                .is_err()
+        );
+        let (j, _) = a.start(Scenario::Check, true).unwrap();
+        let (other, _) = b.start(Scenario::Check, true).unwrap();
+        assert_eq!(j.worker_id, Some(first));
+        assert_eq!(other.worker_id, Some(second));
+        assert_eq!(a.occupancy().unwrap().len(), 2);
+        assert!(a.set_allowed(choice(second)).is_err());
+        assert!(a.start(Scenario::Check, true).is_err());
+        assert!(b.start(Scenario::Check, true).is_err());
+        assert_eq!(b.allowed().unwrap(), choice(second));
+    }
+
     #[tokio::test]
     async fn pairing_needs_confirmation_and_can_be_revoked() {
         let (dir, c, addr, code) = trial(LIFETIME).await;

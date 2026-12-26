@@ -128,8 +128,9 @@ impl Manager {
         let either = matches!(target, Target::Either(_));
         let (worker, computer) = if !matches!(target, Target::Local) {
             let w = self
-                .computers
-                .worker()
+                .allowed()?
+                .worker
+                .and_then(|id| self.computers.find(id))
                 .filter(|w| w.online())
                 .context("Connect the selected computer first")?;
             if let Target::Either(id) = target {
@@ -213,10 +214,7 @@ impl Manager {
         }
         if !w.either
             && let Some(id) = w.worker
-            && !self
-                .computers
-                .worker()
-                .is_some_and(|x| x.id == id && x.online())
+            && !self.computers.find(id).is_some_and(|x| x.online())
         {
             return self.report_scan(
                 w.version,
@@ -232,10 +230,9 @@ impl Manager {
             w.worker.is_some()
         };
         if remote {
-            let capacity = self
-                .computers
-                .worker()
-                .filter(|x| Some(x.id) == w.worker)
+            let capacity = w
+                .worker
+                .and_then(|id| self.computers.find(id))
                 .and_then(|x| x.capacity());
             if !capacity.is_some_and(|c| c.available()) {
                 return self.report_scan(w.version,Some("Waiting for the paired computer. Check that it is idle and has four cores and 15 GiB free on the build drive."));
@@ -324,12 +321,7 @@ impl Manager {
         };
         if w.either {
             ensure!(
-                !self.manager_only
-                    && w.worker.is_some()
-                    && self
-                        .computers
-                        .worker()
-                        .is_some_and(|p| Some(p.id) == w.worker),
+                !self.manager_only && w.worker.and_then(|id| self.computers.find(id)).is_some(),
                 "The paired computer changed. Review your choice."
             );
         }

@@ -20,14 +20,18 @@ pub(crate) enum Action {
 }
 
 impl Summary {
+    fn computers(&self) -> &[super::Worker] {
+        self.workers.as_deref().unwrap_or(self.worker.as_slice())
+    }
+
     fn label(&self, id: &str) -> Result<String> {
         if id == "local" && !self.manager_only {
             return Ok("This computer".into());
         }
         let worker = self
-            .worker
-            .as_ref()
-            .filter(|w| w.id == id && uuid::Uuid::parse_str(id).is_ok())
+            .computers()
+            .iter()
+            .find(|w| w.id == id && uuid::Uuid::parse_str(id).is_ok())
             .context("Unknown computer. Use the exact ID from machines list.")?;
         Ok(text(&worker.name))
     }
@@ -49,8 +53,9 @@ impl Summary {
             return Ok(true);
         }
         Ok(self
-            .worker
-            .as_ref()
+            .computers()
+            .iter()
+            .find(|w| w.id == id)
             .is_some_and(|w| w.online && w.capacity.as_ref().is_some_and(|c| !c.busy)))
     }
 }
@@ -67,14 +72,15 @@ pub(crate) async fn run(root: &Path, selected: Option<&str>, action: Action) -> 
             if !state.manager_only {
                 println!("local · This computer · {}", state.computer("local", None));
             }
-            if let Some(w) = &state.worker {
+            for w in state.computers() {
                 println!(
                     "{} · {} · {}",
                     text(&w.id),
                     text(&w.name),
                     state.computer(&w.id, Some(w))
                 );
-            } else if state.manager_only {
+            }
+            if state.computers().is_empty() && state.manager_only {
                 println!("No build computers connected.")
             }
             return Ok(());

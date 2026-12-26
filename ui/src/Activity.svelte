@@ -17,7 +17,8 @@
   const showing=$derived(items.filter(p=>p.name.toLowerCase().includes(search.trim().toLowerCase()) &&
     (filter==='All'||(filter==='Needs attention'&&attention(p))||(filter==='Active'&&active(p))||(filter==='Waiting'&&p.waiting))))
   function computer(id:string|null){
-    return id?(id===data.worker?.id?data.worker.name:'Previous computer'):'This computer'
+    if(!id)return 'This computer'
+    return data.workers?.find(w=>w.id===id)?.name??(id===data.worker?.id?data.worker.name:'Previous computer')
   }
 </script>
 

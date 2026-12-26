@@ -19,6 +19,7 @@ struct Summary {
     paused: Vec<String>,
     reserved: Option<Vec<String>>,
     worker: Option<Worker>,
+    workers: Option<Vec<Worker>>,
     watch: Option<Watch>,
     last_scan: Option<u64>,
     waiting: Option<serde::de::IgnoredAny>,

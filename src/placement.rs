@@ -55,6 +55,15 @@ impl Manager {
         );
         if let Some(id) = choice.worker {
             self.paired(id)?;
+            if choice.worker != previous.worker {
+                ensure!(
+                    !self
+                        .jobs()?
+                        .iter()
+                        .any(|j| j.worker_id.is_some() && j.cleanup != "clean"),
+                    "Finish the current remote check and cleanup before switching computers."
+                );
+            }
         }
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
@@ -97,9 +106,7 @@ impl Manager {
     pub(crate) fn require_target(&self, target: &Target) -> Result<()> {
         match target {
             Target::Local => self.require_allowed(true, None),
-            Target::Paired => {
-                self.require_allowed(false, self.computers.worker().map(|worker| worker.id))
-            }
+            Target::Paired => self.require_allowed(false, self.allowed()?.worker),
             Target::Worker(id) => self.require_allowed(false, Some(*id)),
             Target::Either(id) => self.require_allowed(true, Some(*id)),
         }
