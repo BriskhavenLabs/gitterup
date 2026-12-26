@@ -9,6 +9,8 @@
 #include <string.h>
 #include <unistd.h>
 
+const char *build_sample(void);
+
 static int standard_user(void) {
     uuid_t user, administrators;
     int member = 1;
@@ -43,8 +45,8 @@ static int workspace(void) {
 int main(void) {
     umask(077);
     signal(SIGPIPE, SIG_IGN);
-    alarm(90);
-    const char *message = !standard_user() ? "user" : !workspace() ? "disk" : "okay";
+    alarm(105);
+    const char *message = !standard_user() ? "user" : !workspace() ? "disk" : build_sample();
     struct sockaddr_vm host = {
         .svm_len = sizeof(host), .svm_family = AF_VSOCK,
         .svm_port = 5789, .svm_cid = VMADDR_CID_HOST
@@ -55,7 +57,7 @@ int main(void) {
         int sent = !connect(fd, (struct sockaddr *)&host, sizeof(host)) &&
                    write(fd, message, 4) == 4;
         close(fd);
-        if (sent) return strcmp(message, "okay") != 0;
+        if (sent) return strcmp(message, "made") && strcmp(message, "none");
         sleep(2);
     }
     return 1;

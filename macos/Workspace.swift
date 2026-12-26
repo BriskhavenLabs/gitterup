@@ -6,6 +6,7 @@ import Virtualization
 
 struct WorkspaceReply {
   private var bytes: [UInt8] = []
+  var requireBuild = false
 
   /// Poll the connected descriptor without waiting. Return true for a complete
   /// success reply, false while pending, and throw on errors or invalid data.
@@ -21,7 +22,13 @@ struct WorkspaceReply {
       return false
     }
     switch String(decoding: bytes, as: UTF8.self) {
-    case "okay": return true
+    case "made": return true
+    case "none", "okay":
+      if requireBuild {
+        throw Failure("Use the current probe and install Apple Command Line Tools inside the setup guest.")
+      }
+      return true
+    case "fail": throw Failure("The guest could not compile or run the sample.")
     case "user": throw Failure("Check that the workspace account is a standard user.")
     case "disk": throw Failure("The guest could not create and remove a temporary workspace.")
     default: throw Failure("Invalid workspace reply.")
@@ -44,9 +51,10 @@ private final class Receiver: NSObject, @preconcurrency VZVirtioSocketListenerDe
 }
 
 /// Listen for one fixed status on this running guest's virtual socket. Returns
-/// after a successful workspace check. Throws on timeout, stop or invalid reply.
+/// after a successful workspace check and, if requireBuild is true, a sample
+/// build. Throws on timeout, stop, failed checks or invalid reply.
 @MainActor
-func verifyWorkspace(_ guest: VZVirtualMachine) async throws {
+func verifyWorkspace(_ guest: VZVirtualMachine, requireBuild: Bool) async throws {
   guard let device = guest.socketDevices.first as? VZVirtioSocketDevice else {
     throw Failure("Guest communication is unavailable.")
   }
@@ -59,6 +67,7 @@ func verifyWorkspace(_ guest: VZVirtualMachine) async throws {
     receiver.peer?.close()
   }
   var reply = WorkspaceReply()
+  reply.requireBuild = requireBuild
   #if GUEST_LAB_TEST
     let timeout = 45
   #else

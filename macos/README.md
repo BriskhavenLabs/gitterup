@@ -63,13 +63,29 @@ The optional `python3 macos/verify-setup.py "$lab"` test creates an isolated scr
 
 This optional lab check tests a small temporary workspace before any project runs. It needs a person at the Mac. Create a local administrator and a separate **Standard** user inside the setup guest. Use new local accounts with no personal data. No GitHub login is required.
 
-1. Review `macos/guest/Install.command` and `macos/guest/probe.c` before building the helper. Keep `target/guest-tools.iso` beside the executable. The local signature checks file integrity only.
+1. Review `macos/guest/Install.command`, `macos/guest/probe.c` and `macos/guest/build.c` before building the helper. Keep `target/guest-tools.iso` beside the executable. The local signature checks file integrity only.
 2. Use `target/guest-lab setup-tools "$lab"` in place of `setup` to attach the read-only **GitterUpLab** disk. The disk contains only the installer and probe. No host folder is shared.
 3. Inside the guest, open **Install.command** from that disk as the guest administrator. Enter the standard account’s short name. Confirm only inside the guest. The installer adds a startup check under that account in the setup copy. It refuses to replace an existing installation. If the guest blocks installation, stop and review the problem.
 4. Shut down from the guest’s Apple menu. On the host run `target/guest-lab verify "$lab"`. This starts a fresh copy with a private virtual socket and no network or setup disk. Allow two minutes for the reply.
 5. A successful reply means the guest reports that its startup account is a non-administrator and it created, wrote, read and removed a temporary workspace. If the account check fails, review the standard account in the setup copy. If there is no reply, check installation and startup there before retrying. The host stops and removes the disposable copy even on a timeout. Follow the recovery instructions below for an interrupted cleanup.
 
-The startup program sends a fixed four-byte status and accepts no instructions. The host rejects extra bytes, early disconnects and unknown statuses. This is a guest self-report. It cannot authorize project execution or establish image integrity. Compiler availability, actual account setup and a successful reply from an installed guest require separate verification.
+The startup program sends a fixed four-byte status and accepts no instructions. The host rejects extra bytes, early disconnects and unknown statuses. This is a guest self-report. It cannot authorize project execution or establish image integrity. Actual account setup and a successful reply from an installed guest require separate verification.
+
+## Verify a native sample build
+
+When Apple Command Line Tools are installed in the setup guest, the current startup check also compiles a fixed C program and verifies that it exits with the expected value. This runs at startup even when you request only workspace verification. The compiler and software development kit must be under `/Library/Developer/CommandLineTools` in the guest. The lab does not install them, enable networking or transfer host tools into the guest.
+
+After a clean guest shutdown, run `target/guest-lab verify-build "$lab"` twice. Each attempt must report a successful build and removal of the disposable copy. The host rejects an older workspace-only reply, missing tools, compilation or execution failure, and any response with extra bytes. A timeout also fails. Check the guest setup before retrying. This fixed program uses no repository code, credentials or input supplied over the socket.
+
+To check just the compiler path on a lab Mac with Command Line Tools, run these commands from the repository root. The test compiles and runs the sample twice with fresh temporary directories. It also checks a missing executable and an unexpected exit code. It never installs or runs the guest startup service.
+
+```sh
+mkdir -p target
+xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=14 -Wall -Wextra -Werror macos/test-build.c -o target/test-build
+target/test-build
+```
+
+A passing host test leaves guest execution unverified.
 
 The hidden `verify-setup.py` test checks the parser with local socket pairs, boots a real disposable guest with no probe, expects a timeout, checks removal and starts a hidden setup copy with the tools disk attached. It uses a shorter timeout and never accepts guest terms.
 

@@ -55,6 +55,7 @@ def _exercise(base, scratch):
         raise RuntimeError("Setup replaced the existing copy")
     run("trial-prepared", reject=True)
     run("verify", reject=True)
+    run("verify-build", reject=True)
     # Simulate a shutdown receipt only on the never-started test fixture.
     # The interactive shutdown delegate requires a separate hands-on test.
     print("Testing clone selection with a simulated shutdown record.")
@@ -62,7 +63,7 @@ def _exercise(base, scratch):
     marker.write_bytes(machine_id)
     marker.chmod(0o600)
     ready = _identity(setup)
-    run("verify", reject=True, expected="No workspace reply")
+    run("verify-build", reject=True, expected="No workspace reply")
     if list(scratch.glob("trial-*")) or (scratch / ".guest-lab-trial.json").exists():
         raise RuntimeError("Unverified guest was not removed")
     run("trial-prepared")

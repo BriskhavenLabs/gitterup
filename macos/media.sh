@@ -7,7 +7,7 @@ mkdir -p target
 stage=$(mktemp -d target/probe.XXXXXXXX)
 trap 'rm -rf "$stage"' EXIT
 mkdir "$stage/tools"
-xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=14 -Wall -Wextra -Werror macos/guest/probe.c -o "$stage/tools/probe"
+xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=14 -Wall -Wextra -Werror macos/guest/probe.c macos/guest/build.c -o "$stage/tools/probe"
 codesign --force -s - "$stage/tools/probe"
 codesign --verify --strict "$stage/tools/probe"
 install -m 755 macos/guest/Install.command "$stage/tools/"

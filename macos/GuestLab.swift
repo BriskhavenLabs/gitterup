@@ -196,7 +196,7 @@ private func unfinished(_ root: URL) throws -> [String] {
 }
 
 @MainActor
-private func trial(_ root: URL, prepared: Bool = false, verify: Bool = false) async throws {
+private func trial(_ root: URL, prepared: Bool = false, verify: Bool = false, requireBuild: Bool = false) async throws {
   try checkSpace(root, 24)
   let source = try prepared ? preparedSource(root) : root.appendingPathComponent("base")
   let folder = try disposableCopy(root, base: source)
@@ -211,7 +211,7 @@ private func trial(_ root: URL, prepared: Bool = false, verify: Bool = false) as
   print("The isolated guest started. Checking for an early exit.")
   do {
     if verify {
-      try await verifyWorkspace(guest)
+      try await verifyWorkspace(guest, requireBuild: requireBuild)
     } else {
       try await Task.sleep(for: .seconds(45))
     }
@@ -228,6 +228,10 @@ private func trial(_ root: URL, prepared: Bool = false, verify: Bool = false) as
   try removeTrial(root: root, recovering: false)
   guard try unfinished(root).isEmpty else { throw Failure("Check the lab for a remaining trial.") }
   if verify {
+    if requireBuild {
+      print("Guest reported a successful native sample build and execution. Disposable copy removed.")
+      return
+    }
     print("Guest reported a standard account and working temporary storage. Disposable copy removed.")
     return
   }
@@ -272,7 +276,7 @@ private struct GuestLab {
       #endif
       guard args.count == 3 else {
         throw Failure(
-          "Use guest-lab probe, download, install, prepare, setup, setup-tools, trial-prepared, verify, recover or trial followed by the lab directory."
+          "Use guest-lab probe, download, install, prepare, setup, setup-tools, trial-prepared, verify, verify-build, recover or trial followed by the lab directory."
         )
       }
       guard VZVirtualMachine.isSupported else { throw Failure("Virtualization is unavailable.") }
@@ -290,7 +294,7 @@ private struct GuestLab {
         throw Failure(
           "A previous installation is unfinished. Inspect the staging folder before trying again.")
       }
-      if ["trial", "trial-prepared", "verify", "recover"].contains(args[1]) {
+      if ["trial", "trial-prepared", "verify", "verify-build", "recover"].contains(args[1]) {
         if try removeTrial(root: root, recovering: true) {
           print("Recovered an interrupted disposable guest.")
         }
@@ -303,6 +307,7 @@ private struct GuestLab {
       case "setup": try openSetup(root)
       case "setup-tools": try openSetup(root, tools: true)
       case "verify": try await trial(root, prepared: true, verify: true)
+      case "verify-build": try await trial(root, prepared: true, verify: true, requireBuild: true)
       case "trial-prepared": try await trial(root, prepared: true)
       case "recover": print("No remaining trial guests.")
       case "trial": try await trial(root)

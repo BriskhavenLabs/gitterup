@@ -16,7 +16,8 @@ if [[ ! $account =~ ^[a-z][a-z0-9_]{0,30}$ ]] ||
   echo "Choose a local standard account. Do not use your administrator account."
   exit 1
 fi
-echo "At boot this user will test a temporary folder and send a status to the Mac running the guest."
+echo "At boot this user will test a temporary folder and, if Apple Command Line Tools"
+echo "are installed, compile and run a fixed C sample. Only a status goes to the host."
 read -r -p 'Install the check inside this guest? [y/N] ' reply
 [[ $reply == y || $reply == Y ]] || exit 1
 directory="/Library/Application Support/GitterUpLab"

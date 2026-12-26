@@ -5,9 +5,12 @@ import Foundation
 /// Check framing with local socket pairs and no guest. Returns on success.
 /// Throws if data is accepted early, a wrong status succeeds or local I/O fails.
 func testWorkspaceReplies() throws {
-  for (message, expected) in [
-    ("okay", ""), ("user", "standard user"), ("disk", "temporary workspace"),
-    ("ok", "Invalid"), ("", "Invalid"), ("okay!", "Invalid"), ("nope", "Invalid"),
+  for (message, expected, requireBuild) in [
+    ("okay", "", false), ("none", "", false), ("made", "", false), ("made", "", true),
+    ("user", "standard user", true), ("disk", "temporary workspace", true),
+    ("okay", "Command Line Tools", true), ("none", "Command Line Tools", true),
+    ("fail", "compile or run", true), ("fail", "compile or run", false),
+    ("ok", "Invalid", false), ("", "Invalid", true), ("made!", "Invalid", true), ("nope", "Invalid", true),
   ] {
     var pair = [Int32](repeating: -1, count: 2)
     guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else {
@@ -18,6 +21,7 @@ func testWorkspaceReplies() throws {
       close(pair[1])
     }
     var reply = WorkspaceReply()
+    reply.requireBuild = requireBuild
     var accepted = false
     do {
       if try reply.poll(pair[0]) { throw Failure("Accepted an empty socket.") }
