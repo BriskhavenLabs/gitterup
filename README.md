@@ -8,6 +8,12 @@ The first working path is a **private machine check** on an Apple Silicon Mac. I
 
 This is an early developer build. The Mac app includes the manager. Pair one additional Apple Silicon Mac or [Ubuntu worker](LINUX.md). For a dedicated manager, see [Docker Compose](COMPOSE.md).
 
+### Install a local preview on an Apple Silicon Mac
+
+If you built the preview below, open the disk image, drag **GitterUp** to **Applications**, eject the disk and open the installed app. If a copy already exists, review [Update a Mac](#update-a-mac) first. The same app can run your first computer or join a second one.
+
+This local development build uses an ad hoc signature. It has no Apple notarization. If macOS blocks a downloaded copy, leave its protections enabled and build locally from reviewed source. No public installer is available yet.
+
 ## Use a Mac just for the dashboard
 
 On a new installation, choose **Advanced setup** → **Manage other computers only**. You can also choose this after a hardware check fails. This skips the Linux download and leaves builds to a separate worker. Connect GitHub and choose **Start at login and open**. In the dashboard, choose **Add computer** and pair an [Apple Silicon Mac](#try-a-second-mac) or [Ubuntu worker](LINUX.md). The manager remembers this choice at login. The installer leaves existing login services unchanged.
@@ -175,6 +181,18 @@ On success the test removes its temporary profiles. On failure it prints the loc
 - If cleanup is incomplete, inspect the job result, GitHub runner registration and Lima inventory before retrying recovery. Leave unrelated workers and templates alone. Do not use this build for unattended production deployments.
 
 ## macOS desktop preview
+
+### Build the disk image
+
+On an Apple Silicon Mac with a graphical login, the source prerequisites above and Apple command line tools, run this from the project root.
+
+```sh
+bash desktop/package-macos.sh
+```
+
+The script installs the locked JavaScript dependencies, builds the manager and app, and opens a temporary app window to check reconnection. It mounts the disk image read-only, copies the app to a temporary folder, ejects the image and tests the copy. It leaves existing installations alone. The last line gives the image path. In that folder run `shasum -a 256 -c GitterUp-preview-arm64.dmg.sha256` to check the file against the saved checksum.
+
+### Build only the app
 
 After building the release manager and interface above, run `npm ci` and `npm run build` in `desktop/`. This produces a development application in the Tauri release bundle directory. For a local development build, sign your copy of the bundle before running it. This preview has no public installer or distributed signing identity.
 

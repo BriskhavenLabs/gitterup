@@ -1,7 +1,7 @@
 /**
  * Run the built Mac window against temporary loopback pages in an isolated
- * home folder. Check that a new port or session reloads the dashboard in the
- * same process. No real GitHub credentials, manager or login service needed.
+ * home folder. An optional argument selects a local app bundle.
+ * Check that a new port or session reloads the same window. No real GitHub credentials, manager or login service needed.
  * Exits nonzero on a missing bundle, early exit or missed page load.
  */
 import assert from 'node:assert/strict'
@@ -15,6 +15,8 @@ import {join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
 
 assert.equal(process.platform,'darwin')
+assert.ok(process.argv.length<=3,'Expected at most one app path')
+const app=process.argv[2]||'target/release/bundle/macos/GitterUp.app'
 const home=await mkdtemp(join(tmpdir(),'gu-reconnect-'))
 const data=join(home,'Library','Application Support','gitterup')
 const servers=[]
@@ -43,7 +45,7 @@ try{
     await rename(join(data,'next'),join(data,'dashboard.url'))
     if(!child){
       const env={HOME:home,CFFIXED_USER_HOME:home,PATH:'/usr/bin:/bin',TMPDIR:tmpdir()}
-      child=spawn('target/release/bundle/macos/GitterUp.app/Contents/MacOS/gitterup-desktop',[],{env,stdio:'ignore'})
+      child=spawn(join(app,'Contents','MacOS','gitterup-desktop'),[],{env,stdio:'ignore'})
     }
     for(let i=0;i<100&&!ready;i++){
       assert.equal(child.exitCode,null)
