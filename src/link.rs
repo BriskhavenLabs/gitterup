@@ -242,10 +242,7 @@ impl Capacity {
             cores: std::thread::available_parallelism()
                 .map(usize::from)
                 .unwrap_or_default(),
-            free_gib: dirs::home_dir()
-                .and_then(|p| fs2::available_space(p).ok())
-                .unwrap_or_default()
-                / (1024 * 1024 * 1024),
+            free_gib: crate::machine::free_gib().unwrap_or_default(),
             busy,
         }
     }
@@ -632,6 +629,135 @@ mod tests {
         drop(m);
         assert!(task.await.unwrap().is_err());
     }
+    #[tokio::test]
+    async fn cleanup_survives_read_only_storage() {
+        storage_failure(None).await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "requires the dedicated memory drive in tests/storage-pressure.sh"]
+    async fn cleanup_survives_full_storage() {
+        let path = std::path::Path::new("/trial");
+        assert!(
+            std::fs::read_to_string("/proc/self/mountinfo")
+                .unwrap()
+                .lines()
+                .any(|line| line.split_whitespace().nth(4) == Some("/trial")
+                    && line.contains(" - tmpfs "))
+        );
+        assert_eq!(fs2::total_space(path).unwrap(), 8 * 1024 * 1024);
+        assert_eq!(crate::machine::storage_dir().unwrap(), path);
+        assert_eq!(crate::machine::free_gib().unwrap(), 0);
+        assert!(!Capacity::current(false).available());
+        let dir = path.join(Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        storage_failure(Some(&dir)).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    async fn storage_failure(dir: Option<&std::path::Path>) {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let mut manager = crate::tests::fixture();
+        manager.serving = true;
+        if let Some(root) = dir {
+            manager.db = crate::database(&root.join("jobs.sqlite")).unwrap();
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        manager
+            .gh
+            .use_test_server(listener.local_addr().unwrap().port());
+        let (tx, mut rx) = mpsc::channel(1);
+        let worker = Link {
+            listener: None,
+            capacity: Default::default(),
+            id: Uuid::new_v4(),
+            name: "Example".into(),
+            channel: Arc::new(Mutex::new(Some(tx))),
+        };
+        manager.computers = pairing::Computers::new(Default::default(), Some(worker), None);
+        let (mut job, _) = manager.start(crate::Scenario::Project, true).unwrap();
+        job.result = Some("success".into());
+        let name = job.name.clone();
+        let count = Arc::new(AtomicUsize::new(0));
+        let deleted = count.clone();
+        let routes = axum::Router::new()
+            .route(
+                "/actions/runners",
+                axum::routing::get(move || async move {
+                    axum::Json(serde_json::json!({"runners":[{"name":name,"id":7,"busy":false}]}))
+                }),
+            )
+            .route(
+                "/actions/runners/7",
+                axum::routing::delete(move || async move {
+                    deleted.fetch_add(1, Ordering::SeqCst);
+                    axum::http::StatusCode::NO_CONTENT
+                }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        if let Some(root) = dir {
+            let mut file = std::fs::File::create_new(root.join("fill")).unwrap();
+            assert_eq!(
+                file.write_all(&vec![0; 8 * 1024 * 1024])
+                    .unwrap_err()
+                    .raw_os_error(),
+                Some(28)
+            );
+            assert_eq!(fs2::available_space(root).unwrap(), 0);
+        } else {
+            manager
+                .db
+                .lock()
+                .unwrap()
+                .execute_batch("PRAGMA query_only=ON")
+                .unwrap();
+        }
+        let copy = manager.clone();
+        let mut finishing = job.clone();
+        let task = tokio::spawn(async move {
+            copy.finish(&mut finishing).await.unwrap();
+            copy.release(&finishing);
+        });
+        timeout(Duration::from_secs(5), async {
+            let (cmd, ack) = rx.recv().await.unwrap();
+            assert!(matches!(cmd,Command::Dispose(n) if n==job.name));
+            ack.send(true).unwrap();
+            while !manager.active.lock().unwrap()[&job.worker_id].saving {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert!(manager.cancel(&job.name).is_err());
+        assert!(manager.start(crate::Scenario::Check, true).is_err());
+        assert_eq!(manager.occupancy().unwrap().len(), 1);
+        if let Some(root) = dir {
+            std::fs::remove_file(root.join("fill")).unwrap();
+        } else {
+            manager
+                .db
+                .lock()
+                .unwrap()
+                .execute_batch("PRAGMA query_only=OFF")
+                .unwrap();
+        }
+        timeout(Duration::from_secs(8), task)
+            .await
+            .unwrap()
+            .unwrap();
+        let jobs = manager.jobs().unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].cleanup, "clean");
+        assert_eq!(jobs[0].result.as_deref(), Some("success"));
+        assert!(manager.occupancy().unwrap().is_empty());
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert!(rx.try_recv().is_err());
+        server.abort();
+    }
+
     #[tokio::test]
     async fn guest_removal_does_not_free_the_slot_before_github_releases_it() {
         use tokio::sync::Notify;

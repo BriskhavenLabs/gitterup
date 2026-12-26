@@ -426,14 +426,23 @@ async fn change_image(
 fn snapshot(app: &App) -> anyhow::Result<serde_json::Value> {
     let revision = app.revision.load(Ordering::Acquire);
     let m = &app.manager;
-    let recovering = m
-        .active
-        .lock()
-        .unwrap()
-        .values()
-        .filter(|r| r.stop.is_none() && r.project_key == m.storage_key())
-        .map(|r| r.job.clone())
-        .collect::<Vec<_>>();
+    let (jobs, recovering) = {
+        let active = m.active.lock().unwrap();
+        let mut jobs = m.jobs()?;
+        let mut recovering = Vec::new();
+        for r in active.values().filter(|r| r.project_key == m.storage_key()) {
+            if r.saving {
+                if let Some(job) = jobs.iter_mut().find(|j| j.name == r.job) {
+                    job.stage = "saving".into();
+                    job.finished = None;
+                    job.cleanup = "pending".into();
+                }
+            } else if r.stop.is_none() {
+                recovering.push(r.job.clone());
+            }
+        }
+        (jobs, recovering)
+    };
     let image = if local_image(app) {
         let task = app.image_task.lock().unwrap();
         match crate::images::summary(&m.computers.root) {
@@ -446,7 +455,7 @@ fn snapshot(app: &App) -> anyhow::Result<serde_json::Value> {
     let catalog = app.projects.read().unwrap();
     let projects = catalog.iter().map(|m| &m.project).collect::<Vec<_>>();
     Ok(
-        json!({"image":image,"revision":revision,"checksDisabled":m.checks_disabled()?,"managerOnly":m.manager_only,"container":m.computers.published.is_some(),"recovering":recovering,"addOrganization":app.connections.is_some(),"desktop":app.desktop,"paused":m.paused()?,"projects":projects,"waiting":m.waiting()?,"occupancy":m.occupancy()?,"watch":m.watch()?,"pairing":m.computers.status(),"worker":m.computers.worker().map(|w|json!({"id":w.id,"name":w.name,"online":w.online(),"capacity":w.capacity()})),"project":m.project,"jobs":m.jobs()?,"platform":"Ubuntu"}),
+        json!({"image":image,"revision":revision,"checksDisabled":m.checks_disabled()?,"managerOnly":m.manager_only,"container":m.computers.published.is_some(),"recovering":recovering,"addOrganization":app.connections.is_some(),"desktop":app.desktop,"paused":m.paused()?,"projects":projects,"waiting":m.waiting()?,"occupancy":m.occupancy()?,"watch":m.watch()?,"pairing":m.computers.status(),"worker":m.computers.worker().map(|w|json!({"id":w.id,"name":w.name,"online":w.online(),"capacity":w.capacity()})),"project":m.project,"jobs":jobs,"platform":"Ubuntu"}),
     )
 }
 async fn state(

@@ -57,6 +57,42 @@ pub(crate) async fn has_base() -> Result<bool> {
     exists("gitterup-base").await
 }
 
+/// Locate Lima storage, resolving existing parent directories even before setup.
+/// Return an error for inaccessible paths, broken links or non-directories.
+pub(crate) fn storage_dir() -> Result<std::path::PathBuf> {
+    let mut path = match std::env::var_os("LIMA_HOME").filter(|p| !p.is_empty()) {
+        Some(dir) => std::env::current_dir()?.join(dir),
+        None => dirs::home_dir()
+            .context("Home directory unavailable")?
+            .join(".lima"),
+    };
+    let mut missing = Vec::new();
+    while let Err(e) = path.symlink_metadata() {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            return Err(e.into());
+        }
+        missing.push(
+            path.file_name()
+                .context("Invalid Lima storage path")?
+                .to_owned(),
+        );
+        path.pop();
+    }
+    let mut resolved = path.canonicalize()?;
+    ensure!(resolved.is_dir(), "Lima storage must be a directory");
+    resolved.extend(missing.into_iter().rev());
+    Ok(resolved)
+}
+
+/// Return whole GiB free on the build drive. Propagate storage and measurement errors.
+pub(crate) fn free_gib() -> Result<u64> {
+    let mut path = storage_dir()?;
+    while !path.try_exists()? {
+        ensure!(path.pop(), "Cannot locate the build drive");
+    }
+    Ok(fs2::available_space(path)? / (1024 * 1024 * 1024))
+}
+
 /// Check image presence and basic host requirements before attempting to clone.
 pub(crate) async fn ready(image: &str) -> Result<()> {
     ensure!(
@@ -73,10 +109,9 @@ pub(crate) async fn ready(image: &str) -> Result<()> {
             .context("Install Lima to manage build computers")?,
         "The prepared Linux image is missing"
     );
-    let free = fs2::available_space(dirs::home_dir().context("Home directory unavailable")?)?;
     ensure!(
-        free >= 15 * 1024 * 1024 * 1024,
-        "Free at least 15 GiB of disk space before starting"
+        free_gib()? >= 15,
+        "Free at least 15 GiB on the build drive before starting"
     );
     Ok(())
 }
@@ -240,10 +275,9 @@ pub(crate) async fn create_image(image: &str) -> Result<()> {
         !exists(image).await?,
         "An image already exists. It was left unchanged."
     );
-    let free = fs2::available_space(dirs::home_dir().context("Home directory unavailable")?)?;
     ensure!(
-        free >= 24 * 1024 * 1024 * 1024,
-        "Free 24 GiB before installing the image"
+        free_gib()? >= 24,
+        "Free 24 GiB on the build drive before installing the image"
     );
     eprintln!("Preparing Ubuntu for private checks…");
     let status = timeout(

@@ -200,6 +200,7 @@ impl Target {
 }
 
 struct Reservation {
+    saving: bool,
     project_key: String,
     job: String,
     stop: Option<tokio::sync::watch::Sender<bool>>,
@@ -213,6 +214,7 @@ fn computer_key(id: Option<Uuid>) -> String {
 
 #[derive(Clone)]
 struct Manager {
+    serving: bool,
     service_root: Option<PathBuf>,
     manager_only: bool,
     db: Arc<Mutex<Connection>>,
@@ -426,6 +428,7 @@ impl Manager {
         lock.insert(
             job.worker_id,
             Reservation {
+                saving: false,
                 project_key: self.storage_key(),
                 job: job.name.clone(),
                 stop: Some(tx),
@@ -448,6 +451,10 @@ impl Manager {
             .values()
             .find(|entry| entry.job == name && entry.project_key == key)
             .context("That job is no longer running in this project")?;
+        ensure!(
+            !reservation.saving,
+            "The check has ended and its result is being saved"
+        );
         reservation
             .stop
             .as_ref()
@@ -664,14 +671,17 @@ impl Manager {
     async fn finish(&self, job: &mut Job) -> Result<()> {
         job.finished = None;
         job.cleanup = "pending".into();
-        self.step(job, "cleaning")?;
+        // A failed progress write must never strand a guest or its registration.
+        if let Err(e) = self.step(job, "cleaning") {
+            eprintln!("Could not save cleanup progress: {e}");
+        }
         // The guest and the GitHub registration have separate lifetimes.
         // Keep the slot reserved until both operations have completed.
         let registration = job.clone();
         let dispose = async {
             let removed = self.dispose_guest(job).await?;
-            if removed {
-                self.step(job, "releasing")?;
+            if removed && let Err(e) = self.step(job, "releasing") {
+                eprintln!("Could not save cleanup progress: {e}");
             }
             Ok::<_, anyhow::Error>(removed)
         };
@@ -692,7 +702,26 @@ impl Manager {
             }
         }
         job.finished = Some(now());
-        self.save(job)?;
+        // Retry only the final write. Keep the slot until the result is durable.
+        while let Err(error) = self.save(job) {
+            if !self.serving {
+                return Err(error.context("Could not save the result. Check disk space and write access, then run recovery."));
+            }
+            {
+                let mut active = self.active.lock().unwrap();
+                let Some(entry) = active
+                    .get_mut(&job.worker_id)
+                    .filter(|r| r.job == job.name && r.project_key == self.storage_key())
+                else {
+                    return Err(error);
+                };
+                if !entry.saving {
+                    eprintln!("Could not save the result, retrying: {error}");
+                }
+                entry.saving = true;
+            }
+            sleep(Duration::from_secs(3)).await;
+        }
         Ok(())
     }
     async fn drive(&self, mut j: Job, stop: tokio::sync::watch::Receiver<bool>) -> Result<Job> {
@@ -839,6 +868,7 @@ impl Manager {
         active.insert(
             job.worker_id,
             Reservation {
+                saving: false,
                 job: job.name.clone(),
                 project_key: self.storage_key(),
                 stop: None,
@@ -1008,6 +1038,7 @@ async fn main() -> Result<()> {
         None
     };
     let m = Manager {
+        serving: matches!(opts.command, Action::Serve { .. }),
         service_root: matches!(opts.command, Action::Serve { desktop: true, .. })
             .then(|| root.clone()),
         manager_only: published.is_some()
@@ -1098,6 +1129,7 @@ mod tests {
     /// Create an isolated, in-memory manager for tests. Panics if the test database cannot open.
     pub(super) fn fixture() -> Manager {
         Manager {
+            serving: false,
             service_root: None,
             manager_only: false,
             computers: Default::default(),

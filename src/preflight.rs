@@ -43,7 +43,7 @@ impl Report {
             Some("Choose a computer with at least four processor cores and 8 GiB of memory.")
         } else if self.free < if self.template { 15 } else { 24 } {
             Some(
-                "Free up disk space and check again. Allow 24 GiB for setup and 15 GiB for later checks.",
+                "Free space on the build drive and check again. Allow 24 GiB for setup and 15 GiB for later checks.",
             )
         } else if !self.lima && !self.brew {
             Some("Install Lima to run Linux on this Mac, then check again.")
@@ -96,7 +96,6 @@ async fn available(tool: &str) -> bool {
 }
 
 async fn inspect() -> Result<Report> {
-    let home = dirs::home_dir().context("Cannot locate the home folder")?;
     let lima = available("limactl").await;
     let linux = cfg!(all(
         target_os = "linux",
@@ -132,7 +131,7 @@ async fn inspect() -> Result<Report> {
         },
         cores,
         memory,
-        free: fs2::available_space(&home)? / GIB,
+        free: machine::free_gib()?,
         virtualization,
         firmware: linux
             && Path::new("/usr/lib/ipxe/qemu/efi-virtio.rom").is_file()
@@ -155,12 +154,7 @@ async fn inspect() -> Result<Report> {
         template: lima && machine::has_base().await?,
         issue: None,
     };
-    let path = std::env::var_os("LIMA_HOME")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| home.join(".lima"));
-    let resolved = path
-        .canonicalize()
-        .unwrap_or_else(|_| home.canonicalize().unwrap_or(home).join(".lima"));
+    let resolved = machine::storage_dir()?;
     report.issue = report.issue().map(String::from);
     if report.issue.is_none() && !fits_socket(&resolved) {
         report.issue=Some("The folder path for Lima is too long for a socket. Use a shorter home folder or Lima directory and retry.".into())

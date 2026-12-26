@@ -39,6 +39,12 @@ cargo build --locked --release
 
 The installer creates a new Lima image named `gitterup-base`. It does not replace an existing template. Image preparation needs network access to download Ubuntu, packages and the pinned GitHub runner. The job account runs without administrator rights. The guest has no host directory mounts or forwarded SSH agent.
 
+### When a drive fills up
+
+The build drive needs 24 GiB free for setup and 15 GiB for each new check. GitterUp measures the folder Lima uses for build machines. This is normally `~/.lima`. If you set `LIMA_HOME`, check the drive containing that folder instead. Automatic checks wait for space before claiming work.
+
+If the dashboard says **Saving your result**, leave the manager running. Free space on the drive containing the manager’s data and check that the manager can write there. GitterUp attempts cleanup even when it cannot record progress. It retries saving every three seconds and keeps that computer reserved until the result is saved. This does not repeat the build. Check the final cleanup status before starting another check.
+
 ## Refresh the build image
 
 Each check starts from a copy of a prepared Ubuntu computer called a build image. On a Mac that runs checks locally, open **Build image on this Mac** and choose **Refresh image**. Review the disk requirement and choose **Download and test**. The setting applies to all projects on that Mac. A dedicated manager runs no builds itself.
@@ -136,6 +142,10 @@ node check-live.mjs
 ```
 
 `node check-projects.mjs` uses the debug manager and the sqlite3 command to verify three projects across two organizations in separate tabs with fictional local data. `check-welcome.mjs` simulates the first-run screens without installing anything. `check-dashboard.mjs` exercises a phone and desktop view with simulated job events. It needs no credentials or virtual machines. `check-setup.mjs` tests local forms on macOS without connecting to GitHub. `check-selection.mjs` renders the actual setup pages with fictional projects and verifies the two choices for a partially ready group. `check-live.mjs` dispatches a real check using the configured private repository. It verifies request authentication, mode switching, duplicate prevention, dashboard reconnection, a narrow screen and completed cleanup. To run the same browser test against the project workflow in a trusted private project, use `node check-live.mjs --project`. To exercise failure and cancellation reporting, use `gitterup run --scenario failure` or `gitterup run --scenario cancellation`. These deliberately produce unsuccessful checks and a nonzero exit status.
+
+### Test a full drive
+
+With Docker BuildKit running, use `sh tests/storage-pressure.sh` from the project root. This fills an 8 MiB memory drive inside the build container. Local test doubles stand in for the worker and GitHub. The test verifies that cleanup runs once, the computer remains reserved and the original result is saved after space returns. The regular Rust tests also exercise a read-only database.
 
 ### Test a network interruption
 

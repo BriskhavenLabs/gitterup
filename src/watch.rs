@@ -247,6 +247,18 @@ impl Manager {
         } else {
             w.worker.is_some()
         };
+        if remote {
+            let capacity = self
+                .computers
+                .worker()
+                .filter(|x| Some(x.id) == w.worker)
+                .and_then(|x| x.capacity());
+            if !capacity.is_some_and(|c| c.available()) {
+                return self.warn(w.version,Some("Waiting for the paired computer. Check that it is idle and has four cores and 15 GiB free on the build drive."));
+            }
+        } else if let Err(error) = crate::machine::ready(&self.current_image()?).await {
+            return self.warn(w.version, Some(&error.to_string()));
+        }
         let Ok((branch, sha, repo)) = self.gh.inspect(Scenario::Project).await else {
             return self.warn(
                 w.version,
@@ -277,12 +289,6 @@ impl Manager {
         self.warn(w.version, None)?;
         if !w.queue && sha == w.sha {
             return Ok(());
-        }
-        if w.either && !remote && crate::machine::ready(&self.current_image()?).await.is_err() {
-            return self.warn(
-                w.version,
-                Some("Prepare this computer or wait for the paired worker."),
-            );
         }
         let (job, rx) = self.reserve(
             Scenario::Project,
@@ -369,6 +375,24 @@ mod tests {
     fn pair(m: &mut Manager, id: Uuid, online: bool, free: u64, busy: bool) {
         let worker = crate::link::Link::reported(id, online, free, busy);
         m.computers = crate::link::pairing::Computers::new(Default::default(), Some(worker), None);
+    }
+
+    #[tokio::test]
+    async fn fixed_worker_low_on_space_keeps_the_revision_unclaimed() {
+        let mut m = crate::tests::fixture();
+        let id = Uuid::new_v4();
+        pair(&mut m, id, true, 14, false);
+        let mut w = either_watch(id);
+        w.either = false;
+        for queue in [false, true] {
+            w.queue = queue;
+            m.write_watch(&w).unwrap();
+            m.poll(w.clone(), &mut Turns::default()).await.unwrap();
+            let saved = m.watch().unwrap().unwrap();
+            assert!(saved.warning.unwrap().contains("15 GiB"));
+            assert_eq!(saved.sha, "previous");
+            assert!(m.jobs().unwrap().is_empty());
+        }
     }
 
     #[test]

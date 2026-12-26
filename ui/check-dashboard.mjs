@@ -159,6 +159,12 @@ try {
     update()
     await row.getByText('Cleaning up').waitFor()
     assert.ok(await button('Stop check').isDisabled())
+    job.stage='saving'
+    update()
+    await page.getByRole('heading',{name:'Saving your result'}).waitFor()
+    await page.getByText(/Check free space and write access/).waitFor()
+    assert.ok(await button('Saving…').isDisabled())
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
     Object.assign(job,{stage:'reconnect',finished:150,cleanup:'blocked',result:'error'})
     worker.online=false
     update()
