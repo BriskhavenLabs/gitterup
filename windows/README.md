@@ -25,7 +25,17 @@ $guest = Get-Credential -Message 'Enter the local test account inside the guest'
 
 Each run writes a marker inside the guest. The next run fails if that marker survives. Expect two results with the host architecture, elapsed seconds and verified cleanup. Independently check the host's virtual machine list, the work folder and the original image checksum before and after. Record both runs, including failures, before considering integration with the manager.
 
-If the script fails or the host loses power, inspect the exact temporary machine and child disk in Hyper-V Manager. [Removing the virtual machine](https://learn.microsoft.com/en-us/powershell/module/hyper-v/remove-vm) and removing its child disk are separate operations. Keep any disk with unclear ownership or references. Never delete by filename prefix. This experiment has no restart recovery, guest provisioning or GitHub job execution.
+## Recover an interrupted trial
+
+Keep the work folder private to the operator. Anyone who can change its records could influence cleanup. Leave the empty lock file in place. The script locks it during each run and saves disk and machine identities in `gitterup-trial.json`. New runs stop while this record exists.
+
+After a failure or power loss, inspect the temporary machine and child disk in Hyper-V Manager. Keep other operators and tools away from the lab during cleanup. With the same base and folder, the following command can power off and remove the recorded guest and delete its child disk. It never starts a guest or requests a password.
+
+```powershell
+./Test-DisposableWorker.ps1 -BaseDisk $base -WorkRoot $work -Recover
+```
+
+A missing record means there is no recorded work to retry. Independently check for leftovers. If creation stopped before identities were saved, a resource changed or another machine references the child, preserve the files and investigate manually. [Removing the virtual machine](https://learn.microsoft.com/en-us/powershell/module/hyper-v/remove-vm) and removing its child disk are separate operations. Keep any disk with unclear ownership or references. Never delete by filename prefix. This experiment has no automatic startup recovery, guest provisioning or GitHub job execution.
 
 ## Test the control flow without Windows
 
