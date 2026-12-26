@@ -137,7 +137,22 @@ fn read_running_manager_without_credentials_or_writes() {
     };
     machines("example/two", &["drain", "unknown"], false);
     machines("example/missing", &["drain", "local"], false);
-    assert!(machines("example/one", &["list"], true).contains("This computer · idle"));
+    // The test guest itself can have less capacity than a build host.
+    let assert_unpaused = || {
+        let output = machines("example/one", &["list"], true);
+        let status = output
+            .lines()
+            .find_map(|line| line.strip_prefix("local · This computer · "))
+            .unwrap();
+        assert!(!status.contains("paused"), "{status}");
+        assert!(
+            status == "idle"
+                || status.starts_with("low disk space")
+                || status == "needs four cores",
+            "{status}"
+        );
+    };
+    assert_unpaused();
     assert!(
         machines("example/one", &["drain", "local", "--timeout", "0"], true)
             .contains("drained and paused")
@@ -258,7 +273,7 @@ fn read_running_manager_without_credentials_or_writes() {
         );
     }
     machines("example/two", &["resume", "local"], true);
-    assert!(machines("example/one", &["list"], true).contains("This computer · idle"));
+    assert_unpaused();
     trial.0.kill().unwrap();
     trial.0.wait().unwrap();
     let stale = cli().args(["status", "--live"]).output().unwrap();

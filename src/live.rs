@@ -425,6 +425,31 @@ mod tests {
     }
 
     #[test]
+    fn local_capacity_and_pause_are_independent() {
+        let mut state: Summary = serde_json::from_value(serde_json::json!({
+            "project":"example/site","projects":["example/site"],"managerOnly":false,
+            "checksDisabled":false,"occupancy":{},"paused":["local"],"jobs":[],"recovering":[],
+            "localCapacity":{"cores":2,"free_gib":11,"busy":false}
+        }))
+        .unwrap();
+        assert_eq!(
+            state.computer("local", None),
+            "paused, low disk space (11 GiB free), needs four cores"
+        );
+        state.paused.clear();
+        assert_eq!(
+            state.computer("local", None),
+            "low disk space (11 GiB free), needs four cores"
+        );
+        state.local_capacity = Some(Capacity {
+            cores: 4,
+            free_gib: 15,
+            busy: false,
+        });
+        assert_eq!(state.computer("local", None), "idle");
+    }
+
+    #[test]
     fn keep_cleanup_and_result_separate_and_omit_private_details() {
         let mut job = crate::Job::new("example/site", crate::Scenario::Project);
         job.result = Some("success".into());
