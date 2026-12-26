@@ -41,7 +41,13 @@ target/guest-lab trial "$lab"
 
 The helper creates a unique folder and clones the disk, boot data and configuration. APFS shares unchanged blocks while keeping writes separate. Each trial creates a fresh virtual machine identity. The guest has no network adapter, shared folders or clipboard connection. The helper checks that the VM remains running for 45 seconds, stops it and removes the copy. For an automated repeat test, run `python3 macos/verify-trial.py "$lab"` after installation. It starts two successive guests, checks for separate file identities, rejects concurrent starts and compares the original file sizes, modification times and permissions after each run. The test compares metadata only. A running VM alone cannot prove that the operating system finished startup, that a user logged in or that a project compiled.
 
-If the process is interrupted, the next operation refuses to reuse an unfinished installation or trial. Confirm the guest has stopped, inspect the reported lab directory and preserve unfinished data outside the lab before retrying. Keep the restore image and guest files private. Do not publish them or put them under version control.
+## Recover an interrupted trial
+
+Run `target/guest-lab recover "$lab"` to clean up without starting a new guest. The next trial also does this automatically. The lab records the private folder and each completed copy in a local file. It checks identities, ownership, permissions and open file references before removing the recorded files. If shutdown is still in progress, wait and retry.
+
+An unfinished installation, missing or corrupt record, unexpected file or changed identity requires inspection. A crash between creating a copy and recording it can leave an unrecognized file. Confirm the guest has stopped and preserve uncertain data outside the lab. Keep all restore images, records and guest files private and outside version control.
+
+Run `python3 macos/verify-recovery.py "$lab"` in a clean lab to interrupt one disposable guest on purpose. This test terminates only its own helper. It confirms that unknown, busy, linked and replaced files prevent cleanup, restores the test files and starts a fresh guest. A final recovery should find nothing left to remove.
 
 ## Remaining work
 

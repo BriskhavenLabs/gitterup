@@ -4,10 +4,10 @@ import Darwin
 import Foundation
 import Virtualization
 
-private let files = FileManager.default
+let files = FileManager.default
 private let gib: UInt64 = 1 << 30
 
-private struct Failure: LocalizedError {
+struct Failure: LocalizedError {
   let message: String
   init(_ message: String) { self.message = message }
   var errorDescription: String? { message }
@@ -135,7 +135,7 @@ private func install(_ root: URL) async throws {
   print("Base installed. No guest account has been created.")
 }
 
-private let parts = ["hardware.json", "auxiliary", "disk.img"]
+let parts = ["hardware.json", "auxiliary", "disk.img"]
 
 // Use an exclusive copy-on-write clone for every writable file. Refuse to
 // fall back to copying the whole disk or following links out of the base.
@@ -146,6 +146,7 @@ private func disposableCopy(_ root: URL) throws -> URL {
   }
   let folder = root.appendingPathComponent("trial-" + UUID().uuidString)
   try newFolder(folder)
+  try rememberTrial(root: root, folder: folder)
   do {
     for name in parts {
       let source = base.appendingPathComponent(name)
@@ -158,10 +159,11 @@ private func disposableCopy(_ root: URL) throws -> URL {
       }
       try files.setAttributes(
         [.posixPermissions: 0o600], ofItemAtPath: folder.appendingPathComponent(name).path)
+      try rememberTrial(root: root, folder: folder, adding: name)
     }
     return folder
   } catch {
-    try files.removeItem(at: folder)
+    try removeTrial(root: root, recovering: false)
     throw error
   }
 }
@@ -181,7 +183,7 @@ private func trial(_ root: URL) async throws {
     guest = try machine(folder, installing: false)
     try await guest.start()
   } catch {
-    try files.removeItem(at: folder)
+    try removeTrial(root: root, recovering: false)
     throw error
   }
   print("The isolated guest started. Checking for an early exit.")
@@ -193,11 +195,11 @@ private func trial(_ root: URL) async throws {
   } catch {
     if guest.canStop { try await guest.stop() }
     if guest.state == .stopped || guest.state == .error {
-      try files.removeItem(at: folder)
+      try removeTrial(root: root, recovering: false)
     }
     throw error
   }
-  try files.removeItem(at: folder)
+  try removeTrial(root: root, recovering: false)
   guard try unfinished(root).isEmpty else { throw Failure("Check the lab for a remaining trial.") }
   print(
     "Guest ran for 45 seconds, stopped and was removed. Guest login and build readiness remain untested."
@@ -234,7 +236,7 @@ private struct GuestLab {
       let args = CommandLine.arguments
       guard args.count == 3 else {
         throw Failure(
-          "Use guest-lab probe, download, install or trial followed by the lab directory.")
+          "Use guest-lab probe, download, install, recover or trial followed by the lab directory.")
       }
       guard VZVirtualMachine.isSupported else { throw Failure("Virtualization is unavailable.") }
       let root = URL(fileURLWithPath: args[2], isDirectory: true)
@@ -251,10 +253,16 @@ private struct GuestLab {
         throw Failure(
           "A previous installation is unfinished. Inspect the staging folder before trying again.")
       }
+      if args[1] == "trial" || args[1] == "recover" {
+        if try removeTrial(root: root, recovering: true) {
+          print("Recovered an interrupted disposable guest.")
+        }
+      }
       guard try unfinished(root).isEmpty else {
         throw Failure("An earlier trial is still present. Inspect it before running the lab again.")
       }
       switch args[1] {
+      case "recover": print("No remaining trial guests.")
       case "trial": try await trial(root)
       case "download": try await download(root)
       case "probe":

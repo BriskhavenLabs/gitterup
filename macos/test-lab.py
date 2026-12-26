@@ -45,11 +45,13 @@ def _exercise(lab):
         (base / name).chmod(0o400)
     reject("trial", "Guest lab failed")
     assert not list(lab.glob("trial-*"))
+    assert not (lab / ".guest-lab-trial.json").exists()
     assert all(p.read_bytes() == b"invalid" and p.stat().st_mode & 0o777 == 0o400 for p in base.iterdir())
     (base / "disk.img").unlink()
     (base / "disk.img").symlink_to(base / "auxiliary")
     reject("trial", "Cannot clone")
     assert not list(lab.glob("trial-*"))
+    assert not (lab / ".guest-lab-trial.json").exists()
     assert (base / "auxiliary").read_bytes() == b"invalid"
     print("Passed permissions, lock, interrupted trial, invalid hardware and symbolic link checks.")
 
