@@ -3,6 +3,7 @@
 import fcntl
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,22 +23,28 @@ def _exercise(base, scratch):
     subprocess.run([
         "swiftc", "-D", "GUEST_LAB_TEST", "-parse-as-library", "-warnings-as-errors",
         "-target", "arm64-apple-macos14.0", source / "GuestLab.swift", source / "Recovery.swift",
-        source / "Setup.swift", "-o", tool,
+        source / "Setup.swift", source / "Workspace.swift", source / "WorkspaceTest.swift", "-o", tool,
     ], check=True)
     subprocess.run(["codesign", "-f", "-s", "-", "--entitlements",
                     source / "virtualization.entitlements", tool], check=True)
+    subprocess.run([tool, "test-replies"], timeout=10, check=True)
     subprocess.run(["cp", "-cR", base, scratch / "base"], check=True)
 
-    def run(operation, reject=False):
+    shutil.copyfile(source.parent / "target/guest-tools.iso", scratch / "guest-tools.iso")
+
+    def run(operation, reject=False, expected="shut down macOS"):
         """Run a bounded operation, validating its exit and the expected refusal."""
         result = subprocess.run(
             [tool, operation, scratch], timeout=120, text=True, capture_output=True
         )
         if result.returncode != int(reject):
             raise RuntimeError(operation, result.stdout, result.stderr)
-        if reject and "shut down macOS" not in result.stderr:
+        if reject and expected not in result.stderr:
             raise RuntimeError(result.stderr)
-        print(result.stdout.strip() or "Refused an unsealed setup disk.")
+        if reject:
+            print("Refused as expected.", expected)
+        else:
+            print(result.stdout.strip())
 
     setup = scratch / "setup"
     run("prepare")
@@ -47,6 +54,7 @@ def _exercise(base, scratch):
     if initial != _identity(setup):
         raise RuntimeError("Setup replaced the existing copy")
     run("trial-prepared", reject=True)
+    run("verify", reject=True)
     # Simulate a shutdown receipt only on the never-started test fixture.
     # The interactive shutdown delegate requires a separate hands-on test.
     print("Testing clone selection with a simulated shutdown record.")
@@ -54,11 +62,14 @@ def _exercise(base, scratch):
     marker.write_bytes(machine_id)
     marker.chmod(0o600)
     ready = _identity(setup)
+    run("verify", reject=True, expected="No workspace reply")
+    if list(scratch.glob("trial-*")) or (scratch / ".guest-lab-trial.json").exists():
+        raise RuntimeError("Unverified guest was not removed")
     run("trial-prepared")
     if ready != _identity(setup) or list(scratch.glob("trial-*")):
         raise RuntimeError("Trial changed the setup copy or left guest files")
-    for _ in range(2):
-        run("setup")
+    for operation in ("setup-tools", "setup"):
+        run(operation)
         if marker.exists() or machine_id != (setup / "machine-id").read_bytes():
             raise RuntimeError("Forced stop left the guest eligible or changed its identity")
         run("trial-prepared", reject=True)

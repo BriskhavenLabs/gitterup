@@ -37,10 +37,11 @@ private struct Hardware: Codable {
 }
 
 /// Build and return an offline guest from folder using the given identity.
-/// Create boot storage when installing. Throw on invalid files or hardware.
+/// Optionally attach the setup disk or the workspace socket. Create boot storage when installing. Throw on invalid files or hardware.
 @MainActor
 func machine(
-  _ folder: URL, installing: Bool, identity: VZMacMachineIdentifier = VZMacMachineIdentifier()
+  _ folder: URL, installing: Bool, identity: VZMacMachineIdentifier = VZMacMachineIdentifier(),
+  tools: Bool = false, verify: Bool = false
 ) throws -> VZVirtualMachine {
   let hardware = try JSONDecoder().decode(
     Hardware.self, from: Data(contentsOf: folder.appendingPathComponent("hardware.json")))
@@ -68,6 +69,17 @@ func machine(
   let disk = try VZDiskImageStorageDeviceAttachment(
     url: folder.appendingPathComponent("disk.img"), readOnly: false)
   config.storageDevices = [VZVirtioBlockDeviceConfiguration(attachment: disk)]
+  if tools {
+    let media = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
+      .deletingLastPathComponent().appendingPathComponent("guest-tools.iso")
+    var info = stat()
+    guard lstat(media.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+      info.st_uid == getuid(), info.st_mode & 0o022 == 0, info.st_nlink == 1
+    else { throw Failure("Build the guest tools disk with macos/media.sh first.") }
+    let attachment = try VZDiskImageStorageDeviceAttachment(url: media, readOnly: true)
+    config.storageDevices.append(VZUSBMassStorageDeviceConfiguration(attachment: attachment))
+  }
+  if verify { config.socketDevices = [VZVirtioSocketDeviceConfiguration()] }
   let display = VZMacGraphicsDeviceConfiguration()
   display.displays = [
     VZMacGraphicsDisplayConfiguration(widthInPixels: 1440, heightInPixels: 900, pixelsPerInch: 110)
@@ -184,13 +196,13 @@ private func unfinished(_ root: URL) throws -> [String] {
 }
 
 @MainActor
-private func trial(_ root: URL, prepared: Bool = false) async throws {
+private func trial(_ root: URL, prepared: Bool = false, verify: Bool = false) async throws {
   try checkSpace(root, 24)
   let source = try prepared ? preparedSource(root) : root.appendingPathComponent("base")
   let folder = try disposableCopy(root, base: source)
   let guest: VZVirtualMachine
   do {
-    guest = try machine(folder, installing: false)
+    guest = try machine(folder, installing: false, verify: verify)
     try await guest.start()
   } catch {
     try removeTrial(root: root, recovering: false)
@@ -198,7 +210,11 @@ private func trial(_ root: URL, prepared: Bool = false) async throws {
   }
   print("The isolated guest started. Checking for an early exit.")
   do {
-    try await Task.sleep(for: .seconds(45))
+    if verify {
+      try await verifyWorkspace(guest)
+    } else {
+      try await Task.sleep(for: .seconds(45))
+    }
     guard guest.state == .running else { throw Failure("Guest stopped during the trial.") }
     try await guest.stop()
     guard guest.state == .stopped else { throw Failure("Guest did not stop.") }
@@ -211,6 +227,10 @@ private func trial(_ root: URL, prepared: Bool = false) async throws {
   }
   try removeTrial(root: root, recovering: false)
   guard try unfinished(root).isEmpty else { throw Failure("Check the lab for a remaining trial.") }
+  if verify {
+    print("Guest reported a standard account and working temporary storage. Disposable copy removed.")
+    return
+  }
   print(
     "Guest ran for 45 seconds, stopped and was removed. Guest login and build readiness remain untested."
   )
@@ -244,9 +264,15 @@ private struct GuestLab {
     setbuf(stdout, nil)
     do {
       let args = CommandLine.arguments
+      #if GUEST_LAB_TEST
+        if args.count == 2 && args[1] == "test-replies" {
+          try testWorkspaceReplies()
+          return
+        }
+      #endif
       guard args.count == 3 else {
         throw Failure(
-          "Use guest-lab probe, download, install, prepare, setup, trial-prepared, recover or trial followed by the lab directory."
+          "Use guest-lab probe, download, install, prepare, setup, setup-tools, trial-prepared, verify, recover or trial followed by the lab directory."
         )
       }
       guard VZVirtualMachine.isSupported else { throw Failure("Virtualization is unavailable.") }
@@ -264,7 +290,7 @@ private struct GuestLab {
         throw Failure(
           "A previous installation is unfinished. Inspect the staging folder before trying again.")
       }
-      if ["trial", "trial-prepared", "recover"].contains(args[1]) {
+      if ["trial", "trial-prepared", "verify", "recover"].contains(args[1]) {
         if try removeTrial(root: root, recovering: true) {
           print("Recovered an interrupted disposable guest.")
         }
@@ -275,6 +301,8 @@ private struct GuestLab {
       switch args[1] {
       case "prepare": try prepareSetup(root)
       case "setup": try openSetup(root)
+      case "setup-tools": try openSetup(root, tools: true)
+      case "verify": try await trial(root, prepared: true, verify: true)
       case "trial-prepared": try await trial(root, prepared: true)
       case "recover": print("No remaining trial guests.")
       case "trial": try await trial(root)

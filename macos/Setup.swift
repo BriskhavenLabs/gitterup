@@ -178,14 +178,14 @@ private final class SetupSession: NSObject, NSApplicationDelegate, NSWindowDeleg
   }
 }
 
-/// Open the offline setup guest under root and wait for it to stop.
+/// Open the offline setup guest under root, optionally attaching read-only tools.
 /// Returns after shutdown. Propagate startup, virtualization and file errors.
 @MainActor
-func openSetup(_ root: URL) throws {
+func openSetup(_ root: URL, tools: Bool = false) throws {
   let folder = root.appendingPathComponent("setup")
   let id = try validate(folder)
   try checkSpace(root, 24)
-  let guest = try machine(folder, installing: false, identity: id)
+  let guest = try machine(folder, installing: false, identity: id, tools: tools)
   let marker = folder.appendingPathComponent(stopped)
   if files.fileExists(atPath: marker.path) { try files.removeItem(at: marker) }
   let app = NSApplication.shared

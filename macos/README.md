@@ -14,6 +14,7 @@ From the repository root, run these commands without administrator privileges.
 
 ```sh
 sh macos/build.sh
+sh macos/test-media.sh
 python3 macos/test-lab.py
 ```
 
@@ -57,6 +58,20 @@ Use **Shut Down** inside the guest’s Apple menu to close the setup window. If 
 After a normal guest shutdown, run `target/guest-lab trial-prepared "$lab"` to start a disposable copy with a new identity. The shutdown record indicates only that the guest reported a stop. It does not confirm account setup, build readiness or a trustworthy disk. The regular `trial` command continues to use the clean base. Setup files live separately from disposable trials and recovery never removes them. If preparation fails, inspect the private `preparing` folder and preserve incomplete files outside the lab before retrying.
 
 The optional `python3 macos/verify-setup.py "$lab"` test creates an isolated scratch directory, simulates a shutdown record for a fresh, unused copy and runs a disposable trial. It starts the real setup helper twice with its window hidden, checks forced stops and verifies the saved identity. Interactive setup and a guest-initiated shutdown still need hands-on testing.
+
+## Verify a standard account offline
+
+This optional lab check tests a small temporary workspace before any project runs. It needs a person at the Mac. Create a local administrator and a separate **Standard** user inside the setup guest. Use new local accounts with no personal data. No GitHub login is required.
+
+1. Review `macos/guest/Install.command` and `macos/guest/probe.c` before building the helper. Keep `target/guest-tools.iso` beside the executable. The local signature checks file integrity only.
+2. Use `target/guest-lab setup-tools "$lab"` in place of `setup` to attach the read-only **GitterUpLab** disk. The disk contains only the installer and probe. No host folder is shared.
+3. Inside the guest, open **Install.command** from that disk as the guest administrator. Enter the standard account’s short name. Confirm only inside the guest. The installer adds a startup check under that account in the setup copy. It refuses to replace an existing installation. If the guest blocks installation, stop and review the problem.
+4. Shut down from the guest’s Apple menu. On the host run `target/guest-lab verify "$lab"`. This starts a fresh copy with a private virtual socket and no network or setup disk. Allow two minutes for the reply.
+5. A successful reply means the guest reports that its startup account is a non-administrator and it created, wrote, read and removed a temporary workspace. If the account check fails, review the standard account in the setup copy. If there is no reply, check installation and startup there before retrying. The host stops and removes the disposable copy even on a timeout. Follow the recovery instructions below for an interrupted cleanup.
+
+The startup program sends a fixed four-byte status and accepts no instructions. The host rejects extra bytes, early disconnects and unknown statuses. This is a guest self-report. It cannot authorize project execution or establish image integrity. Compiler availability, actual account setup and a successful reply from an installed guest require separate verification.
+
+The hidden `verify-setup.py` test checks the parser with local socket pairs, boots a real disposable guest with no probe, expects a timeout, checks removal and starts a hidden setup copy with the tools disk attached. It uses a shorter timeout and never accepts guest terms.
 
 ## Recover an interrupted trial
 
