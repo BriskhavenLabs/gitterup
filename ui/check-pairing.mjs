@@ -2,6 +2,7 @@
  * Exercise guided pairing on a private network using two temporary local profiles.
  * Uses real manager, enrollment and worker processes. Simulates the desktop handoff,
  * image check and login service. No GitHub access, guests or permanent services.
+ * Pass --occupied to open another manager invitation and verify address guidance.
  * Pass --discover to test broadcast discovery instead of the address fallback.
  * Pass --manager-only to verify that only a paired computer can run checks.
  * Fails on a timeout, missing confirmation, connection error or failed removal.
@@ -22,7 +23,7 @@ const env={...process.env}
 for(const name of ['GH_TOKEN','GITHUB_TOKEN','GITTERUP_GH_USER','GITTERUP_PROJECT'])delete env[name]
 function launch(role,args){
   const child=spawn('../target/debug/gitterup',['--data',join(root,role),...args],{
-    env:role==='manager'?{...env,GH_TOKEN:'offline',GITTERUP_PROJECT:multiple?'example/project,example/second':'example/project'}:env
+    env:role==='manager'||role==='neighbor'?{...env,GH_TOKEN:'offline',GITTERUP_PROJECT:multiple?'example/project,example/second':'example/project'}:env
   })
   children.push(child)
   return child
@@ -77,10 +78,28 @@ try{
   const installer=await fetch(new URL('/api/ubuntu-worker',url),{headers:{'X-GitterUp':new URL(url).hash.slice(1)}})
   assert.equal(installer.status,404)
   await main.getByLabel('This Mac’s name').fill('Example manager')
+  const occupied=process.argv.includes('--occupied')
+  if(occupied){
+    const other=launch('neighbor',['serve','--port','0'])
+    const [chunk]=await once(other.stdout,'data')
+    const address=new URL(String(chunk).trim())
+    const headers={'X-GitterUp':address.hash.slice(1),'Content-Type':'application/json'}
+    const invite=await fetch(new URL('/api/computers',address),{
+      method:'POST',headers,body:JSON.stringify({action:'invite',name:'Other manager',ip:null})
+    })
+    assert.ok(invite.ok)
+    const status=await (await fetch(new URL('/api/status',address),{headers})).json()
+    assert.equal(status.pairing.discoverable,true)
+  }
   await button(main,'Create code').click()
   const code=(await main.locator('output').innerText()).replace(/\s/g,'')
   assert.ok(/^\d{8}$/.test(code))
-  if(!process.argv.includes('--discover')){
+  if(occupied){
+    await main.getByText(/Automatic discovery is unavailable/).waitFor()
+    const address=await main.locator('section[aria-label=Computers] p b').innerText()
+    await worker.getByText('Enter the manager address').click()
+    await worker.getByLabel('Address shown beside the code').fill(address)
+  }else if(!process.argv.includes('--discover')){
     await main.getByText('Can’t find the manager?').click()
     const address=await main.locator('section[aria-label=Computers] details b').innerText()
     await worker.getByText('Enter the manager address').click()

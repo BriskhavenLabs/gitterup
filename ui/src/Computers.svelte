@@ -1,7 +1,7 @@
 <script lang="ts">
   import {diskAdvice} from './activity'
   import { Monitor, Plus, X } from '@lucide/svelte'
-  type Invitation={id?:string;code?:string;address?:string;name?:string;remaining?:number;candidate?:string;failed?:number;message?:string;committing?:boolean}
+  type Invitation={discoverable?:boolean;id?:string;code?:string;address?:string;name?:string;remaining?:number;candidate?:string;failed?:number;message?:string;committing?:boolean}
   type Worker={id:string;name:string;online:boolean;capacity?:{cores:number;free_gib:number;busy:boolean}|null}
   let {manualAccess,additional=[],ubuntuWorker,project,allowWorker,ready,canWorker,container=false,pairing,worker:current,workers,occupied,busy:currentBusy,token}:{
     manualAccess:(id:string,allow:boolean)=>Promise<void>;additional?:string[]
@@ -142,7 +142,8 @@
         <output>{pairing.code.slice(0,4)} {pairing.code.slice(4)}</output>
         <p>Expires in {Math.floor(remaining/60)}:{String(remaining%60).padStart(2,'0')}</p>
         {#if pairing.failed}<p>Unsuccessful attempts · {pairing.failed} of 5</p>{/if}
-        {#if container}
+        {#if container || pairing.discoverable===false}
+          {#if !container}<p role="status">Automatic discovery is unavailable. Use this address so the worker reaches the right manager.</p>{/if}
           <p>Choose Enter the manager address and enter <b>{pairing.address}</b> with the code.</p>
         {:else}
         <details><summary>Can’t find the manager?</summary><p>Enter <b>{pairing.address}</b> as the manager address on the worker. Both computers need access to the same network.</p></details>

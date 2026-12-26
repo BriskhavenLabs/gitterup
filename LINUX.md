@@ -103,6 +103,8 @@ Wait for cleanup. On the old manager choose **Manage computer**, **Remove comput
 
 This disables the login service and moves the private pairing to a dated backup in `~/.local/share/gitterup`. Keep that folder private. Disconnecting locally cannot revoke access on the old manager. The installer keeps the executable, service file and stopped base machine so you can run `./install-worker.sh` again and pair with a new code.
 
+If you downloaded a newer installer after disconnecting, run it without arguments. Confirm replacement when asked. It saves the previous program in a private dated folder before switching. A connected worker still needs `--update`. If several managers answer, use the address next to the code, including its port.
+
 ## Test connection reporting in a disposable account
 
 Use an Ubuntu 24.04 test account with a running systemd user session, Python 3 and no existing GitterUp worker service. Extract the universal installer. From inside its `gitterup-worker` folder, run `bash /path/to/repository/tests/ubuntu-connection.sh` with the actual path to the test script.

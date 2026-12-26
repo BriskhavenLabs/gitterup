@@ -49,7 +49,7 @@ fi
 [[ $(od -An -tu2 -j18 -N2 "$binary" | tr -d ' ') == "$machine" ]] ||
     stop "Download the worker for $arch and try again."
 systemctl --user show-environment >/dev/null || stop "Sign in to a session with a user service manager."
-[[ ! -e "$data/project.json" && ! -e "$data/manager-link.json" ]] || stop "This account already manages projects."
+[[ ! -e "$data/project.json" && ! -e "$data/app.json" && ! -e "$data/manager-link.json" && ! -e "$data/paired-workers" ]] || stop "This account already manages projects."
 [[ ! -L "$app" && ! -L "$unit" ]] || stop "An existing symbolic link needs review."
 # Check the user service's actual process and readiness marker. No arguments.
 # Return failure when the running worker is missing, stale or not yet ready.
@@ -226,8 +226,53 @@ if [[ $# == 1 && ( $1 == --update || $1 == --rollback ) ]]; then
     switch_worker "$1"
     exit 0
 fi
+# Replace a disconnected worker only after explicit confirmation. No arguments.
+# Preserve the old file and fail before replacement on a busy or unrecognized setup.
+replace_disconnected() (
+    local saved stage version
+    [[ -d "$data" && ! -L "$data" && -f "$app" && ! -L "$app" &&
+       -f "$data/manager.lock" && ! -L "$data/manager.lock" && ! -L "$data/upgrade.lock" ]] ||
+        stop "An existing installation needs review. No executable was replaced."
+    exec 8>>"$data/manager.lock"
+    flock -n 8 || stop "Close the running worker or setup before trying again."
+    exec 9>>"$data/upgrade.lock"
+    flock -n 9 || stop "A check or update is starting. Try again later."
+    for marker in worker-link.json manager-link.json paired-workers project.json app.json assigned-guest setup-guest disconnecting; do
+        [[ ! -e "$data/$marker" && ! -L "$data/$marker" ]] ||
+            stop "Finish cleanup or check the current pairing before replacing this worker."
+    done
+    [[ $(systemctl --user show -p ActiveState --value gitterup-worker.service) == inactive ]] ||
+        stop "Wait for the worker service to stop."
+    if [[ -e "$unit" ]]; then
+        [[ ! -L "$unit" && $(systemctl --user show -p UnitFileState --value gitterup-worker.service) == disabled &&
+           $(systemctl --user show -p FragmentPath --value gitterup-worker.service) == "$unit" &&
+           -z $(systemctl --user show -p DropInPaths --value gitterup-worker.service) ]] ||
+            stop "An existing service needs review. No executable was replaced."
+        cmp -s "$source_dir/gitterup-worker.service" "$unit" ||
+            stop "An existing service needs review. No executable was replaced."
+    else
+        [[ ! -L "$unit" && $(systemctl --user show -p LoadState --value gitterup-worker.service) == not-found ]] ||
+            stop "An existing service needs review. No executable was replaced."
+    fi
+    echo "This computer is disconnected. Setup will save the old program and install this version."
+    confirm "Replace the disconnected worker and continue setup?"
+    stage=$(mktemp "$HOME/.local/bin/.gitterup-XXXXXX")
+    trap 'rm -f "$stage"' EXIT
+    install -m 700 "$binary" "$stage"
+    version=$("$stage" --version) || stop "The replacement failed its version check."
+    [[ "$version" == "gitterup "* ]] || stop "The replacement is not a GitterUp executable."
+    saved=$(mktemp -d "$data/quarantine-$(date +%F)-XXXXXX")
+    echo "Disconnected worker from $app before installing a different version." > "$saved/README.md"
+    install -m 700 "$app" "$saved/gitterup"
+    mv -fT "$stage" "$app"
+    echo "Previous program saved in $saved."
+)
+replace=false
 if [[ -e "$app" ]] && ! cmp -s "$app" "$binary"; then
-    stop "Another version is installed. Use --update on a paired worker."
+    if [[ $# != 0 || -e "$data/worker-link.json" || -L "$data/worker-link.json" ]]; then
+        stop "Another version is installed. Use --update on a paired worker."
+    fi
+    replace=true
 fi
 if [[ $# == 1 && $1 == --disconnect ]]; then
     [[ -f "$data/worker-link.json" && ! -L "$data/worker-link.json" ]] ||
@@ -317,6 +362,7 @@ if ! command -v limactl >/dev/null; then
 fi
 
 mkdir -p "$HOME/.local/bin" "$data" "$(dirname "$unit")"
+if $replace; then replace_disconnected; fi
 if [[ ! -e "$app" ]]; then install -m 700 "$binary" "$app"; fi
 echo "Preparing a clean build computer. The first download and test can take several minutes."
 # Stream simple milestones. Keep the full diagnostic output private and

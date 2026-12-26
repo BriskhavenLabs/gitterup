@@ -50,22 +50,41 @@ async fn advertise(socket: UdpSocket, address: SocketAddrV4) {
 async fn discover() -> Result<SocketAddrV4> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
     socket.set_broadcast(true)?;
-    let mut buf = [0; 8];
     for _ in 0..3 {
         socket
             .send_to(PROBE, (Ipv4Addr::BROADCAST, DISCOVERY))
             .await?;
-        if let Ok(Ok((2, std::net::SocketAddr::V4(peer)))) =
-            timeout(Duration::from_secs(1), socket.recv_from(&mut buf)).await
-            && peer.port() == DISCOVERY
-        {
-            let address = SocketAddrV4::new(*peer.ip(), u16::from_be_bytes([buf[0], buf[1]]));
-            if validate(address).is_ok() {
-                return Ok(address);
-            }
+        if let Some(address) = collect_replies(&socket, DISCOVERY).await? {
+            return Ok(address);
         }
     }
     bail!("No computer found. Try again or enter the address shown beside the code.")
+}
+
+// Listen for a full response window before selecting a manager. A repeated
+// broadcast reply is harmless. Never try the pairing code at several endpoints.
+async fn collect_replies(socket: &UdpSocket, port: u16) -> Result<Option<SocketAddrV4>> {
+    let mut buf = [0; 8];
+    let mut found = None;
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < deadline {
+        let Ok(packet) = tokio::time::timeout_at(deadline, socket.recv_from(&mut buf)).await else {
+            break;
+        };
+        let (2, std::net::SocketAddr::V4(peer)) = packet? else {
+            continue;
+        };
+        let address = SocketAddrV4::new(*peer.ip(), u16::from_be_bytes([buf[0], buf[1]]));
+        if peer.port() != port || validate(address).is_err() {
+            continue;
+        }
+        ensure!(
+            found.is_none() || found == Some(address),
+            "Several managers answered. Enter the manager address shown with your code."
+        );
+        found = Some(address);
+    }
+    Ok(found)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -186,6 +205,7 @@ pub(crate) async fn from_input(root: &Path) -> Result<()> {
 }
 
 struct Pending {
+    discoverable: bool,
     code: String,
     name: String,
     address: SocketAddrV4,
@@ -306,7 +326,7 @@ impl Computers {
     pub(crate) fn status(&self) -> Value {
         let state = self.state.lock().unwrap();
         if let Some(p) = &state.pending {
-            return json!({"id":p.id,"address":p.address,"name":p.name,"code":p.code,"remaining":p.deadline.saturating_duration_since(Instant::now()).as_secs(),"failed":p.failed,"candidate":p.candidate,"committing":p.committing});
+            return json!({"discoverable":p.discoverable,"id":p.id,"address":p.address,"name":p.name,"code":p.code,"remaining":p.deadline.saturating_duration_since(Instant::now()).as_secs(),"failed":p.failed,"candidate":p.candidate,"committing":p.committing});
         }
         json!({"message":state.message})
     }
@@ -363,6 +383,7 @@ impl Computers {
         let code = format!("{:08}", OsRng.gen_range(0..100_000_000u32));
         state.message = None;
         state.pending = Some(Pending {
+            discoverable: beacon.is_some(),
             code: code.clone(),
             address,
             name: name.clone(),
@@ -538,6 +559,37 @@ impl Computers {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn discovery_accepts_duplicates_but_never_chooses_between_managers() {
+        let worker = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let source = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let destination = worker.local_addr().unwrap();
+        let port = source.local_addr().unwrap().port();
+        for reply in [0u16, 5784, 5784] {
+            source
+                .send_to(&reply.to_be_bytes(), destination)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            collect_replies(&worker, port).await.unwrap(),
+            Some(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 5784))
+        );
+        for reply in [5784u16, 5786] {
+            source
+                .send_to(&reply.to_be_bytes(), destination)
+                .await
+                .unwrap();
+        }
+        assert!(
+            collect_replies(&worker, port)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("Several managers")
+        );
+    }
+
     struct Trial(PathBuf);
     impl Drop for Trial {
         fn drop(&mut self) {
