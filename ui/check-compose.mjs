@@ -4,10 +4,11 @@
  * Pass --live to dispatch one machine check on an authorized private project.
  * Fails on unexpected state, local execution, lost pairing, or failed cleanup.
  */
+import {createHash} from 'node:crypto'
 import {chromium} from 'playwright'
 import {spawn,execFileSync} from 'node:child_process'
 import {once} from 'node:events'
-import {mkdtemp,rm,access,mkdir} from 'node:fs/promises'
+import {mkdtemp,rm,access,mkdir,readFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import assert from 'node:assert/strict'
@@ -47,6 +48,31 @@ try{
   const button=name=>page.getByRole('button',{name,exact:true})
   await page.goto(first.url.href)
   await button('Add computer').click()
+  const arch=first.state.ubuntuWorker
+  assert.ok(['ARM64','x64'].includes(arch))
+  assert.equal((await fetch(first.url.origin+'/api/ubuntu-worker')).status,401)
+  await page.getByText('Set up an Ubuntu worker',{exact:true}).click()
+  const downloading=page.waitForEvent('download')
+  await button('Download Ubuntu installer · '+arch).click()
+  const download=await downloading
+  assert.equal(download.suggestedFilename(),'gitterup-ubuntu-'+arch+'.tar.gz')
+  const archive=await download.path()
+  const names=execFileSync('tar',['-tzf',archive],{encoding:'utf8'}).trim().split('\n')
+  const files=['gitterup','install-worker.sh','gitterup-worker.service']
+  assert.deepEqual(names.sort(),['gitterup-worker/',...files.map(f=>'gitterup-worker/'+f)].sort())
+  for(const file of files){
+    const bytes=execFileSync('tar',['-xOzf',archive,'gitterup-worker/'+file],{maxBuffer:64*1024*1024})
+    const digest=createHash('sha256').update(bytes).digest('hex')
+    if(file==='gitterup'){
+      assert.equal(bytes.readUInt16LE(18),arch==='ARM64'?183:62)
+      assert.equal(digest,compose('exec','-T','manager','sha256sum','/usr/local/bin/gitterup').split(' ')[0])
+    }else{
+      assert.equal(digest,createHash('sha256').update(await readFile('../linux/'+file)).digest('hex'))
+    }
+  }
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  await page.getByText('Set up an Ubuntu worker',{exact:true}).click()
+  console.log('Authenticated Ubuntu download matched the manager and both installer files.',arch)
   assert.equal(await button('Git it up!').count(),0)
   await button('Create code').click()
   await page.locator('output').waitFor()

@@ -16,11 +16,19 @@ RUN --mount=type=cache,id=gitterup-${TARGETARCH},sharing=locked,target=/build/ta
     cargo clean --release -p gitterup && \
     cargo build --locked --release && cp target/release/gitterup /usr/local/bin/
 
+# Package only the three worker files, before any installation is configured.
+FROM build AS archive
+RUN mkdir gitterup-worker && \
+    install -m 755 /usr/local/bin/gitterup linux/install-worker.sh gitterup-worker/ && \
+    install -m 644 linux/gitterup-worker.service gitterup-worker/ && \
+    tar --owner=0 --group=0 -czf /worker.tar.gz gitterup-worker
+
 FROM scratch AS linux-worker
 COPY --from=build /usr/local/bin/gitterup /
 COPY linux/install-worker.sh linux/gitterup-worker.service /
 
 FROM debian:13-slim
+COPY --from=archive /worker.tar.gz /opt/worker.tar.gz
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=build /usr/local/bin/gitterup /usr/local/bin/
 RUN install -d -m 0700 -o 10001 -g 10001 /data /keys

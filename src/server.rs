@@ -103,6 +103,34 @@ async fn protect(
         "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; connect-src 'self' ws://127.0.0.1:*".parse().unwrap());
     res
 }
+// Only the Compose image includes a package. Never accept a path from the browser.
+fn ubuntu_worker(manager: &Manager) -> Option<&'static str> {
+    manager.computers.published?;
+    match std::env::consts::ARCH {
+        "aarch64" => Some("ARM64"),
+        "x86_64" => Some("x64"),
+        _ => None,
+    }
+}
+
+async fn download_worker(axum::Extension(app): axum::Extension<App>) -> Response {
+    let Some(arch) = ubuntu_worker(&app.manager) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(data) = tokio::fs::read("/opt/worker.tar.gz").await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let filename = format!("attachment; filename=gitterup-ubuntu-{arch}.tar.gz");
+    (
+        [
+            (header::CONTENT_TYPE, "application/gzip"),
+            (header::CONTENT_DISPOSITION, filename.as_str()),
+        ],
+        data,
+    )
+        .into_response()
+}
+
 async fn asset(uri: axum::http::Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
     let name = if path.is_empty() { "index.html" } else { path };
@@ -504,7 +532,7 @@ fn snapshot(app: &App) -> anyhow::Result<serde_json::Value> {
         None => workers.first(),
     };
     Ok(
-        json!({"workers":workers,"allowed":allowed,"image":image,"revision":revision,"checksDisabled":m.checks_disabled()?,"managerOnly":m.manager_only,"container":m.computers.published.is_some(),"recovering":recovering,"addOrganization":app.connections.is_some(),"desktop":app.desktop,"paused":paused,"reserved":reserved,"projects":projects,"overview":overview,"localCapacity":local_capacity,"waiting":waiting,"occupancy":occupancy,"watch":watch,"lastScan":last_scan,"pairing":m.computers.status(),"worker":worker,"project":m.project,"jobs":jobs,"platform":"Ubuntu"}),
+        json!({"ubuntuWorker":ubuntu_worker(m),"workers":workers,"allowed":allowed,"image":image,"revision":revision,"checksDisabled":m.checks_disabled()?,"managerOnly":m.manager_only,"container":m.computers.published.is_some(),"recovering":recovering,"addOrganization":app.connections.is_some(),"desktop":app.desktop,"paused":paused,"reserved":reserved,"projects":projects,"overview":overview,"localCapacity":local_capacity,"waiting":waiting,"occupancy":occupancy,"watch":watch,"lastScan":last_scan,"pairing":m.computers.status(),"worker":worker,"project":m.project,"jobs":jobs,"platform":"Ubuntu"}),
     )
 }
 async fn state(
@@ -538,6 +566,7 @@ fn routes(app: App) -> Router {
         .route("/api/projects/checks/{mode}", post(projects::access))
         .route("/api/projects/computers", post(projects::computers))
         .route("/api/organizations/{name}", post(organization))
+        .route("/api/ubuntu-worker", get(download_worker))
         .route("/api/computers", get(networks).post(change))
         .route("/api/computers/{computer}/{action}", post(availability))
         .route("/api/watch/{target}", post(watch))

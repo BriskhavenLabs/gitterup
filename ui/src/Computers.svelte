@@ -2,8 +2,8 @@
   import { Monitor, Plus, X } from '@lucide/svelte'
   type Invitation={id?:string;code?:string;address?:string;name?:string;remaining?:number;candidate?:string;failed?:number;message?:string;committing?:boolean}
   type Worker={id:string;name:string;online:boolean;capacity?:{cores:number;free_gib:number;busy:boolean}|null}
-  let {project,allowWorker,ready,canWorker,container=false,pairing,worker:current,workers,occupied,busy:currentBusy,token}:{
-    project:string;allowWorker:(id:string)=>Promise<void>;ready:boolean;canWorker:boolean
+  let {ubuntuWorker,project,allowWorker,ready,canWorker,container=false,pairing,worker:current,workers,occupied,busy:currentBusy,token}:{
+    ubuntuWorker?:string|null;project:string;allowWorker:(id:string)=>Promise<void>;ready:boolean;canWorker:boolean
     workers?:Worker[];occupied?:Record<string,string>;container?:boolean;pairing:Invitation;worker:Worker|null;busy:boolean;token:string
   }=$props()
   let expanded=$state(false)
@@ -30,6 +30,19 @@
   let networks=$state<string[]>([])
   let ip=$state('')
   const headers=$derived({'X-GitterUp':token,'Content-Type':'application/json'})
+  async function download(){
+    pending=true;error=''
+    try{
+      const response=await fetch('/api/ubuntu-worker',{headers})
+      if(!response.ok)throw Error('Couldn’t download the installer. Reconnect to the manager and try again.')
+      const link=document.createElement('a')
+      link.href=URL.createObjectURL(await response.blob())
+      link.download='gitterup-ubuntu-'+ubuntuWorker+'.tar.gz'
+      link.click()
+      setTimeout(()=>URL.revokeObjectURL(link.href),30000)
+    }catch(e){error=(e as Error).message}
+    finally{pending=false}
+  }
   async function show(add=false){
     expanded=true;error='';removalId=''
     selection=''
@@ -139,6 +152,15 @@
         </details>
       {/if}
       <button disabled={pending||!name.trim()} onclick={()=>change('invite')}>Create code</button>
+    {/if}
+    {#if ubuntuWorker && !pairing.code && !removing}
+      <details>
+        <summary>Set up an Ubuntu worker</summary>
+        <p>For Ubuntu 24.04 on {ubuntuWorker} only. On the worker, run <code>uname -m</code> to check. It should say <code>{ubuntuWorker==='ARM64'?'aarch64':'x86_64'}</code>.</p>
+        <button class="subtle" disabled={pending} onclick={download}>Download Ubuntu installer · {ubuntuWorker}</button>
+        <p>Copy the archive to the worker, extract it and open a terminal in <code>gitterup-worker</code>. Run <code>./install-worker.sh</code> as your regular user. For an existing worker, pause it first and use <code>./install-worker.sh --update</code>.</p>
+        <p>For a new worker, wait for “Build computer verified” before creating a code here.</p>
+      </details>
     {/if}
   </section>
 {/if}

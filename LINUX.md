@@ -10,18 +10,28 @@ Both types use the same project files. Upgrade the manager first. If it reports 
 
 Use a regular account with four or more processor cores, at least 8 GiB of usable memory and 24 GiB of free space in your home folder. Enable hardware virtualization. Ubuntu must provide access to the kernel virtual machine device (`/dev/kvm`). A cloud server or virtual machine may lack this feature.
 
-This developer preview has no published installer. From the repository root on a computer with Docker and the same processor type as the worker, build the folder below. Copy the whole folder to the worker, preserving executable permissions.
+### Get the installer from Docker Compose
+
+Choose **Add computer** or **Manage computer** → **Set up an Ubuntu worker**. Run `uname -m` on the worker. Choose the download only if the processor matches. ARM64 appears as `aarch64` and x64 appears as `x86_64`.
+
+Copy the archive to the worker and extract it in an empty folder. It contains the same program as your manager, a setup script and a service file. Keep your private dashboard link on the manager. You can reuse the archive for more workers of the same type. Continue at [Install on Ubuntu](#install-on-ubuntu).
+
+### Build the installer yourself
+
+For a native manager or a different processor, build the installer from the repository root on a computer with Docker. Copy the whole folder to the worker, preserving executable permissions.
 
 ```sh
-docker build --target linux-worker --output type=local,dest=worker-bundle .
+docker build --target linux-worker --output type=local,dest=gitterup-worker .
 ```
 
 To build for another processor, add `--platform linux/amd64` for x64 or `--platform linux/arm64` for ARM64 after `docker build`. Use a separate output folder for each. The installer checks the processor before changing your account.
 
+## Install on Ubuntu
+
 On the worker, sign in and run the installer from that folder.
 
 ```sh
-cd worker-bundle
+cd gitterup-worker
 ./install-worker.sh
 ```
 
