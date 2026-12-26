@@ -39,6 +39,7 @@ impl Watch {
 // served project. Only an accepted reservation consumes a turn.
 #[derive(Default)]
 struct Turns {
+    lookups: HashMap<String, (Uuid, Instant)>,
     tick: u64,
     owners: HashMap<String, u64>,
     projects: HashMap<String, u64>,
@@ -65,7 +66,6 @@ impl Turns {
 /// the service stops, without holding a catalog or database lock across a wait.
 pub(crate) async fn monitor(catalog: Arc<RwLock<Vec<Manager>>>) {
     let mut turns = Turns::default();
-    let mut last = HashMap::<String, (Uuid, Instant)>::new();
     loop {
         let mut projects = catalog.read().unwrap().clone();
         for manager in &projects {
@@ -101,12 +101,15 @@ pub(crate) async fn monitor(catalog: Arc<RwLock<Vec<Manager>>>) {
             {
                 continue;
             }
-            if last.get(&manager.project).is_some_and(|(version, at)| {
-                *version == w.version && at.elapsed() < Duration::from_secs(60)
-            }) {
+            if turns
+                .lookups
+                .get(&manager.project)
+                .is_some_and(|(version, at)| {
+                    *version == w.version && at.elapsed() < Duration::from_secs(60)
+                })
+            {
                 continue;
             }
-            last.insert(manager.project.clone(), (w.version, Instant::now()));
             let fill_idle_slot = w.either && w.queue;
             let before = turns.tick;
             if let Err(e) = manager.poll(w, &mut turns).await {
@@ -117,7 +120,7 @@ pub(crate) async fn monitor(catalog: Arc<RwLock<Vec<Manager>>>) {
                 // next queue request without waiting a full polling interval.
                 // A poll with no claim keeps its normal retry delay.
                 if fill_idle_slot {
-                    last.remove(&manager.project);
+                    turns.lookups.remove(&manager.project);
                 }
                 ran = true;
                 break;
@@ -281,6 +284,11 @@ impl Manager {
         } else if let Err(error) = crate::machine::ready(&self.current_image()?).await {
             return self.report_scan(w.version, Some(&error.to_string()));
         }
+        // Only a GitHub request consumes the polling interval. A worker
+        // can reconnect seconds after the manager starts.
+        turns
+            .lookups
+            .insert(self.project.clone(), (w.version, Instant::now()));
         let Ok((branch, sha, repo)) = self.gh.inspect(Scenario::Project).await else {
             return self.report_scan(
                 w.version,
@@ -416,6 +424,15 @@ mod tests {
         w.either = false;
         m.write_watch(&w).unwrap();
         assert_eq!(m.last_scan(&w), None);
+        let mut turns = Turns::default();
+        pair(&mut m, id, false, 20, false);
+        m.poll(w.clone(), &mut turns).await.unwrap();
+        assert!(turns.lookups.is_empty());
+        assert!(m.watch().unwrap().unwrap().warning.is_some());
+        pair(&mut m, id, true, 20, false);
+        m.poll(w.clone(), &mut turns).await.unwrap();
+        assert_eq!(turns.lookups[&m.project].0, w.version);
+        assert!(m.watch().unwrap().unwrap().warning.is_none());
         let writes = m.db.lock().unwrap().total_changes();
         m.poll(w.clone(), &mut Turns::default()).await.unwrap();
         let time = m.last_scan(&w).unwrap();

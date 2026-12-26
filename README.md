@@ -123,6 +123,14 @@ The Mac window reconnects automatically when the manager restarts. If you opened
 
 If the paired computer goes offline during a check, keep the manager running. After 45 seconds without a connection and once GitHub has released the runner, **Waiting for the computer** means cleanup will resume when the same computer returns. Leave the worker service running or restart it on that computer. GitterUp verifies cleanup without repeating the check, even if new checks are off. If you see **Cleanup needs attention** instead, review the problem and choose **Retry cleanup** when ready.
 
+### Check a running manager from a terminal
+
+Use `gitterup status --live` on the Mac running the desktop manager. If you built from source, use `./target/release/gitterup status --live`. For Docker Compose, run `docker compose exec -T manager gitterup --data /data status --live` from the stack folder.
+
+The short report shows the project, computer availability, automatic checks, waiting requests, active work and the latest result. A successful build can still need cleanup. If multiple projects are connected, the report defaults to the dashboard’s first project. Use `gitterup --selected example/site status --live` to choose another. Replace `example/site` with the name shown in the dashboard.
+
+This command reads the local dashboard through its private session. It needs no GitHub sign-in and starts no work. Use the dashboard for setup, full history and actions. Plain `gitterup status` still prints saved job history as JSON for the configured project.
+
 For terminal use, stop the idle dashboard service and run `gitterup run` from the build directory. Use `status` to inspect recent runs or `recover` after an interrupted check. Recovery reconciles the existing job without dispatching it again. Restarting the manager also runs recovery for the configured project.
 
 ## Test
@@ -249,7 +257,7 @@ With a paired worker, you can select **Use either computer** before turning on e
 
 GitterUp prefers the paired worker. If it is busy, offline, paused, awaiting cleanup or lacks capacity, the manager can run the check locally. Each computer needs at least four cores and 15 GiB of free space. If neither can run it, the manager waits and checks again. A job already assigned stays on its computer. Replacing or removing the paired worker stops new assignments under this setting until you turn it off and choose again. Dashboard-only managers cannot use this option.
 
-While the manager is running it checks the default branch once a minute when idle. Several changes between polls produce one build of the latest revision. The manager remembers the project identity, branch, computer and last claimed revision across restarts. It waits for the chosen computer to reconnect and verifies the project workflow before running. It never automatically retries a failed or interrupted build. Open the check details to see the revision and whether it started automatically.
+While the manager is running it checks the default branch once a minute when idle. If a computer is unavailable when a check is due, the manager checks availability again every few seconds. It can look for changes as soon as the computer is ready. Several changes between polls produce one build of the latest revision. The manager remembers the project identity, branch, computer and last claimed revision across restarts. It waits for the chosen computer to reconnect and verifies the project workflow before running. It never automatically retries a failed or interrupted build. Open the check details to see the revision and whether it started automatically.
 
 Look for **Last checked GitHub** to see when the manager last reached GitHub and verified the project. In queue mode this also requires a successful check for requests. The time updates even if there is nothing new to run. A warning leaves the previous time visible. After the manager restarts or you change the setting, the time appears after the next successful lookup. To see whether a build passed, open **Recent checks**.
 

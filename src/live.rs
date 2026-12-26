@@ -1,0 +1,272 @@
+//! Read the local dashboard without opening the job database or contacting GitHub.
+use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
+use std::{collections::HashMap, path::Path, time::Duration};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Summary {
+    project: String,
+    projects: Vec<String>,
+    manager_only: bool,
+    checks_disabled: bool,
+    occupancy: HashMap<String, String>,
+    paused: Vec<String>,
+    worker: Option<Worker>,
+    watch: Option<Watch>,
+    last_scan: Option<u64>,
+    waiting: Option<serde::de::IgnoredAny>,
+    jobs: Vec<crate::Job>,
+    recovering: Vec<String>,
+}
+#[derive(Deserialize)]
+struct Worker {
+    id: String,
+    name: String,
+    online: bool,
+    capacity: Option<Capacity>,
+}
+#[derive(Deserialize)]
+struct Capacity {
+    free_gib: u64,
+    cores: usize,
+    busy: bool,
+}
+#[derive(Deserialize)]
+struct Watch {
+    computer: String,
+    queue: bool,
+    warning: Option<String>,
+}
+
+// Parse only the exact address format written by the manager. Never include
+// the input, even partially, in errors or send a session outside loopback.
+fn session(address: &str) -> Option<(u16, &str)> {
+    let (port, secret) = address
+        .trim()
+        .strip_prefix("http://127.0.0.1:")?
+        .split_once("/#")?;
+    let number = port.parse::<u16>().ok()?;
+    (number > 0
+        && number.to_string() == port
+        && secret.len() == 32
+        && secret.bytes().all(|b| b.is_ascii_hexdigit()))
+    .then_some((number, secret))
+}
+
+fn text(label: &str) -> String {
+    label
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(140)
+        .collect()
+}
+
+impl Summary {
+    fn computer(&self, id: &str, worker: Option<&Worker>) -> String {
+        let mut states = Vec::new();
+        if let Some(owner) = self.occupancy.get(id) {
+            states.push(format!("reserved for {}", text(owner)));
+        }
+        if self.paused.iter().any(|item| item == id) {
+            states.push("paused".into());
+        }
+        if let Some(worker) = worker {
+            if !worker.online {
+                states.push("offline".into());
+            } else if let Some(info) = &worker.capacity {
+                if info.busy && !self.occupancy.contains_key(id) {
+                    states.push("busy".into());
+                }
+                if info.free_gib < 15 {
+                    states.push(format!("low disk space ({} GiB free)", info.free_gib));
+                }
+                if info.cores < 4 {
+                    states.push("needs four cores".into());
+                }
+            } else {
+                states.push("waiting for capacity".into());
+            }
+        }
+        if states.is_empty() {
+            "idle".into()
+        } else {
+            states.join(", ")
+        }
+    }
+
+    fn lines(&self, now: u64) -> Vec<String> {
+        let mut lines = vec![format!("{} · manager connected", text(&self.project))];
+        if self.projects.len() > 1 {
+            lines.push(format!(
+                "{} projects connected · use --selected owner/project to choose one",
+                self.projects.len()
+            ));
+        }
+        if !self.manager_only {
+            lines.push(format!("This computer · {}", self.computer("local", None)));
+        }
+        if let Some(w) = &self.worker {
+            lines.push(format!(
+                "{} · {}",
+                text(&w.name),
+                self.computer(&w.id, Some(w))
+            ));
+        } else if self.manager_only {
+            lines.push("Connect a computer to run checks".into());
+        }
+        if self.checks_disabled {
+            lines.push("Project checks are off".into());
+        } else if let Some(w) = &self.watch {
+            let source = if w.queue { "GitHub queue" } else { "New code" };
+            let when = match self.last_scan {
+                Some(t) if t <= now => format!("last checked GitHub {}s ago", now - t),
+                Some(_) => "check the manager clock".into(),
+                None => "waiting for the first lookup".into(),
+            };
+            lines.push(format!("{source} · {} · {when}", text(&w.computer)));
+            if let Some(warning) = &w.warning {
+                lines.push(text(warning));
+            }
+        } else {
+            lines.push("Automatic checks are off".into());
+        }
+        if self.waiting.is_some() {
+            lines.push("One request is waiting for a free computer".into());
+        }
+        for (index, j) in self.jobs.iter().enumerate() {
+            if index > 0 && j.cleanup == "clean" {
+                continue;
+            }
+            let stage = if self.recovering.contains(&j.name) {
+                "checking cleanup"
+            } else if j.stage == "saving" {
+                "saving result"
+            } else if j.stage == "reconnect" {
+                "waiting for reconnection"
+            } else if j.cleanup == "blocked" {
+                "cleanup needs attention"
+            } else if j.cleanup == "clean" {
+                "cleanup verified"
+            } else {
+                &j.stage
+            };
+            let result = j.result.as_deref().unwrap_or("in progress");
+            let run = j
+                .run_id
+                .map(|id| format!("GitHub run {id}"))
+                .unwrap_or_else(|| "Check".into());
+            lines.push(format!(
+                "{run} · {} · {} · {}",
+                text(j.worker_name.as_deref().unwrap_or("this computer")),
+                text(result),
+                text(stage)
+            ));
+        }
+        lines
+    }
+}
+
+/// Print a bounded summary for a running manager in the given data directory.
+/// Accept an optional connected project. Return errors for unavailable sessions,
+/// unrecognized projects or invalid replies. Never start jobs or open a browser.
+pub(crate) async fn show(root: &Path, selected: Option<&str>) -> Result<()> {
+    // Stopped services leave the previous session file behind. Refuse to
+    // contact a different local process which might have reused that port.
+    let lock = std::fs::File::open(root.join("manager.lock"))
+        .context("Start the desktop or Compose manager first")?;
+    match fs2::FileExt::try_lock_shared(&lock) {
+        Ok(()) => anyhow::bail!("The manager is stopped. Start it before checking live status."),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => (),
+        Err(e) => return Err(e.into()),
+    }
+    let address = std::fs::read_to_string(root.join("dashboard.url"))
+        .context("Start the desktop or Compose manager first")?;
+    let (port, secret) =
+        session(&address).context("Invalid local session. Restart the manager.")?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(4))
+        .build()?;
+    let mut req = client
+        .get(format!("http://127.0.0.1:{port}/api/status"))
+        .header("x-gitterup", secret);
+    if let Some(project) = selected {
+        ensure!(
+            crate::github::valid_repo(project),
+            "Use --selected owner/project"
+        );
+        req = req.query(&[("project", project)]);
+    }
+    let response = req.send().await.map_err(|_| {
+        anyhow::anyhow!("Cannot reach the local manager. Check that it is running.")
+    })?;
+    ensure!(
+        response.status() != reqwest::StatusCode::FORBIDDEN,
+        "Choose a connected project with --selected owner/project"
+    );
+    ensure!(
+        response.status().is_success(),
+        "Cannot read the local session. Check the manager and try again."
+    );
+    let state: Summary = response.json().await.map_err(|_| {
+        anyhow::anyhow!("Unexpected manager response. Check the installed version.")
+    })?;
+    ensure!(
+        selected.is_none_or(|name| name == state.project),
+        "The manager returned a different project"
+    );
+    for line in state.lines(crate::now()) {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_accept_exact_loopback_sessions() {
+        let secret = "a".repeat(32);
+        assert_eq!(
+            session(&format!("http://127.0.0.1:1234/#{secret}")),
+            Some((1234, secret.as_str()))
+        );
+        for bad in [
+            "http://example.invalid:1234/",
+            "http://127.0.0.1:1234/other",
+            "http://127.0.0.1:1234@example.invalid/",
+            "http://127.0.0.1:0/",
+            "http://localhost:1234/",
+        ] {
+            assert!(session(&format!("{bad}#{secret}")).is_none());
+        }
+        assert!(session("http://127.0.0.1:1234/#short").is_none());
+    }
+
+    #[test]
+    fn keep_cleanup_and_result_separate_and_omit_private_details() {
+        let mut job = crate::Job::new("example/site", crate::Scenario::Project);
+        job.result = Some("success".into());
+        job.stage = "attention".into();
+        job.cleanup = "blocked".into();
+        job.detail = Some("private detail".into());
+        job.finished = Some(100);
+        let summary:Summary=serde_json::from_value(serde_json::json!({
+            "project":"example/site","projects":["example/site"],"managerOnly":false,
+            "checksDisabled":false,"occupancy":{"local":"example/site"},"paused":["paired"],
+            "worker":{"id":"paired","name":"Build\nMac","online":true,"capacity":{"cores":4,"free_gib":10,"busy":false}},
+            "watch":{"computer":"Build Mac","queue":true,"warning":null},"lastScan":100,
+            "waiting":{"sha":"private revision"},"jobs":[job],"recovering":[]
+        })).unwrap();
+        let output = summary.lines(111).join("\n");
+        assert!(output.contains("success · cleanup needs attention"));
+        assert!(output.contains("BuildMac · paused, low disk space"));
+        assert!(output.contains("reserved for example/site"));
+        assert!(output.contains("last checked GitHub 11s ago"));
+        assert!(output.contains("waiting for a free computer"));
+        assert!(!output.contains("private"));
+    }
+}

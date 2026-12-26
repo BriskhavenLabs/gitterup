@@ -3,6 +3,7 @@ mod connection;
 mod github;
 mod images;
 mod link;
+mod live;
 mod machine;
 mod organizations;
 mod preflight;
@@ -100,7 +101,11 @@ enum Action {
     /// Reconcile a check after the manager was interrupted. Never replay it.
     Recover,
     /// Show recent jobs without connecting to GitHub.
-    Status,
+    Status {
+        /// Read a short summary from the running desktop or Compose manager instead.
+        #[arg(long)]
+        live: bool,
+    },
 }
 #[derive(Clone, Copy, ValueEnum, Serialize, Deserialize, PartialEq, Debug)]
 #[serde(rename_all = "lowercase")]
@@ -935,6 +940,9 @@ async fn main() -> Result<()> {
         .data
         .or_else(|| dirs::data_local_dir().map(|p| p.join("gitterup")))
         .context("Choose a data directory")?;
+    if matches!(opts.command, Action::Status { live: true }) {
+        return live::show(&root, opts.selected.as_deref()).await;
+    }
     std::fs::create_dir_all(&root)?;
     if let Action::Image { action } = opts.command {
         return images::run(&root, &opts.image, action, None).await;
@@ -945,7 +953,7 @@ async fn main() -> Result<()> {
     if matches!(opts.command, Action::Preflight { prepare: false }) {
         return preflight::run(&root, false).await;
     }
-    let status = matches!(opts.command, Action::Status);
+    let status = matches!(opts.command, Action::Status { .. });
     let lock = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -1079,7 +1087,7 @@ async fn main() -> Result<()> {
                 manager.recover().await?
             }
         }
-        Action::Status => println!("{}", serde_json::to_string_pretty(&m.jobs()?)?),
+        Action::Status { .. } => println!("{}", serde_json::to_string_pretty(&m.jobs()?)?),
         Action::Doctor => {
             machine::ready(&m.current_image()?).await?;
             m.gh.inspect(Scenario::Check).await?;
