@@ -13,16 +13,42 @@ pub(crate) struct Ticket {
     pub(crate) job: u64,
 }
 
-fn eligible(run: &Value, repo: u64, branch: &str, sha: &str) -> bool {
+pub(crate) enum Lookup {
+    Ready(Ticket),
+    Review { run: u64, reason: &'static str },
+    Empty,
+}
+
+fn same_request(run: &Value, repo: u64, branch: &str) -> bool {
     let (file, _) = workflow(Scenario::Project);
     run["display_title"] == TITLE
         && run["event"] == "workflow_dispatch"
         && run["path"] == format!(".github/workflows/{file}")
-        && run["run_attempt"] == 1
         && run["head_branch"] == branch
-        && run["head_sha"] == sha
         && run["repository"]["id"] == repo
         && run["head_repository"]["id"] == repo
+}
+
+fn eligible(run: &Value, repo: u64, branch: &str, sha: &str) -> bool {
+    same_request(run, repo, branch) && run["run_attempt"] == 1 && run["head_sha"] == sha
+}
+
+// Report only a recognized request on the selected default branch. A title
+// still being filled in by GitHub is neither eligible nor a reason to warn.
+fn skipped(run: &Value, sha: &str) -> Option<&'static str> {
+    let attempt = run["run_attempt"].as_u64()?;
+    let head = run["head_sha"].as_str()?;
+    if attempt > 1 {
+        Some(
+            "GitterUp skips reruns. Review the waiting run on GitHub and use Run workflow for a new request.",
+        )
+    } else if attempt == 1 && !head.is_empty() && head != sha {
+        Some(
+            "This request is for a different revision. Review it on GitHub and request a check of the latest code.",
+        )
+    } else {
+        None
+    }
 }
 
 // GitHub can change an unassigned job from null to zero while it waits.
@@ -71,25 +97,33 @@ fn waiting(reply: &Value, run: u64, branch: &str, sha: &str) -> Option<Ticket> {
 }
 
 impl Github {
-    /// Find eligible queued builds for this project revision, oldest run ID first.
-    /// Skip previously claimed IDs and other requests. Propagate API and malformed list errors.
+    /// Find the oldest eligible request for this repository, branch and revision.
+    /// Skip IDs already claimed by this manager. If none can run, return the oldest
+    /// unclaimed stale request or rerun for review. Propagate API, list and claim errors.
     pub(crate) async fn queued(
         &self,
         repo: u64,
         branch: &str,
         sha: &str,
         claimed: impl Fn(u64) -> Result<bool>,
-    ) -> Result<Option<Ticket>> {
+    ) -> Result<Lookup> {
         let (file, _) = workflow(Scenario::Project);
         let mut runs = Vec::new();
+        let mut review = Vec::new();
         for page in 1..=10 {
             let response=self.get(&format!("/actions/workflows/{file}/runs?event=workflow_dispatch&status=queued&per_page=100&page={page}")).await?;
             let rows = response["workflow_runs"]
                 .as_array()
                 .context("Missing workflow runs")?;
             for run in rows {
-                if run["status"] == "queued" && eligible(run, repo, branch, sha) {
-                    runs.push(run["id"].as_u64().context("Missing queued run ID")?);
+                if run["status"] != "queued" || !same_request(run, repo, branch) {
+                    continue;
+                }
+                let id = run["id"].as_u64().context("Missing queued run ID")?;
+                if eligible(run, repo, branch, sha) {
+                    runs.push(id);
+                } else if let Some(reason) = skipped(run, sha) {
+                    review.push((id, reason));
                 }
             }
             if rows.len() < 100 {
@@ -105,10 +139,16 @@ impl Github {
             }
             let jobs = self.get(&format!("/actions/runs/{run}/jobs")).await?;
             if let Some(ticket) = waiting(&jobs, run, branch, sha) {
-                return Ok(Some(ticket));
+                return Ok(Lookup::Ready(ticket));
             }
         }
-        Ok(None)
+        review.sort_unstable();
+        for (run, reason) in review {
+            if !claimed(run)? {
+                return Ok(Lookup::Review { run, reason });
+            }
+        }
+        Ok(Lookup::Empty)
     }
 
     /// Recheck the queued job before preparing a guest or issuing its registration.

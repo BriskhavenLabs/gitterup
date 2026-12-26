@@ -493,6 +493,8 @@ Use this option for a trusted private project with the matching [project workflo
 3. On GitHub, open **Actions**, choose **Test project** and select **Run workflow**. Use the default branch and leave the ticket blank.
 4. Look for **GitHub request** in the dashboard history. **Turn off** stops new pickups. **Stop check** requests cancellation of an active check.
 
+If no eligible request is ready, **Review waiting run on GitHub** identifies the oldest unclaimed request for a different revision or a rerun on the default branch. The dashboard and `gitterup status --live` explain why GitterUp skipped it. Check the linked run before cancelling it on GitHub. Choose **Run workflow** for a new request against the latest code. GitterUp leaves the skipped request alone. The link clears after a successful scan finds no skipped requests or finds eligible work.
+
 The manager checks once a minute when idle. With **Use either computer** enabled, it looks for another request immediately after assigning one so both computers can work. Other waiting projects still get a turn. It accepts only first attempts for the latest default branch revision, with one waiting verification job and the expected repository, workflow and labels. It records the run and job IDs before preparing a guest. Each run can be picked up once on this installation. If a request becomes stale or a build is interrupted, cancel any remaining request on GitHub and start a fresh one. Use only one manager per project. Repository runners can receive other matching jobs, so keep all workflows and collaborators trusted.
 
 ## Verify parallel checks

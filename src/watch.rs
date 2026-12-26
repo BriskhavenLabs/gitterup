@@ -27,6 +27,8 @@ pub(crate) struct Watch {
     computer: String,
     sha: String,
     warning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review_run: Option<u64>,
 }
 impl Watch {
     fn allows(&self, worker: Option<Uuid>) -> bool {
@@ -161,6 +163,7 @@ impl Manager {
             computer,
             sha,
             warning: None,
+            review_run: None,
         })
     }
     /// Stop future checks for this project. Active jobs continue. Return persistence errors.
@@ -184,17 +187,29 @@ impl Manager {
     }
 
     fn report_scan(&self, version: Uuid, message: Option<&str>) -> Result<()> {
+        self.save_scan(version, message, None)
+    }
+
+    // A skipped request is a successful GitHub read even when it needs
+    // attention. Replace its link and explanation together on every scan.
+    fn save_scan(
+        &self,
+        version: Uuid,
+        message: Option<&str>,
+        review_run: Option<u64>,
+    ) -> Result<()> {
         let _lock = self.active.lock().unwrap();
         if let Some(mut w) = self.watch()?
             && w.version == version
         {
-            if message.is_none() {
+            if message.is_none() || review_run.is_some() {
                 self.scans
                     .lock()
                     .unwrap()
                     .insert(self.storage_key(), (version, crate::now()));
             }
-            if w.warning.as_deref() != message {
+            if w.warning.as_deref() != message || w.review_run != review_run {
+                w.review_run = review_run;
                 w.warning = message.map(String::from);
                 self.write_watch(&w)?;
             }
@@ -259,12 +274,17 @@ impl Manager {
             return self.report_scan(w.version,Some("The project or its main branch changed. Review it before enabling checks again."));
         }
         let ticket = if w.queue {
-            let next = match self
+            use crate::github::queue::Lookup;
+            match self
                 .gh
                 .queued(repo, &branch, &sha, |id| self.claimed(id))
                 .await
             {
-                Ok(next) => next,
+                Ok(Lookup::Ready(ticket)) => Some(ticket),
+                Ok(Lookup::Empty) => return self.report_scan(w.version, None),
+                Ok(Lookup::Review { run, reason }) => {
+                    return self.save_scan(w.version, Some(reason), Some(run));
+                }
                 Err(error) => {
                     return self.report_scan(
                         w.version,
@@ -274,11 +294,7 @@ impl Manager {
                         )),
                     );
                 }
-            };
-            if next.is_none() {
-                return self.report_scan(w.version, None);
             }
-            next
         } else {
             None
         };
@@ -364,6 +380,7 @@ mod tests {
             computer: "Pair".into(),
             sha: "previous".into(),
             warning: None,
+            review_run: None,
         }
     }
     fn pair(m: &mut Manager, id: Uuid, online: bool, free: u64, busy: bool) {
@@ -599,6 +616,79 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn skipped_queue_requests_never_claim_or_hide_eligible_work() {
+        use axum::{Json, Router, routing::get};
+        use serde_json::json;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut m = crate::tests::fixture();
+        m.gh.use_test_server(listener.local_addr().unwrap().port());
+        let item = |id, sha: &str, attempt| {
+            json!({
+                "id":id, "head_sha":sha, "run_attempt":attempt, "status":"queued",
+                "display_title":"GitterUp project check", "event":"workflow_dispatch",
+                "path":".github/workflows/gitterup-project.yml", "head_branch":"main",
+                "repository":{"id":1}, "head_repository":{"id":1}
+            })
+        };
+        let mut foreign = item(1, "old", 1);
+        foreign["head_repository"]["id"] = json!(2);
+        let mut pending = item(2, "old", 1);
+        pending["display_title"] = json!("Test project");
+        let rows = Arc::new(std::sync::Mutex::new(vec![foreign, pending]));
+        let response = rows.clone();
+        let routes=Router::new()
+            .route("/",get(||async {Json(json!({"private":true,"archived":false,"fork":false,"id":1,"default_branch":"main"}))}))
+            .route("/commits/HEAD",get(||async {Json(json!({"sha":"tip"}))}))
+            .route("/contents/.github/workflows/gitterup-project.yml",get(|| async {include_str!("../.github/workflows/gitterup-project.yml")}))
+            .route("/actions/workflows/gitterup-project.yml/runs",get(move || {
+                let runs=response.lock().unwrap().clone();
+                async move {Json(json!({"workflow_runs":runs}))}
+            }))
+            .route("/actions/runs/5/jobs",get(||async {Json(json!({"total_count":1,"jobs":[{
+                "id":6,"run_id":5,"run_attempt":1,"head_sha":"tip","head_branch":"main","name":"verify",
+                "status":"queued","runner_id":null,"labels":["self-hosted","Linux","gitterup-5"]}]}))}))
+            .route("/git/trees/tip",get(||async {Json(json!({"truncated":false,"tree":[
+                {"path":"package.json","mode":"100644","type":"blob","size":55},
+                {"path":"package-lock.json","mode":"100644","type":"blob","size":120}
+            ]}))}))
+            .route("/contents/package.json",get(||async {r#"{"scripts":{"test":"run tests"}}"#}));
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        let id = Uuid::new_v4();
+        pair(&mut m, id, true, 20, false);
+        let mut w = either_watch(id);
+        w.queue = true;
+        w.either = false;
+        m.write_watch(&w).unwrap();
+        let mut scan = Scan::default();
+        m.poll(w.clone(), &mut scan).await.unwrap();
+        assert!(m.watch().unwrap().unwrap().warning.is_none());
+        rows.lock()
+            .unwrap()
+            .extend([item(4, "tip", 2), item(3, "old", 1)]);
+        for (run, reason) in [(3, "different revision"), (4, "reruns")] {
+            m.poll(w.clone(), &mut scan).await.unwrap();
+            let saved = m.watch().unwrap().unwrap();
+            assert!(m.last_scan(&saved).is_some());
+            assert_eq!(saved.review_run, Some(run));
+            assert!(saved.warning.unwrap().contains(reason));
+            assert!(scan.ready.is_none() && !m.claimed(run).unwrap());
+            rows.lock().unwrap().retain(|row| row["id"] != run);
+        }
+        rows.lock()
+            .unwrap()
+            .extend([item(3, "old", 1), item(5, "tip", 1)]);
+        m.poll(w.clone(), &mut scan).await.unwrap();
+        assert_eq!(scan.ready.take().unwrap().ticket.unwrap().run, 5);
+        assert!(m.watch().unwrap().unwrap().review_run.is_none());
+        rows.lock().unwrap().clear();
+        m.poll(w, &mut scan).await.unwrap();
+        let saved = m.watch().unwrap().unwrap();
+        assert!(saved.warning.is_none() && saved.review_run.is_none());
+        assert!(m.jobs().unwrap().is_empty());
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn offline_worker_can_join_only_an_approved_flexible_watch() {
         use axum::{Json, Router, routing::get};
         use serde_json::json;
@@ -823,6 +913,7 @@ mod tests {
             computer: "Local".into(),
             sha: "original".into(),
             warning: None,
+            review_run: None,
         };
         m.write_watch(&watch).unwrap();
         other.write_watch(&watch).unwrap();
@@ -884,6 +975,7 @@ mod tests {
             computer: "Local".into(),
             sha: "same".into(),
             warning: None,
+            review_run: None,
         };
         m.write_watch(&w).unwrap();
         let take = |m: &Manager, run| {
@@ -935,6 +1027,7 @@ mod tests {
             computer: "Example".into(),
             sha: "one".into(),
             warning: None,
+            review_run: None,
         };
         m.write_watch(&w).unwrap();
         let reserve = |m: &Manager, sha: &str| {

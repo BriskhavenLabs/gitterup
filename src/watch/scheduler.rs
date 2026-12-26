@@ -294,6 +294,7 @@ mod tests {
             computer: "worker".into(),
             sha: "before".into(),
             warning: None,
+            review_run: None,
         };
         m.set_allowed(crate::placement::Allowed {
             local: true,
@@ -382,6 +383,7 @@ mod tests {
                 computer: "worker".into(),
                 sha: "current".into(),
                 warning: None,
+                review_run: None,
             };
             m.set_allowed(crate::placement::Allowed {
                 local: true,

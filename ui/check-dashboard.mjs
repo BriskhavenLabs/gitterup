@@ -179,8 +179,18 @@ try {
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
     await button('Turn on').click()
     await page.getByText('GitHub queue on · Build Mac or this computer').waitFor()
+    const reviewRun=automatic.getByRole('link',{name:'Review waiting run on GitHub'})
+    state.watch.warning='GitterUp skips reruns.'
+    state.watch.review_run=42
+    socket.send(JSON.stringify(state))
+    await automatic.getByText(state.watch.warning).waitFor()
+    assert.equal(await reviewRun.getAttribute('href'),'https://github.com/example/sample/actions/runs/42')
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+    state.watch.warning=null
+    delete state.watch.review_run
     state.paused=['local']
     socket.send(JSON.stringify(state))
+    await reviewRun.waitFor({state:'detached'})
     await automatic.getByText('Build Mac is offline. This computer is paused. Checks will wait.').waitFor()
     worker.online=true
     socket.send(JSON.stringify(state))

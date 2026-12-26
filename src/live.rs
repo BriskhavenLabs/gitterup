@@ -51,6 +51,7 @@ struct Watch {
     computer: String,
     queue: bool,
     warning: Option<String>,
+    review_run: Option<u64>,
 }
 
 // Parse only the exact address format written by the manager. Never include
@@ -163,6 +164,14 @@ impl Summary {
             lines.push(format!("{source} · {} · {when}", text(&w.computer)));
             if let Some(warning) = &w.warning {
                 lines.push(text(warning));
+                if w.queue
+                    && let Some(id) = w.review_run
+                {
+                    lines.push(format!(
+                        "https://github.com/{}/actions/runs/{id}",
+                        text(&self.project)
+                    ));
+                }
             }
         } else {
             lines.push("Automatic checks are off".into());
@@ -465,7 +474,7 @@ mod tests {
             "project":"example/site","projects":["example/site"],"managerOnly":false,
             "checksDisabled":false,"occupancy":{"local":"example/site"},"paused":["paired"],
             "worker":{"id":"paired","name":"Build\nMac","online":true,"capacity":{"cores":4,"free_gib":10,"busy":false}},
-            "watch":{"computer":"Build Mac","queue":true,"warning":null},"lastScan":100,
+            "watch":{"computer":"Build Mac","queue":true,"warning":"Review this request.","review_run":42},"lastScan":100,
             "waiting":{"sha":"private revision"},"jobs":[job],"recovering":[]
         })).unwrap();
         let output = summary.lines(111).join("\n");
@@ -477,6 +486,7 @@ mod tests {
         assert!(output.contains("BuildMac · paused, low disk space"));
         assert!(output.contains("reserved for example/site"));
         assert!(output.contains("last checked GitHub 11s ago"));
+        assert!(output.contains("https://github.com/example/site/actions/runs/42"));
         assert!(output.contains("waiting for a free computer"));
         assert!(!output.contains("private"));
     }
