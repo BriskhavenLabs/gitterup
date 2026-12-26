@@ -505,6 +505,12 @@ impl Manager {
             "The project changed before the check started"
         );
         j.sha = sha;
+        // A worker can restart between its last heartbeat and this request.
+        // Confirm the connection before any guest or dispatch side effects.
+        let remote = match j.worker_id {
+            Some(id) if !*stop.borrow() => Some(self.paired(id)?.ready_assignment().await?),
+            _ => None,
+        };
         if j.queued_job.is_some() {
             self.gh.verify_waiting(j).await?;
         }
@@ -519,10 +525,6 @@ impl Manager {
             return Ok(());
         }
         self.step(j, "preparing")?;
-        let remote = j
-            .worker_id
-            .map(|id| self.paired(id)?.assignment())
-            .transpose()?;
         if let Some(worker) = &remote {
             worker.request(j.arch.prepare(j.name.clone())).await?;
         } else {

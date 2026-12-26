@@ -293,6 +293,24 @@ impl Link {
             None
         }
     }
+    /// Confirm this paired worker is responding before preparing a guest.
+    /// Takes no inputs. Return a pinned connection or fail after a short restart
+    /// window. Only the read-only ping can be retried across connections.
+    pub(crate) async fn ready_assignment(&self) -> Result<Assignment> {
+        timeout(Duration::from_secs(15), async {
+            loop {
+                if let Ok(worker) = self.assignment()
+                    && worker.request(Command::Ping).await.is_ok()
+                {
+                    return worker;
+                }
+                sleep(Duration::from_millis(250)).await;
+            }
+        })
+        .await
+        .context("The paired computer did not reconnect. Check that it is running and try again.")
+    }
+
     /// Capture this connection for one assignment. Fail when the worker is offline.
     pub(crate) fn assignment(&self) -> Result<Assignment> {
         Ok(Assignment {
@@ -357,9 +375,7 @@ impl Link {
                 receive(&mut stream).await
             })
             .await??;
-            if let Some(answer) = answer {
-                let _ = answer.send(reply == Reply::Ok);
-            } else {
+            if matches!(command, Command::Ping) {
                 let capacity = match reply {
                     Reply::Ok => None,
                     Reply::Capacity(info) => Some(info),
@@ -367,6 +383,11 @@ impl Link {
                 };
                 *self.capacity.lock().unwrap() = capacity;
                 *self.channel.lock().unwrap() = Some(tx.clone());
+                if let Some(answer) = answer {
+                    let _ = answer.send(true);
+                }
+            } else if let Some(answer) = answer {
+                let _ = answer.send(reply == Reply::Ok);
             }
         }
     }
@@ -947,6 +968,42 @@ mod tests {
                 .stopped_guest
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn restart_before_preparation_retries_only_the_probe() {
+        let link = Link::reported(Uuid::new_v4(), true, 20, false);
+        let (stale, mut old) = mpsc::channel(1);
+        *link.channel.lock().unwrap() = Some(stale);
+        let manager = link.clone();
+        let check = tokio::spawn(async move {
+            let worker = manager.ready_assignment().await.unwrap();
+            worker
+                .request(Command::Prepare("example".into()))
+                .await
+                .unwrap();
+        });
+        let (first, reply) = old.recv().await.unwrap();
+        assert!(matches!(first, Command::Ping));
+        drop(old);
+        drop(reply);
+
+        let (session, mut peer) = tokio::io::duplex(4096);
+        let manager = link.clone();
+        let serving = tokio::spawn(async move { manager.session(session).await });
+        timeout(Duration::from_secs(3),async {
+            // An initial heartbeat publishes the replacement connection.
+            // The next ping confirms it before the first prepare request.
+            for _ in 0..2 {
+                assert!(matches!(receive::<Command>(&mut peer).await.unwrap(),Command::Ping));
+                let report = link.capacity.lock().unwrap().clone().unwrap();
+                send(&mut peer,&Reply::Capacity(report)).await.unwrap();
+            }
+            assert!(matches!(receive::<Command>(&mut peer).await.unwrap(),Command::Prepare(name) if name=="example"));
+            send(&mut peer,&Reply::Ok).await.unwrap();
+            check.await.unwrap();
+        }).await.unwrap();
+        serving.abort();
     }
 
     #[tokio::test]
