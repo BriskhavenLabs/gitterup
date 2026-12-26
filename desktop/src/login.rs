@@ -31,7 +31,7 @@ pub(super) fn menu(app: &AppHandle) -> Result<()> {
             let export = MenuItem::with_id(
                 app,
                 "ubuntu-installer",
-                "Save Ubuntu Installer to Downloads",
+                "Show Ubuntu Installer in Finder",
                 true,
                 None::<&str>,
             )?;

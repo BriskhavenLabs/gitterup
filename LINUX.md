@@ -12,7 +12,7 @@ Use a regular account with four or more processor cores, at least 8 GiB of usabl
 
 ### Get the installer from a Mac
 
-In GitterUp, choose **GitterUp → Save Ubuntu Installer to Downloads**. Finder shows the new copy. Earlier downloads stay in place. This menu item appears in [Mac builds with the Ubuntu installer](README.md#build-the-disk-image).
+In GitterUp, choose **GitterUp → Show Ubuntu Installer in Finder**. Finder selects a copy you can transfer. GitterUp can recreate this copy if you move it. This menu item appears in [Mac builds with the Ubuntu installer](README.md#build-the-disk-image).
 
 Copy the archive to your Ubuntu computer and extract it in an empty folder. The installer picks the correct program for that computer. The same download works for both processor types. Continue at [Install on Ubuntu](#install-on-ubuntu). The archive contains no login or pairing information.
 
