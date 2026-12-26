@@ -210,9 +210,12 @@ pub(crate) struct Computers {
     state: Arc<Mutex<State>>,
 }
 
-/// Return the fixed worker endpoint published by Compose. Reject non-private addresses.
+// Port 5785 belongs to setup. Keep both Compose files in sync with this list.
+pub(super) const WORKER_PORTS: [u16; 4] = [5784, 5786, 5787, 5788];
+
+/// Return the first Compose endpoint for the supplied IP or reject a non-private address.
 pub(crate) fn published_address(ip: Ipv4Addr) -> Result<SocketAddrV4> {
-    let addr = SocketAddrV4::new(ip, 5784);
+    let addr = SocketAddrV4::new(ip, WORKER_PORTS[0]);
     validate(addr)?;
     Ok(addr)
 }
@@ -234,7 +237,7 @@ impl Computers {
             })),
         }
     }
-    /// Reopen the original pairing and additional native listeners under root.
+    /// Reopen the original pairing and additional listeners under root.
     /// Return the registry, or fail if a saved identity cannot be restored.
     pub(crate) async fn restore(root: PathBuf, published: Option<SocketAddrV4>) -> Result<Self> {
         let extra = root.join("paired-workers");
@@ -250,10 +253,6 @@ impl Computers {
                 if !entry.path().join("manager-link.json").try_exists()? {
                     continue;
                 }
-                ensure!(
-                    published.is_none(),
-                    "Additional computers need a native manager"
-                );
                 let id = Uuid::parse_str(&entry.file_name().to_string_lossy())?;
                 dirs.push((id, entry.path()));
             }
@@ -262,7 +261,7 @@ impl Computers {
         let original = Link::open(&root, published).await?;
         let registry = Self::new(root, original, published);
         for (id, dir) in dirs {
-            let worker = Link::open(&dir, None)
+            let worker = Link::open(&dir, published)
                 .await?
                 .context("Missing saved pairing")?;
             ensure!(
@@ -316,8 +315,8 @@ impl Computers {
         self.published
             .map_or_else(addresses, |addr| vec![*addr.ip()])
     }
-    /// Start a single five-minute invitation on a chosen local interface. Fail if already
-    /// paired or the address cannot be used. The dashboard stays on loopback.
+    /// Start a single five-minute invitation on a chosen local interface. Fail if another invitation is open or
+    /// the address cannot be used. The dashboard stays on loopback.
     pub(crate) async fn begin(&self, name: String, ip: Option<Ipv4Addr>) -> Result<()> {
         let available = self.networks();
         let ip = ip
@@ -331,11 +330,24 @@ impl Computers {
     }
     async fn listen(&self, name: String, ip: Ipv4Addr, lifetime: Duration) -> Result<()> {
         ensure!(name_ok(&name), "Enter a short computer name.");
-        let listener = TcpListener::bind(
-            self.published
-                .map_or((ip, 0), |addr| (Ipv4Addr::UNSPECIFIED, addr.port())),
-        )
-        .await?;
+        let listener = if self.published.is_some() {
+            // A paired worker keeps its listener even when offline. Binding reserves
+            // a free port atomically and lets us reuse ports after removal.
+            let mut free = None;
+            for port in WORKER_PORTS {
+                match TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await {
+                    Ok(listener) => {
+                        free = Some(listener);
+                        break;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => continue,
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            free.context("All four worker ports are in use. Remove a computer to pair another.")?
+        } else {
+            TcpListener::bind((ip, 0)).await?
+        };
         let address = SocketAddrV4::new(ip, listener.local_addr()?.port());
         validate(address)?;
         let beacon = if self.published.is_some() || ip.is_loopback() {
@@ -346,10 +358,7 @@ impl Computers {
                 .ok()
         };
         let mut state = self.state.lock().unwrap();
-        ensure!(
-            state.pending.is_none() && (self.published.is_none() || state.workers.is_empty()),
-            "An invitation is open or the published port is already paired."
-        );
+        ensure!(state.pending.is_none(), "An invitation is already open.");
         let deadline = Instant::now() + lifetime;
         let code = format!("{:08}", OsRng.gen_range(0..100_000_000u32));
         state.message = None;
@@ -449,10 +458,6 @@ impl Computers {
             };
             identity.server()?;
             let dir = if self.root.join("manager-link.json").try_exists()? {
-                ensure!(
-                    self.published.is_none(),
-                    "The published port is already paired."
-                );
                 let extra = self.root.join("paired-workers");
                 std::fs::create_dir_all(&extra)?;
                 ensure!(!extra.is_symlink(), "Unexpected pairing folder");

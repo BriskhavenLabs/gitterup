@@ -29,6 +29,7 @@ services:
     ports:
       - "127.0.0.1:5783:5783"
       - "${GITTERUP_WORKER_IP:-127.0.0.1}:5784:5784"
+      - "${GITTERUP_WORKER_IP:-127.0.0.1}:5786-5788:5786-5788"
     volumes:
       - state:/data
       - keys:/keys:ro

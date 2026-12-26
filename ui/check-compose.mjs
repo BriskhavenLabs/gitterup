@@ -7,7 +7,7 @@
 import {chromium} from 'playwright'
 import {spawn,execFileSync} from 'node:child_process'
 import {once} from 'node:events'
-import {mkdtemp,rm,access} from 'node:fs/promises'
+import {mkdtemp,rm,access,mkdir} from 'node:fs/promises'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import assert from 'node:assert/strict'
@@ -18,7 +18,8 @@ const live=process.argv.includes('--live')
 const compose=(...args)=>execFileSync('docker',['compose',...args],{encoding:'utf8',stdio:['ignore','pipe','pipe']})
 const root=await mkdtemp(join(tmpdir(),'gu-compose-'))
 const env={PATH:process.env.PATH,HOME:process.env.HOME,TMPDIR:tmpdir()}
-const launch=command=>spawn('../target/debug/gitterup',['--data',root,command],{env})
+const launch=(command,dir=root)=>spawn('../target/debug/gitterup',['--data',dir,command],{env})
+const extras=[]
 let browser,agent
 const original=process.env.COMPOSE_PROJECT_NAME
 let restored=false
@@ -114,6 +115,35 @@ try{
   await button('Manage computer').click()
   await page.getByText('Connected. Allowed to run checks for '+first.state.project+'.').waitFor()
   console.log('Restart, credential rotation, history and reconnection passed.')
+  const peers=[id]
+  async function addWorker(port,manager){
+    await button('Add another computer').click()
+    await button('Create code').click()
+    await page.locator('output').waitFor()
+    const {pairing}=await (await manager.api('status')).json()
+    assert.equal(pairing.address,'127.0.0.1:'+port)
+    const dir=join(root,crypto.randomUUID())
+    await mkdir(dir,{mode:0o700})
+    const child=launch('enroll',dir)
+    const exit=once(child,'exit')
+    child.stdin.end(JSON.stringify({name:'Worker '+port,code:pairing.code,address:pairing.address}))
+    await button('Confirm computer').click()
+    assert.equal((await exit)[0],0)
+    extras.push(launch('agent',dir))
+    await button('Switch this project').waitFor()
+    const current=await (await manager.api('status')).json()
+    assert.equal(current.allowed.worker,id)
+    const added=current.workers.filter(w=>!peers.includes(w.id))
+    assert.equal(added.length,1)
+    peers.push(added[0].id)
+    assert.equal((await manager.api('remote/'+added[0].id+'/check','POST')).status,409)
+  }
+  for(const port of [5786,5787,5788])await addWorker(port,next)
+  await page.getByText(/All four spaces/).waitFor()
+  assert.equal(await button('Add another computer').count(),0)
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  let manager=next
+  console.log('Four workers paired on separate ports. Extra workers denied project access.')
   if(process.argv.includes('--restore')){
     // Keep the archive in memory. It contains the private worker identity.
     compose('stop','manager')
@@ -125,6 +155,7 @@ try{
     execFileSync('docker',['compose','run','--rm','-T','--no-deps','--entrypoint','sh','manager','-ec','cd /data && test -z "$(ls -A)" && tar -xf -'],{input:backup,stdio:['pipe','ignore','pipe']})
     compose('up','-d','--no-build')
     const recovered=await dashboard(next)
+    manager=recovered
     assert.equal(recovered.state.worker.id,before.worker.id)
     assert.deepEqual(recovered.state.allowed,before.allowed)
     assert.deepEqual(recovered.state.jobs,before.jobs)
@@ -134,12 +165,43 @@ try{
     await page.getByText('Connected. Allowed to run checks for '+first.state.project+'.').waitFor()
     console.log('Restored pairing and history on a fresh volume. Worker reconnected.')
   }
-  await button('Remove computer').click()
-  await button('Confirm removal').click()
-  await button('Add computer').waitFor()
-  console.log('Removal passed.')
+  for(let attempt=0;attempt<120;attempt++){
+    const current=await (await manager.api('status')).json()
+    assert.deepEqual(current.workers.map(w=>w.id).sort(),[...peers].sort())
+    if(current.workers.every(w=>w.online))break
+    assert.ok(attempt<119,'Workers did not reconnect')
+    await wait(250)
+  }
+  async function remove(index){
+    if(peers.length>1)await page.getByLabel('Paired computer',{exact:true}).selectOption(peers[index])
+    await button('Remove computer').click()
+    await button('Confirm removal').click()
+    peers.splice(index,1)
+    for(let attempt=0;attempt<50;attempt++){
+      const current=await (await manager.api('status')).json()
+      if(current.workers.length===peers.length){
+        assert.deepEqual(current.workers.map(w=>w.id).sort(),[...peers].sort())
+        break
+      }
+      assert.ok(attempt<49,'Worker removal failed')
+      await wait(100)
+    }
+    if(peers.length){
+      await button('Manage computer').click()
+      if(peers.length===1)await page.getByLabel('Paired computer',{exact:true}).waitFor({state:'detached'})
+      else await page.locator('select[aria-label="Paired computer"] option').nth(peers.length).waitFor({state:'detached'})
+    }
+    else await button('Add computer').waitFor()
+  }
+  await remove(1)
+  await addWorker(5786,manager)
+  await remove(0)
+  assert.equal((await (await manager.api('status')).json()).allowed.worker,null)
+  while(peers.length)await remove(0)
+  console.log('All workers reconnected. Port reuse, removal and no automatic failover passed.')
 }finally{
   await browser?.close()
+  for(const extra of extras)extra.kill()
   agent?.kill()
   if(restored){
     compose('down','--volumes','--rmi','local')

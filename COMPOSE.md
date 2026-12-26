@@ -43,11 +43,13 @@ The last command displays a private sign-in link. Open it on the manager host. A
 
 ## Connect a worker
 
-By default, the worker port accepts connections from the same host. For a different computer, set `GITTERUP_WORKER_IP` to a stable private network address of the **manager host** before starting Compose. Allow only the worker Mac to reach TCP port 5784. Keep that address unchanged while paired. Never publish either port on the internet.
+By default, the worker ports accept connections from the same host. For a different computer, set `GITTERUP_WORKER_IP` to a stable private network address of the **manager host** before starting Compose. Allow each worker to reach only the TCP port shown with its code. Compose reserves 5784 for the first worker and 5786 through 5788 for three more. Keep the address unchanged while paired. Never publish these ports on the internet.
 
 Choose **Add computer**, then **Create code**. On Linux, enter the address and code in the [worker installer](LINUX.md). In the Mac app, choose **Join an existing installation**, verify the computer and select **Enter the manager address**. Enter the address and code shown on the dashboard. Confirm the computer name on the manager, then start the worker. Check the project name and choose **Allow for this project**. You can change permissions under **Manage projects**. Choose **Git it up!** when connected. Compose uses manual addressing because discovery broadcasts stay inside the container network.
 
-Compose publishes one worker port and accepts one paired worker. A native manager can pair multiple workers. Use `gitterup serve --manager-only` with a fresh data directory to keep builds off the manager itself.
+To add a second computer, choose **Manage computer** → **Add another computer**. Enter the new address and code on that computer. Each project uses one worker. Choose **Paired computer** and **Switch this project** to move it. Removing a worker leaves its projects without a worker until you choose one. Offline computers keep their places.
+
+Upgrading an existing installation? Update the Compose file and manager image together. Recreate the manager with `docker compose up -d --build` using your original Compose project and volume. Existing workers keep port 5784.
 
 ## Stop or update
 
@@ -113,9 +115,9 @@ Run `docker compose -f compose.app.yaml build manager`, then `node tests/compose
 
 ## Verify a disposable token installation
 
-With the [development build](README.md#build-from-source) and browser test dependencies installed, set `COMPOSE_PROJECT_NAME=gu-trial-local` in the environment before starting an empty stack on the default ports. For an offline check, use a file containing the word `offline` and a fictional project. Run `(cd ui && node check-compose.mjs)`. It pairs a temporary native worker, restarts the manager, verifies reconnection and removes the pairing. Add `--live` only with a prepared worker, a real credential and an authorized private test project. This dispatches a machine check and verifies the saved result after restart.
+With the [development build](README.md#build-from-source) and browser test dependencies installed, set `COMPOSE_PROJECT_NAME=gu-trial-local` in the environment before starting an empty stack on the default ports. For an offline check, use a file containing the word `offline` and a fictional project. Run `(cd ui && node check-compose.mjs)`. It pairs four temporary worker processes, verifies that only the approved one can run checks, tests reconnecting after restart and reuses a port after removal. Add `--live` only with a prepared worker, a real credential and an authorized private test project. This dispatches a machine check and verifies the saved result after restart.
 
-Add `--restore` to exercise backup and recovery on a new temporary volume. This stops the trial manager, restores its data into a second stack, verifies history and reconnection, then deletes the second stack. The original trial stays stopped and retains its pairing. Discard its volume only after confirming the trial is complete and no jobs need cleanup.
+Add `--restore` to exercise backup and recovery on a new temporary volume. This stops the trial manager, restores its data into a second stack, verifies history and reconnection, then deletes the second stack. The original trial stays stopped and retains its pairings. Discard its volume only after confirming the trial is complete and no jobs need cleanup.
 
 ## Check recovery with a worker on another Mac
 

@@ -21,6 +21,9 @@
   })
   let pending=$state(false)
   let removalId=$state('')
+  // The manager can confirm removal before the dashboard receives its next list.
+  let removed=$state('')
+  const updating=$derived(all.some(w=>w.id===removed))
   const removing=$derived(!!worker && removalId===worker.id)
   let error=$state('')
   let name=$state('Main manager')
@@ -52,13 +55,14 @@
         action, name:action==='confirm'?pairing.candidate:name.trim(),ip:ip||null,id:action==='confirm'?pairing.id:action==='remove'?removalId:worker?.id
       })})
       if(!res.ok)throw Error(await res.text())
+      if(action==='remove')removed=removalId
       if(action==='cancel'||action==='remove'){expanded=false;removalId=''}
     }catch(e){error=(e as Error).message}finally{pending=false}
   }
   const remaining=$derived(pairing.remaining||0)
 </script>
 {#if !expanded}
-  <button class="subtle" onclick={()=>show()}>
+  <button class="subtle" disabled={updating} onclick={()=>show()}>
     {#if worker}<Monitor size={16}/>Manage computer{:else}<Plus size={16}/>{pairing.code?'Show pairing code':'Add computer'}{/if}
   </button>
 {:else}
@@ -95,7 +99,9 @@
         <button disabled={busy||pending} onclick={()=>change('remove')}>Confirm removal</button>
         <button class="subtle" onclick={()=>removalId=''}>Keep computer</button>
       {:else}
-        {#if !container}
+        {#if container && all.length >= 4}
+          <p>All four spaces are in use. Remove a computer to pair another.</p>
+        {:else}
           <button class="subtle" disabled={pending} onclick={()=>show(true)}>Add another computer</button>
         {/if}
         <button class="subtle" disabled={busy||pending} onclick={()=>removalId=worker!.id}>Remove computer</button>

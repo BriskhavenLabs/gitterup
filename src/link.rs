@@ -403,10 +403,11 @@ impl Link {
         validate(identity.address)?;
         let bind = if let Some(mapped) = published {
             ensure!(
-                mapped == identity.address,
+                mapped.ip() == identity.address.ip()
+                    && pairing::WORKER_PORTS.contains(&identity.address.port()),
                 "Restore the worker address used during pairing"
             );
-            SocketAddrV4::new(std::net::Ipv4Addr::UNSPECIFIED, mapped.port())
+            SocketAddrV4::new(std::net::Ipv4Addr::UNSPECIFIED, identity.address.port())
         } else {
             identity.address
         };
