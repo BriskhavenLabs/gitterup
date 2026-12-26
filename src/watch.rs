@@ -1,14 +1,13 @@
 //! Watch one explicitly enabled project's default branch. Collapse multiple updates
 //! into the newest available revision and remember each claim across restarts.
+mod scheduler;
 use crate::{Job, Manager, Scenario, Target, github::Issue};
 use anyhow::{Context, Result, ensure};
 use rusqlite::OptionalExtension;
+pub(crate) use scheduler::monitor;
+use scheduler::{Candidate, Scan};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::HashMap,
-    sync::{Arc, RwLock},
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, sync::Arc, time::Instant};
 use uuid::Uuid;
 
 // One successful lookup per project in this manager process. Keep idle polling
@@ -39,7 +38,6 @@ impl Watch {
 // served project. Only an accepted reservation consumes a turn.
 #[derive(Default)]
 struct Turns {
-    lookups: HashMap<String, (Uuid, Instant)>,
     tick: u64,
     owners: HashMap<String, u64>,
     projects: HashMap<String, u64>,
@@ -48,6 +46,32 @@ fn owner(project: &str) -> String {
     project.split_once('/').unwrap().0.to_ascii_lowercase()
 }
 impl Turns {
+    // A reservation inserts its job and claims the request in one transaction.
+    // Later status updates retain its row ID. Ignore immediate manual checks
+    // and history belonging to any other GitHub authorization.
+    fn restore(projects: &[Manager]) -> Result<Self> {
+        let mut latest = Vec::new();
+        for manager in projects {
+            let db = manager.db.lock().unwrap();
+            let mut query = db.prepare_cached(
+                "SELECT rowid FROM jobs WHERE project=?1 AND
+                (json_extract(body,'$.automatic')=1 OR json_extract(body,'$.waiting_id') IS NOT NULL)
+                ORDER BY rowid DESC LIMIT 1")?;
+            if let Some(id) = query
+                .query_row([manager.storage_key()], |row| row.get::<_, i64>(0))
+                .optional()?
+            {
+                latest.push((id, &manager.project));
+            }
+        }
+        latest.sort_unstable();
+        let mut turns = Self::default();
+        for (_, project) in latest {
+            turns.record(project)
+        }
+        Ok(turns)
+    }
+
     fn priority(&self, project: &str) -> (u64, u64) {
         (
             self.owners.get(&owner(project)).copied().unwrap_or(0),
@@ -58,77 +82,6 @@ impl Turns {
         self.tick += 1;
         self.owners.insert(owner(project), self.tick);
         self.projects.insert(project.to_owned(), self.tick);
-    }
-}
-
-/// Check enabled projects in the shared catalog while the manager is idle.
-/// Log individual failures and continue serving other organizations. Runs until
-/// the service stops, without holding a catalog or database lock across a wait.
-pub(crate) async fn monitor(catalog: Arc<RwLock<Vec<Manager>>>) {
-    let mut turns = Turns::default();
-    loop {
-        let mut projects = catalog.read().unwrap().clone();
-        for manager in &projects {
-            if let Err(error) = manager.resume_cleanup() {
-                eprintln!("Could not resume worker cleanup: {error}");
-            }
-        }
-        projects.sort_by_cached_key(|m| turns.priority(&m.project));
-        let mut ran = false;
-        for manager in projects {
-            match manager.run_waiting() {
-                Ok(true) => {
-                    turns.record(&manager.project);
-                    ran = true;
-                    break;
-                }
-                Ok(false) => (),
-                Err(error) => eprintln!("Could not start waiting check: {error}"),
-            }
-            let w = match manager.watch() {
-                Ok(Some(w)) => w,
-                Ok(None) => continue,
-                Err(e) => {
-                    eprintln!("Cannot read automatic settings: {e}");
-                    continue;
-                }
-            };
-            if !w.either
-                && (manager.active.lock().unwrap().contains_key(&w.worker)
-                    || !manager
-                        .occupancy()
-                        .is_ok_and(|slots| !slots.contains_key(&crate::computer_key(w.worker))))
-            {
-                continue;
-            }
-            if turns
-                .lookups
-                .get(&manager.project)
-                .is_some_and(|(version, at)| {
-                    *version == w.version && at.elapsed() < Duration::from_secs(60)
-                })
-            {
-                continue;
-            }
-            let fill_idle_slot = w.either && w.queue;
-            let before = turns.tick;
-            if let Err(e) = manager.poll(w, &mut turns).await {
-                eprintln!("Automatic check paused: {e}");
-            }
-            if turns.tick != before {
-                // Re-sort for fairness, then let a second computer take the
-                // next queue request without waiting a full polling interval.
-                // A poll with no claim keeps its normal retry delay.
-                if fill_idle_slot {
-                    turns.lookups.remove(&manager.project);
-                }
-                ran = true;
-                break;
-            }
-        }
-        if !ran {
-            tokio::time::sleep(Duration::from_secs(5)).await
-        }
     }
 }
 
@@ -248,7 +201,7 @@ impl Manager {
         self.available_target(id, local_ready, &active)
     }
 
-    async fn poll(&self, w: Watch, turns: &mut Turns) -> Result<()> {
+    async fn poll(&self, w: Watch, scan: &mut Scan) -> Result<()> {
         if !w.either && self.is_paused(w.worker)? {
             return Ok(());
         }
@@ -286,9 +239,7 @@ impl Manager {
         }
         // Only a GitHub request consumes the polling interval. A worker
         // can reconnect seconds after the manager starts.
-        turns
-            .lookups
-            .insert(self.project.clone(), (w.version, Instant::now()));
+        scan.requested = Some(Instant::now());
         let (branch, sha, repo) = match self.gh.inspect(Scenario::Project).await {
             Ok(project) => project,
             Err(error) => return self.report_scan(
@@ -330,17 +281,10 @@ impl Manager {
         if !w.queue && sha == w.sha {
             return Ok(());
         }
-        let (job, rx) = self.reserve(
-            Scenario::Project,
-            Target::fixed(remote),
-            Some((w.version, sha, ticket)),
-        )?;
-        turns.record(&self.project);
-        let manager = self.clone();
-        tokio::spawn(async move {
-            if let Err(error) = manager.drive(job, rx).await {
-                eprintln!("Automatic check could not finish: {error}");
-            }
+        scan.ready = Some(Candidate {
+            remote,
+            sha,
+            ticket,
         });
         Ok(())
     }
@@ -448,7 +392,7 @@ mod tests {
         w.either = false;
         m.write_watch(&w).unwrap();
         for expected in ["denied access", "limiting requests", "couldn’t find"] {
-            m.poll(w.clone(), &mut Turns::default()).await.unwrap();
+            m.poll(w.clone(), &mut Scan::default()).await.unwrap();
             let warning = m.watch().unwrap().unwrap().warning.unwrap();
             assert!(warning.contains(expected) && !warning.contains("private response"));
             assert!(m.jobs().unwrap().is_empty());
@@ -484,17 +428,17 @@ mod tests {
         w.either = false;
         m.write_watch(&w).unwrap();
         assert_eq!(m.last_scan(&w), None);
-        let mut turns = Turns::default();
+        let mut scan = Scan::default();
         pair(&mut m, id, false, 20, false);
-        m.poll(w.clone(), &mut turns).await.unwrap();
-        assert!(turns.lookups.is_empty());
+        m.poll(w.clone(), &mut scan).await.unwrap();
+        assert!(scan.requested.is_none());
         assert!(m.watch().unwrap().unwrap().warning.is_some());
         pair(&mut m, id, true, 20, false);
-        m.poll(w.clone(), &mut turns).await.unwrap();
-        assert_eq!(turns.lookups[&m.project].0, w.version);
+        m.poll(w.clone(), &mut scan).await.unwrap();
+        assert!(scan.requested.is_some());
         assert!(m.watch().unwrap().unwrap().warning.is_none());
         let writes = m.db.lock().unwrap().total_changes();
-        m.poll(w.clone(), &mut Turns::default()).await.unwrap();
+        m.poll(w.clone(), &mut Scan::default()).await.unwrap();
         let time = m.last_scan(&w).unwrap();
         assert_eq!(m.db.lock().unwrap().total_changes(), writes);
         assert!(m.jobs().unwrap().is_empty());
@@ -502,7 +446,7 @@ mod tests {
         other.project = "example/other".into();
         assert_eq!(other.last_scan(&w), None);
         pair(&mut m, id, false, 20, false);
-        m.poll(w.clone(), &mut Turns::default()).await.unwrap();
+        m.poll(w.clone(), &mut Scan::default()).await.unwrap();
         assert!(m.watch().unwrap().unwrap().warning.is_some());
         assert_eq!(m.last_scan(&w), Some(time));
         let old = w.version;
@@ -513,7 +457,7 @@ mod tests {
         w.queue = true;
         m.write_watch(&w).unwrap();
         pair(&mut m, id, true, 20, false);
-        m.poll(w.clone(), &mut Turns::default()).await.unwrap();
+        m.poll(w.clone(), &mut Scan::default()).await.unwrap();
         assert!(
             m.watch()
                 .unwrap()
@@ -536,7 +480,7 @@ mod tests {
         for queue in [false, true] {
             w.queue = queue;
             m.write_watch(&w).unwrap();
-            m.poll(w.clone(), &mut Turns::default()).await.unwrap();
+            m.poll(w.clone(), &mut Scan::default()).await.unwrap();
             let saved = m.watch().unwrap().unwrap();
             assert!(saved.warning.unwrap().contains("15 GiB"));
             assert_eq!(saved.sha, "previous");

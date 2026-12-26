@@ -113,7 +113,9 @@ After connecting your first GitHub App, choose **Add organization** in the dashb
 
 One administrator controls this installation. All connected projects share the computers and everyone with dashboard access can start checks. Each organization uses its own private GitHub App. Project history and automatic settings are tied to that app, installation and repository. New connections start with automatic checks off. If upgrading from a development build that stored results by name alone, finish all cleanup first. Older records remain in the database. They do not appear under a new authorization. Review automatic settings before enabling them again.
 
-When several projects have automatic work waiting, the manager gives the least recently served organization the next turn, then rotates among that owner’s projects. Restarting the manager resets the turn order. A project that loses access reports a warning while the others continue.
+When several projects are ready, the manager gives the least recently served organization the next turn, then rotates among that owner’s projects. Queued requests and automatic checks share this rotation. Immediate manual checks do not change it. After a restart the manager restores the order from saved jobs for the current connections.
+
+The manager can check up to three projects for new work at once. It spreads these lookups across organizations so one slow response can’t hold up every other project. A lookup never reserves a computer. GitterUp checks the saved settings again before reserving one and verifies the revision before preparing it.
 
 ### Use an existing developer credential
 
