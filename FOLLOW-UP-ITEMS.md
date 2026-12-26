@@ -1,0 +1,8 @@
+# Follow-up items
+
+Record edge cases and possible improvements here as they come up. Leave them untested and unimplemented so development stays focused on getting the core workflow running. Use the next unused ID in sequence and never renumber existing entries.
+
+| ID | What | Why |
+| --- | --- | --- |
+| FU-001 | Add a **Check connection** button to the waiting screen. | Someone waiting for a build could tell whether the selected computer is reachable without starting another build. |
+| FU-002 | Check what happens when a worker reconnects while a waiting build is being assigned in a mixed-platform pool. | The same build should run only once. |
