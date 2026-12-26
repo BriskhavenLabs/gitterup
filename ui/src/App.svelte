@@ -138,6 +138,7 @@
     if(busy && current?.stage==='confirming')return 'The build process has ended. We’re waiting for GitHub to report the result.'
     if(busy && current?.stage==='running' && current.step_name)return current.step_name+'…'
     if(busy)return 'You can close this window. The check will continue on '+(machine||'this computer')+'.'
+    if(!permitted&&remote&&data?.worker?.online)return 'Choose Allow for this project in the computer settings below to use '+data.worker.name+'.'
     if(!permitted)return 'Use Manage projects to allow this computer to run checks for '+data?.project+'.'
     if(offline || !current)return description
     return outcome(current)
@@ -192,6 +193,16 @@
     update(await (await api('status')).json())
     eitherId=''
     if(!activeJob&&!permitted && (canLocal||canWorker))chooseComputer(canLocal?'local':worker!)
+  }
+  async function allowWorker(id:string){
+    if(!online||pending||!data?.allowed||data.worker?.id!==id||!data.worker.online||canWorker){
+      throw Error('Check the connection and computer permissions before trying again.')
+    }
+    pending=true
+    try{
+      await saveComputers(data.allowed,canLocal,id)
+      if(!activeJob&&data.worker?.id===id&&canWorker)chooseComputer(id)
+    }finally{pending=false}
   }
   async function runOnce(workerId:string){
     if(pending||!online||busy||blocked||!data?.worker||data.worker.id!==workerId)return
@@ -361,7 +372,7 @@
     <button disabled={pending||!online} onclick={queueCheck}>{project?'Queue project tests':'Queue machine check'}</button>
   </section>
 {/if}
-{#if data.pairing}<Computers {canWorker} managerOnly={!!data.managerOnly} container={!!data.container} pairing={data.pairing} worker={data.worker} busy={!!(data.worker && data.occupancy?.[data.worker.id])} {token}/>{/if}
+{#if data.pairing}<Computers project={data.project} {allowWorker} ready={online&&!pending} {canWorker} container={!!data.container} pairing={data.pairing} worker={data.worker} busy={!!(data.worker && data.occupancy?.[data.worker.id])} {token}/>{/if}
 {#if data.image}
   <BuildImage image={data.image} {online} change={async ({action,info})=>{
     await api('image/'+action,'POST',{current:info.current,previous:info.previous})

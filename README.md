@@ -274,8 +274,8 @@ This developer preview supports one additional Apple Silicon Mac and one active 
 1. Open GitterUp on the second Mac. Choose **Join an existing installation** and finish preparing the computer. No GitHub login is needed there.
 2. On your main Mac choose **Add computer**. Enter a name you recognize and choose **Create code**. Keep the eight digits private. The code works once, expires after five minutes and closes after five failed attempts.
 3. On the second Mac enter a name and the code, then choose **Connect**. Check the name on your main Mac before choosing **Confirm computer**. Confirm the manager name on the second Mac and choose **Start worker at login**. Pair only computers you trust to read the projects you assign to them.
-4. On the main Mac, check **Manage computer** for connection, core count and free space. Open **Manage projects**, select the new Mac under **Allowed computers** and choose **Save computers**. Repeat for each trusted project.
-5. Select the new Mac using **Run on**, choose **Machine check** and press **Git it up!**. Open the result to verify cleanup.
+4. On the main Mac, check **Manage computer** for connection, core count and free space. Check the project name and choose **Allow for this project**. This selects the new Mac when idle. It does not start a build. Change access later under **Manage projects**.
+5. Verify the new Mac under **Run on**, choose **Machine check** and press **Git it up!**. Open the result to verify cleanup.
 
 **If discovery fails**, choose **Can’t find the manager?** under the code. On the second Mac choose **Enter the manager address** and enter the displayed address including the port. If your Macs share a private virtual network, cancel the first invitation and choose that network under **Choose a different network** before creating a new code. The connection needs a stable private address. Never forward the worker port to the internet.
 

@@ -32,7 +32,7 @@ Setup asks before installing Ubuntu packages, granting your account access to vi
 1. On the manager choose **Add computer** and **Create code**.
 2. In the installer, name the worker. Enter the address shown with the code, including its port. For a Mac manager you can leave this blank to search the local network. For Docker, follow the [private network instructions](COMPOSE.md#connect-a-worker).
 3. Enter the eight digits privately. Confirm the matching computer name on the manager. Check the manager name in the installer before agreeing to start at login.
-4. On the dashboard open **Manage projects**, select the worker under **Allowed computers**, then choose **Save computers**.
+4. On the dashboard, check the project name under **Manage computer** and choose **Allow for this project**. To change access later, open **Manage projects**.
 5. Select the worker if prompted, choose **Machine check** and press **Git it up!**. Open the result and verify cleanup.
 
 ## Stop or reconnect

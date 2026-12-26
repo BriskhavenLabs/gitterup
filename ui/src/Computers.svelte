@@ -1,7 +1,11 @@
 <script lang="ts">
   import { Monitor, Plus, X } from '@lucide/svelte'
   type Invitation={id?:string;code?:string;address?:string;name?:string;remaining?:number;candidate?:string;failed?:number;message?:string;committing?:boolean}
-  let {canWorker,managerOnly=false,container=false,pairing,worker,busy,token}:{canWorker:boolean;managerOnly?:boolean;container?:boolean;pairing:Invitation;worker:{id:string;name:string;online:boolean;capacity?:{cores:number;free_gib:number;busy:boolean}|null}|null;busy:boolean;token:string}=$props()
+  type Worker={id:string;name:string;online:boolean;capacity?:{cores:number;free_gib:number;busy:boolean}|null}
+  let {project,allowWorker,ready,canWorker,container=false,pairing,worker,busy,token}:{
+    project:string;allowWorker:(id:string)=>Promise<void>;ready:boolean;canWorker:boolean
+    container?:boolean;pairing:Invitation;worker:Worker|null;busy:boolean;token:string
+  }=$props()
   let expanded=$state(false)
   let pending=$state(false)
   let removing=$state(false)
@@ -19,6 +23,12 @@
       networks=await res.json()
       ip=networks[0]||''
     }catch(e){error=String(e)}
+  }
+  async function allow(id:string){
+    pending=true;error=''
+    try{await allowWorker(id)}
+    catch(e){error=(e as Error).message}
+    finally{pending=false}
   }
   async function change(action:string){
     pending=true;error=''
@@ -42,7 +52,15 @@
     {#if error}<p role="alert">{error}</p>{/if}
     {#if worker}
       <h2>{worker.name}</h2>
-      <p>{worker.online?canWorker?(managerOnly?'Connected. Checks run here.':'Connected. Choose this computer in the list above to run a check.'):'Connected. Allow this computer under Manage projects before running checks.':'Offline. Open GitterUp on this computer to reconnect.'}</p>
+      {#if !worker.online}
+        <p>Offline. Open GitterUp on this computer to reconnect.</p>
+      {:else if canWorker}
+        <p role="status">Connected. Allowed to run checks for <b>{project}</b>.</p>
+      {:else if !removing}
+        <p>Connected. Allow this computer to read and run code from <b>{project}</b>?</p>
+        <p>This won’t start a check or change access for other projects.</p>
+        <button disabled={!ready||pending} onclick={()=>allow(worker!.id)}>Allow for this project</button>
+      {/if}
       {#if worker.online && worker.capacity}
         <p>{worker.capacity.cores} cores · {worker.capacity.free_gib} GiB free · {worker.capacity.busy?'In use':worker.capacity.free_gib<15?'Needs more disk space':'One check at a time'}</p>
       {/if}

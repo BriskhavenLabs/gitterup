@@ -59,10 +59,8 @@ try{
   agent=launch('agent')
   await page.getByText(/Connected. Allow this computer/).waitFor()
   assert.equal((await first.api('remote/check','POST')).status,409)
-  await button('Manage projects').click()
-  await page.getByRole('checkbox',{name:'Test Mac'}).check()
-  await button('Save computers').click()
-  await page.getByText('Connected. Checks run here.').waitFor()
+  await button('Allow for this project').click()
+  await page.getByText('Connected. Allowed to run checks for '+first.state.project+'.').waitFor()
   assert.equal(await page.getByLabel('Run on').count(),0)
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
   console.log('Native worker connected. Local execution rejected.')
@@ -89,7 +87,7 @@ try{
   await page.goto(next.url.href)
   await page.reload()
   await button('Manage computer').click()
-  await page.getByText('Connected. Checks run here.').waitFor()
+  await page.getByText('Connected. Allowed to run checks for '+first.state.project+'.').waitFor()
   console.log('Restart, credential rotation, history and reconnection passed.')
   if(process.argv.includes('--restore')){
     // Keep the archive in memory. It contains the private worker identity.
@@ -108,7 +106,7 @@ try{
     await page.goto(recovered.url.href)
     await page.reload()
     await button('Manage computer').click()
-    await page.getByText('Connected. Checks run here.').waitFor()
+    await page.getByText('Connected. Allowed to run checks for '+first.state.project+'.').waitFor()
     console.log('Restored pairing and history on a fresh volume. Worker reconnected.')
   }
   await button('Remove computer').click()
