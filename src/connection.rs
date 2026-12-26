@@ -53,14 +53,32 @@ fn key(id: u64) -> Result<Vec<u8>> {
         &id.to_string(),
     )?)
 }
-/// Decline key storage on unsupported systems without writing to disk.
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn save_key(_: u64, _: &str) -> Result<()> {
-    anyhow::bail!("Keychain requires macOS")
+/// Return whether this process uses the dedicated Compose key volume.
+/// Takes no input and cannot fail. Native installations keep their own storage.
+pub(crate) fn compose_storage() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        crate::volume_keys::enabled()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
 }
-#[cfg(not(target_os = "macos"))]
+
+#[cfg(target_os = "linux")]
+use crate::volume_keys::load as key;
+#[cfg(target_os = "linux")]
+pub(crate) use crate::volume_keys::save as save_key;
+
+/// Decline key storage on unsupported systems without writing to disk.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub(crate) fn save_key(_: u64, _: &str) -> Result<()> {
+    anyhow::bail!("Use the Mac app or Docker Compose")
+}
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn key(_: u64) -> Result<Vec<u8>> {
-    anyhow::bail!("Keychain requires macOS")
+    anyhow::bail!("Use the Mac app or Docker Compose")
 }
 
 /// Reuse the GitHub transport and system trust store across this process.
@@ -99,6 +117,16 @@ fn scope(project: Option<(&str, Option<u64>)>) -> Result<Value> {
 }
 
 impl Registration {
+    /// Check that this registration can sign before starting a Compose manager.
+    /// No arguments. Return a recovery hint on missing or unreadable keys.
+    pub(crate) fn check_storage(&self) -> Result<()> {
+        if compose_storage() {
+            self.jwt()
+                .context("Restore the matching private key volume for this installation")?;
+        }
+        Ok(())
+    }
+
     fn jwt(&self) -> Result<String> {
         use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
         let secret = EncodingKey::from_rsa_pem(&key(self.id)?)?;

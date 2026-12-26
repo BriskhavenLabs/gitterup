@@ -2,7 +2,31 @@
 
 Use this developer option to keep one manager running on one host. The dashboard and job history live there. A paired Apple Silicon Mac or [Ubuntu worker](LINUX.md) runs checks inside disposable virtual machines. The worker can be on the same Mac if it uses its own data directory. The container has no access to the host’s Docker socket.
 
-## Start the manager
+## Connect with a GitHub App
+
+Choose one manager per installation. If you already run the Mac manager, you can keep using it. These instructions create a separate installation. Use a trusted private test project with the [machine check](README.md#try-the-check). For a worker on another computer, set the [worker address](#connect-a-worker) first.
+
+From the repository root on a Mac or Linux computer with Docker Compose, run **one** of the following.
+
+- Personal account — `sh compose-app.sh`
+- Organization — `sh compose-app.sh example` with your organization name in place of `example`
+
+Open the private link printed in your terminal on this computer within ten minutes. Create the private app, install it only on trusted projects, then return and choose **Find my projects**. Review the selection and choose **Connect**. Return to the terminal for the dashboard link. Automatic checks start off. Anyone with the dashboard link can control the installation. Keep both links private.
+
+The temporary setup container uses local port 5785. It writes the GitHub App signing key into a separate Docker volume named `keys`. The manager mounts this volume read-only and requests short-lived credentials for individual projects. The files are unencrypted inside Docker. Protect the host, Docker access and backups. No personal token or Mac Keychain is required.
+
+For all subsequent commands in this guide, select the App stack in each new shell.
+
+```sh
+export COMPOSE_FILE=compose.app.yaml
+docker compose exec -T manager cat /data/dashboard.url
+```
+
+To change projects or add another organization, turn off automatic checks, wait for cleanup, run `docker compose stop manager` and repeat the setup command with the account you want to change. Review all projects you want to keep for that account. If you cancel, run `docker compose start manager` to resume an existing installation. A first installation needs a completed selection.
+
+## Use an existing developer token
+
+This alternative uses `compose.yaml`. Start in a fresh shell without `COMPOSE_FILE`.
 
 1. Choose a trusted private project with the [check workflow and permissions](README.md#try-the-check). Stop any other manager watching that project before enabling automatic checks.
 2. Save the project credential described under [developer credentials](README.md#use-an-existing-developer-credential) in a private file outside the checkout. The file must contain only the token. Restrict access to its directory and file. On Linux, the container user (numeric ID 10001) must be able to read the mounted file.
@@ -27,9 +51,35 @@ The manager accepts one paired worker. To run a native manager with the same res
 
 ## Stop or update
 
-Let checks finish first. Use `docker compose down` to stop the stack. Keep the named volume containing pairing keys, settings and job history private. Removing it loses the pairing and history. Use the same Compose project and variables when starting again. To rotate the credential, replace the file and run `docker compose up -d --force-recreate`.
+Let checks finish first. Use `docker compose down` to stop the stack. Keep the named volume containing pairing keys, settings and job history private. Removing it loses the pairing and history. Use the same Compose project and variables when starting again. To rotate a developer token, replace the file and run `docker compose up -d --force-recreate`.
 
-## Back up and restore
+## Back up and restore a GitHub App installation
+
+Keep automatic checks off and wait for cleanup. Use a private encrypted backup location outside your checkout. The archive includes both the GitHub signing keys and worker pairing data. Keep the original source revision and worker address. Run these commands with `COMPOSE_FILE=compose.app.yaml` exported.
+
+```sh
+umask 077
+backup_dir=$(mktemp -d "$HOME/gitterup-backup.XXXXXXXX") &&
+docker compose stop manager &&
+docker compose run --rm -T --no-deps --entrypoint tar manager \
+  -C / --exclude=data/dashboard.url --exclude=data/manager.lock -cf - data keys > "$backup_dir/app.tar" &&
+tar -tf "$backup_dir/app.tar" >/dev/null
+```
+
+Resume with `docker compose start manager` after backup. For a restore, leave the original manager stopped. Use only a trusted archive. Restore to a new Compose project with empty volumes and the same source revision. Set `backup_dir` to the saved folder when using another shell.
+
+```sh
+export COMPOSE_PROJECT_NAME=gitterup-app-restored
+docker compose build manager &&
+docker compose run --rm -T --no-deps --entrypoint sh setup \
+  -ec 'cd / && test -z "$(ls -A /data)" && test -z "$(ls -A /keys)" && tar -xf -' < "$backup_dir/app.tar" &&
+docker compose up -d --no-build manager &&
+docker compose exec -T manager cat /data/dashboard.url
+```
+
+Check the selected projects, history and paired computer. Keep using the new project name. To roll back before accepting work, stop the restored stack and start the original one. Never run two copies with the same credentials.
+
+## Back up and restore a developer token installation
 
 Turn off automatic checks and wait until every job shows verified cleanup. Keep the credential file, project list, worker address and source revision separately. On a Mac or Linux host, use a private encrypted location outside the checkout. This archive includes the pairing key and job history. Anyone with the archive could impersonate the manager.
 
@@ -57,7 +107,11 @@ docker compose exec -T manager cat /data/dashboard.url
 
 Verify the expected job history and worker connection before resuming checks. Keep using the restored project name for subsequent commands. To roll back before accepting new work, stop the restored stack, return to the original Compose project name and start its manager. Never run two managers with the same pairing key.
 
-## Verify a disposable installation
+## Verify guided setup without GitHub
+
+Run `docker compose -f compose.app.yaml build manager`, then `node tests/compose-app.mjs` with Node.js 26, OpenSSL 3 and Docker Compose installed. The test uses an internal network, a temporary certificate and a simulated GitHub service. It checks registration, explicit project selection, denied access, signing after restart and restoration into new volumes. It never opens a browser or uses a real account.
+
+## Verify a disposable token installation
 
 With the [development build](README.md#build-from-source) and browser test dependencies installed, set `COMPOSE_PROJECT_NAME=gu-trial-local` in the environment before starting an empty stack on the default ports. For an offline check, use a file containing the word `offline` and a fictional project. Run `(cd ui && node check-compose.mjs)`. It pairs a temporary native worker, restarts the manager, verifies reconnection and removes the pairing. Add `--live` only with a prepared worker, a real credential and an authorized private test project. This dispatches a machine check and verifies the saved result after restart.
 

@@ -6,7 +6,7 @@ Run a GitHub Actions check on your own computer. Follow the result and watch the
 
 The first working path is a **private machine check** on an Apple Silicon Mac. It compiles a tiny C program on a disposable Ubuntu ARM64 virtual machine. It does not check out your code, publish an artifact, approve changes or deploy anything. The local Rust manager can serve a Svelte dashboard and keeps recent results in SQLite. Closing the dashboard leaves the service running.
 
-This is an early developer build. The Mac app includes the manager. Pair one additional Apple Silicon Mac or [Ubuntu worker](LINUX.md). For a dedicated manager, see [Docker Compose](COMPOSE.md).
+This is an early developer build. The Mac app includes the manager. Pair one additional Apple Silicon Mac or [Ubuntu worker](LINUX.md). For a dedicated manager, [Docker Compose](COMPOSE.md) offers guided GitHub App setup with `sh compose-app.sh`.
 
 ### Install a local preview on an Apple Silicon Mac
 
@@ -105,7 +105,7 @@ Choose **Manage projects** to change which projects can run checks. These settin
 - **Find projects** appears on a Mac manager connected through a GitHub App. It lists other active private projects already shared with that account’s installation. Select one and choose **Connect project**. If the machine check is missing, review the proposed file on GitHub, save it on the default branch and choose **Check again**. This adds the project without restarting the manager. Automatic checks start off.
 - If a project is missing, check that the GitHub App has access and refresh the list. New repositories stay disconnected until you select them. Turning off checks leaves the app’s permissions in place. To revoke access, change the installation’s selected repositories on GitHub after cleanup.
 
-Managers using developer credentials, including Compose, only serve the project list supplied at startup. Use **Pause** to stop new work on one computer for all projects.
+Managers using developer tokens only serve the project list supplied at startup. With a GitHub App in Compose, [rerun setup](COMPOSE.md#connect-with-a-github-app) to change the list. Use **Pause** to stop new work on one computer for all projects.
 
 ### Add an organization
 

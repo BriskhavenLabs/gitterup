@@ -9,6 +9,8 @@ mod organizations;
 mod preflight;
 mod server;
 mod setup;
+#[cfg(any(target_os = "linux", test))]
+mod volume_keys;
 mod waiting;
 mod watch;
 
@@ -61,7 +63,7 @@ enum Action {
     Join,
     /// Connect to the manager as an unattended worker.
     Agent,
-    /// Connect a private GitHub App to this Mac.
+    /// Connect a private GitHub App to the manager.
     Connect {
         #[arg(long)]
         org: Option<String>,
@@ -999,6 +1001,16 @@ async fn main() -> Result<()> {
     } else {
         None
     };
+    if connection::compose_storage() && published.is_some() {
+        ensure!(
+            opts.project.is_empty(),
+            "Use the saved GitHub App selection with this stack"
+        );
+        ensure!(
+            root.join("project.json").is_file(),
+            "Run the Compose setup service before starting the manager"
+        );
+    }
     let allow_add = opts.project.is_empty() && opts.selected.is_none() && cfg!(target_os = "macos");
     let mut projects = if opts.project.is_empty() {
         organizations::projects(&root)?

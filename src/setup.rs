@@ -1,7 +1,7 @@
 //! Temporary local setup pages. Only GitHub receives the registration form.
 use crate::{
     Scenario,
-    connection::{Registration, Selection, client, save_key},
+    connection::{Registration, Selection, client, compose_storage, save_key},
     github::{Github, SOURCE, WORKFLOW, WorkflowIssue},
 };
 use anyhow::{Result, ensure};
@@ -165,6 +165,11 @@ async fn start(State(s): State<Setup>) -> Response {
         .as_ref()
         .map(|org| format!("/organizations/{org}"))
         .unwrap_or_default();
+    let storage = if compose_storage() {
+        "The app key stays in a private Docker volume on this computer. The manager can only read it."
+    } else {
+        "The app key stays in this Mac’s Keychain."
+    };
     let manifest = s
         .manifest()
         .to_string()
@@ -176,7 +181,7 @@ async fn start(State(s): State<Setup>) -> Response {
         &format!(
             r#"<p>Create a private GitHub App for <b>{owner}</b>. On the next screen, confirm the name. Then choose which projects it can reach.</p>
 <p>GitterUp reads code, starts and stops checks, and registers temporary machines. GitHub groups machine registration under broad repository administration access. Only share trusted test projects.</p>
-<p>The app key stays in this Mac’s Keychain.</p><form action="https://github.com{prefix}/settings/apps/new?state={}" method="post"><input type="hidden" name="manifest" value='{manifest}'><button>Continue to GitHub ↗</button></form>"#,
+<p>{storage}</p><form action="https://github.com{prefix}/settings/apps/new?state={}" method="post"><input type="hidden" name="manifest" value='{manifest}'><button>Continue to GitHub ↗</button></form>"#,
             s.state
         ),
     )
@@ -193,7 +198,11 @@ async fn callback(State(s): State<Setup>, Query(c): Query<Callback>) -> Response
     if s.convert(&c.code).await.is_err() {
         return page(
             "Connection incomplete",
-            "Check GitHub for a newly created app and remove the unused registration before restarting setup. Check that your login Keychain is unlocked.",
+            if compose_storage() {
+                "Check GitHub for a newly created app. Remove the unused registration and check the setup service’s key volume before trying again."
+            } else {
+                "Check GitHub for a newly created app and remove the unused registration before restarting setup. Check that your login Keychain is unlocked."
+            },
         );
     }
     Redirect::to(&s.path).into_response()
@@ -596,6 +605,12 @@ async fn validate_selection(
             "Return to GitterUp and choose a project. Automatic checks start off.",
         );
     }
+    if compose_storage() {
+        return page(
+            "Setup complete",
+            "Close this tab and return to the terminal for your private dashboard link.",
+        );
+    }
     if s.desktop {
         return page(
             "Setup complete",
@@ -638,16 +653,23 @@ pub(crate) async fn begin(
     let base = root;
     let root = crate::organizations::folder(&base, org.as_deref(), adding)?;
     ensure!(
-        cfg!(target_os = "macos"),
-        "Guided setup requires macOS Keychain"
+        cfg!(target_os = "macos") || compose_storage(),
+        "Use the Mac app or the Compose setup service"
     );
     ensure!(org.as_deref().is_none_or(safe), "Invalid organization");
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    // Compose publishes only the host loopback port. The callback URL, Host
+    // and Origin checks must still refer to the address used by the browser.
+    let bind = if compose_storage() {
+        "0.0.0.0:5785"
+    } else {
+        "127.0.0.1:0"
+    };
+    let listener = tokio::net::TcpListener::bind(bind).await?;
     let s = Setup {
         desktop,
         adding,
         base,
-        host: listener.local_addr()?.to_string(),
+        host: format!("127.0.0.1:{}", listener.local_addr()?.port()),
         path: format!("/{}", Uuid::new_v4().simple()),
         state: Uuid::new_v4().simple().to_string(),
         root,
@@ -669,6 +691,7 @@ pub(crate) async fn begin(
     let url = format!("http://{}{}", s.host, s.path);
     let expires = s.expires;
     let done = s.done.clone();
+    let saved = s.saved.clone();
     let router = Router::new()
         .route(&s.path, get(start))
         .route("/callback", get(callback))
@@ -683,6 +706,10 @@ pub(crate) async fn begin(
                 tokio::select! { _=tokio::time::sleep_until(expires)=>(), _=done.notified()=>() }
             })
             .await?;
+        ensure!(
+            !compose_storage() || *saved.lock().await,
+            "Setup expired. Reopen setup and review your projects."
+        );
         Ok(())
     }))
 }

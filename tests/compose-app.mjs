@@ -1,0 +1,199 @@
+// Test the built image with fictional credentials on an internal Docker network.
+// Run from the checkout with node tests/compose-app.mjs after building the manager.
+import assert from 'node:assert/strict'
+import {execFileSync} from 'node:child_process'
+import {generateKeyPairSync, verify, randomUUID} from 'node:crypto'
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
+import {request} from 'node:http'
+import {createServer} from 'node:https'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {setTimeout as wait} from 'node:timers/promises'
+
+const project = 'example/site'
+const repository = {id:42,full_name:project,private:true,archived:false,fork:false,default_branch:'main'}
+
+// The throwaway app key exists only in the test service and the setup volume.
+function fixture(){
+  const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048})
+  const pem=privateKey.export({type:'pkcs8',format:'pem'})
+  const server=createServer({key:readFileSync('/test/server.key'),cert:readFileSync('/test/server.crt')},async(req,res)=>{
+    const json=value=>res.end(JSON.stringify(value))
+    const token=req.headers.authorization?.slice(7)
+    const path=req.url
+    if(path==='/app-manifests/example/conversions' && req.method==='POST'){
+      return json({id:11,slug:'example-app',owner:{login:'example'},pem})
+    }
+    if(path.startsWith('/app/')){
+      const [header,payload,signature]=token.split('.')
+      assert.ok(verify('RSA-SHA256',Buffer.from(header+'.'+payload),publicKey,Buffer.from(signature,'base64url')))
+      assert.equal(JSON.parse(Buffer.from(payload,'base64url')).iss,'11')
+      if(path==='/app/installations')return json([{id:7,account:{login:'example'},suspended_at:null}])
+      assert.equal(path,'/app/installations/7/access_tokens')
+      let text=''
+      for await(const chunk of req)text+=chunk
+      const scope=JSON.parse(text)
+      if(scope.repository_ids){
+        assert.deepEqual(scope.repository_ids,[42])
+        return json({token:'selected-only'})
+      }
+      assert.deepEqual(scope,{permissions:{metadata:'read'}})
+      return json({token:'list-only'})
+    }
+    if(path.startsWith('/installation/repositories?')){
+      assert.equal(token,'list-only')
+      return json({repositories:[repository,{...repository,id:43,full_name:'example/other'}]})
+    }
+    assert.equal(token,'selected-only')
+    assert.equal(req.method,'GET')
+    const base='/repos/'+project
+    if(path===base)return json(repository)
+    if(path===base+'/commits/HEAD')return json({sha:'revision'})
+    for(const file of ['gitterup-check.yml','gitterup-project.yml']){
+      if(path===base+'/contents/.github/workflows/'+file+'?ref=revision')return res.end(readFileSync('/workflows/'+file))
+    }
+    res.writeHead(404).end()
+  })
+  server.listen(443)
+}
+
+// Act like the browser through the internal network without publishing ports.
+async function visit(service){
+  const url=new URL(readFileSync(0,'utf8').trim())
+  function call(path,fields,origin=url.origin){
+    return new Promise((resolve,reject)=>{
+      const headers={host:url.host,origin,'content-type':'application/x-www-form-urlencoded'}
+      if(url.hash)headers['x-gitterup']=url.hash.slice(1)
+      const req=request({hostname:service,port:url.port,path,headers,method:fields?'POST':'GET'},res=>{
+        let body=''
+        res.on('data',chunk=>body+=chunk)
+        res.on('end',()=>resolve({code:res.statusCode,body}))
+      })
+      req.on('error',reject)
+      req.end(fields?.toString())
+    })
+  }
+  if(service==='setup'){
+    const page=await call(url.pathname)
+    assert.ok(page.code===200 && page.body.includes('private Docker volume'))
+    assert.ok(page.body.includes('http://127.0.0.1:5785/callback'))
+    assert.ok(page.body.includes('/organizations/example/settings/apps/new'))
+    const state=page.body.match(/new\?state=(\w+)/)[1]
+    assert.equal((await call('/callback?state=wrong&code=example')).code,403)
+    assert.equal((await call('/callback?state='+state+'&code=example')).code,303)
+    const list=url.pathname+'/projects'
+    assert.equal((await call(list,new URLSearchParams(),'https://example.invalid')).code,403)
+    const available=await call(list,new URLSearchParams())
+    assert.ok(available.body.includes('example/other') && available.body.includes('7:42:example/site'))
+    const fields=new URLSearchParams({project:'7:42:example/site'})
+    const choose=url.pathname+'/choose'
+    const review=await call(choose,fields)
+    assert.ok(review.body.includes('Connect these projects?') && !review.body.includes('example/other'))
+    fields.set('confirm','yes')
+    assert.ok((await call(choose,fields)).body.includes('private dashboard link'))
+  }else{
+    const status=JSON.parse((await call('/api/status')).body)
+    assert.ok(status.container && status.managerOnly && !status.watch)
+    assert.deepEqual(status.projects,[project])
+    assert.equal((await call('/api/status?project=example/other')).code,403)
+    assert.equal(JSON.parse((await call('/api/project-setup')).body).state,'ready')
+  }
+}
+
+async function trial(){
+  const dir=mkdtempSync(join(tmpdir(),'gu-compose-'))
+  const name='gu-test-'+randomUUID()
+  const run=(cmd,args,input,encoding='utf8')=>execFileSync(cmd,args,{cwd:dir,input,encoding,stdio:'pipe',timeout:60000})
+  const options=['compose','-p',name,'-f',process.cwd()+'/compose.app.yaml','-f',dir+'/trial.yaml']
+  const compose=(args,input,encoding)=>run('docker',[...options,...args],input,encoding)
+  async function link(args,previous=''){
+    for(let i=0;i<50;i++){
+      let value
+      try{value=compose(args).match(/http:\/\/127\.0\.0\.1:578[35]\/[^\s]+/)?.[0]}catch{}
+      if(value && value!==previous)return value
+      await wait(200)
+    }
+    throw Error('Temporary service did not publish its local link')
+  }
+  try{
+    // The CA is trusted only by the two disposable containers in this trial.
+    run('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=Fixture','-addext','basicConstraints=critical,CA:TRUE','-keyout','ca.key','-out','ca.crt'])
+    run('openssl',['req','-newkey','rsa:2048','-nodes','-subj','/CN=api.github.com','-keyout','server.key','-out','server.csr'])
+    writeFileSync(join(dir,'ext'),'subjectAltName=DNS:api.github.com\n')
+    run('openssl',['x509','-req','-in','server.csr','-CA','ca.crt','-CAkey','ca.key','-CAcreateserial','-days','1','-extfile','ext','-out','server.crt'])
+    writeFileSync(join(dir,'trial.yaml'),`networks:
+  default:
+    internal: true
+x-isolated: &isolated
+  ports: !reset []
+  restart: "no"
+  environment:
+    SSL_CERT_FILE: ${dir}/ca.crt
+  volumes:
+    - ${dir}/ca.crt:${dir}/ca.crt:ro
+services:
+  manager: *isolated
+  setup:
+    <<: *isolated
+    command: ["--org","example"]
+  fixture:
+    image: node:26-alpine
+    command: ["node","/trial.mjs","fixture"]
+    networks:
+      default:
+        aliases: [api.github.com]
+    volumes:
+      - ${dir}:/test:ro
+      - ${process.cwd()}/tests/compose-app.mjs:/trial.mjs:ro
+      - ${process.cwd()}/.github/workflows:/workflows:ro
+`)
+    const probe=(service,url)=>compose(['exec','-T','fixture','node','/trial.mjs',service],url)
+    compose(['up','-d','--no-build','fixture','setup'])
+    const address=await link(['logs','--no-log-prefix','setup'])
+    probe('setup',address)
+    console.log('Private registration and explicit selection passed.')
+    compose(['up','-d','--no-build','manager'])
+    const args=['exec','-T','manager','cat','/data/dashboard.url']
+    const initial=await link(args)
+    probe('manager',initial)
+    compose(['exec','-T','manager','sh','-ec','test -r /keys/11.pem && test ! -w /keys/11.pem && ! grep -r -q "PRIVATE KEY" /data'])
+    compose(['restart','-t','1','manager'])
+    probe('manager',await link(args,initial))
+    console.log('Read-only signing, denied project and manager restart passed.')
+
+    // Keep the fixture alive to verify signatures after restoring to empty volumes.
+    compose(['stop','-t','1','manager'])
+    const archive=compose(['run','--rm','-T','--no-deps','--entrypoint','tar','manager',
+      '-C','/','--exclude=data/dashboard.url','--exclude=data/manager.lock','-cf','-','data','keys'],undefined,null)
+    writeFileSync(join(dir,'restore.yaml'),`services:
+  setup:
+    volumes: [restored-state:/data, restored-keys:/keys]
+  manager:
+    volumes: [restored-state:/data, restored-keys:/keys:ro]
+volumes:
+  restored-state:
+  restored-keys:
+`)
+    options.push('-f',dir+'/restore.yaml')
+    compose(['run','--rm','-T','--no-deps','--entrypoint','sh','setup','-ec',
+      'cd / && test -z "$(ls -A /data)" && test -z "$(ls -A /keys)" && tar -xf - && test ! -e /data/dashboard.url'],archive)
+    compose(['up','-d','--no-build','manager'])
+    probe('manager',await link(args))
+    console.log('Restored the selection and signing key on two fresh volumes.')
+  }finally{
+    try{
+      const remove=['--profile','setup','down','--volumes','--timeout','1']
+      compose(remove)
+      // Compose only deletes volumes used by the current service definitions.
+      if(options.at(-1).endsWith('/restore.yaml')){
+        options.splice(-2)
+        compose(remove)
+      }
+    }
+    finally{rmSync(dir,{recursive:true,force:true})}
+  }
+}
+
+if(process.argv[2]==='fixture')fixture()
+else if(process.argv[2])await visit(process.argv[2])
+else await trial()

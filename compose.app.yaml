@@ -1,0 +1,38 @@
+# Guided GitHub App setup. Use this file independently of compose.yaml.
+name: gitterup-app
+x-common: &common
+  build: .
+  image: gitterup-app:local
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+services:
+  setup:
+    <<: *common
+    profiles: [setup]
+    entrypoint: ["gitterup", "--data", "/data", "connect"]
+    environment:
+      GITTERUP_APP_STORAGE: volume
+    ports:
+      - "127.0.0.1:5785:5785"
+    volumes:
+      - state:/data
+      - keys:/keys
+
+  manager:
+    <<: *common
+    restart: unless-stopped
+    environment:
+      GITTERUP_APP_STORAGE: volume
+      GITTERUP_WORKER_IP: ${GITTERUP_WORKER_IP:-127.0.0.1}
+    ports:
+      - "127.0.0.1:5783:5783"
+      - "${GITTERUP_WORKER_IP:-127.0.0.1}:5784:5784"
+    volumes:
+      - state:/data
+      - keys:/keys:ro
+
+volumes:
+  state:
+  keys:

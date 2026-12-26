@@ -105,6 +105,7 @@ fn catalog(root: &Path, pending: Option<(&Path, &Selection)>) -> Result<Vec<(Str
             Some((path, selection)) if path == dir => selection.clone(),
             _ => Selection::load(&dir)?,
         };
+        selected.app.check_storage()?;
         let owner = selected.app.owner.login.to_ascii_lowercase();
         ensure!(
             expected.as_ref().is_none_or(|e| e == &owner),
