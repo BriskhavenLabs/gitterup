@@ -227,6 +227,11 @@ impl Github {
             }
             break response;
         };
+        if path == "/commits/HEAD"
+            && matches!(res.status(), StatusCode::CONFLICT | StatusCode::NOT_FOUND)
+        {
+            return Err(Issue::Revision.into());
+        }
         if let Some(issue) = Issue::classify(&res, path.is_empty(), false) {
             return Err(issue.into());
         }
@@ -276,9 +281,7 @@ impl Github {
         probe.access = self.access.as_ref().map(crate::connection::Access::fresh);
         let result: Result<()> = async {
             probe.private_head(None).await?;
-            let list = probe.get("/actions/runners?per_page=1&page=1").await?;
-            ensure!(list["runners"].is_array(), "Missing runner list");
-            Ok(())
+            probe.require_runner_list().await
         }
         .await;
         let warning=result.err().map(|error|Issue::warning(&error,
@@ -288,6 +291,29 @@ impl Github {
             bail!("{message}")
         }
         Ok(())
+    }
+
+    // Use the same project-scoped credential as a build. Reading one page
+    // checks visibility without registering a runner or claiming write access.
+    async fn require_runner_list(&self) -> Result<()> {
+        match self.get("/actions/runners?per_page=1&page=1").await {
+            Ok(list) if list["runners"].is_array() => Ok(()),
+            Err(error) => match error.downcast_ref::<Issue>() {
+                Some(Issue::Permission) => Err(Issue::RunnerPermission.into()),
+                Some(_) => Err(error),
+                None => Err(Issue::RunnerList.into()),
+            },
+            _ => Err(Issue::RunnerList.into()),
+        }
+    }
+
+    /// Check a selected project ID, runner list and starter workflow before
+    /// connecting. Return branch, revision and repository ID, or a read,
+    /// identity or workflow error. Never register a runner or modify GitHub.
+    pub(crate) async fn inspect_connection(&self, expected: u64) -> Result<(String, String, u64)> {
+        let head = self.private_head(Some(expected)).await?;
+        self.require_runner_list().await?;
+        self.inspect_workflow(Scenario::Check, head).await
     }
 
     /// Return the current default branch and commit only for a private project with the exact check.
@@ -300,8 +326,16 @@ impl Github {
         scenario: Scenario,
         expected: Option<u64>,
     ) -> Result<(String, String, u64)> {
+        let head = self.private_head(expected).await?;
+        self.inspect_workflow(scenario, head).await
+    }
+
+    async fn inspect_workflow(
+        &self,
+        scenario: Scenario,
+        (branch, sha, id): (String, String, u64),
+    ) -> Result<(String, String, u64)> {
         let (file, source) = workflow(scenario);
-        let (branch, sha, id) = self.private_head(expected).await?;
         let text = self
             .request(
                 Method::GET,
@@ -327,7 +361,7 @@ impl Github {
         let saved = self.access.as_ref().and_then(|access| access.project_id());
         ensure!(
             expected.is_none_or(|wanted| wanted == id) && saved.is_none_or(|wanted| wanted == id),
-            "Project identity changed. Refresh the list."
+            Issue::Identity
         );
         ensure!(
             repo["private"] == true && repo["archived"] == false && repo["fork"] == false,
@@ -335,7 +369,8 @@ impl Github {
         );
         let branch = repo["default_branch"]
             .as_str()
-            .context("No default branch")?
+            .filter(|name| !name.is_empty())
+            .context(Issue::Revision)?
             .to_owned();
         let head = self.get("/commits/HEAD").await?;
         let sha = head["sha"].as_str().context("Missing commit")?.to_owned();
@@ -361,7 +396,11 @@ impl Github {
         expected: Option<u64>,
     ) -> Result<Value> {
         let (file, source) = workflow(scenario);
-        match self.inspect_for(scenario, expected).await {
+        let inspection = match (scenario, expected) {
+            (Scenario::Check, Some(id)) => self.inspect_connection(id).await,
+            _ => self.inspect_for(scenario, expected).await,
+        };
+        match inspection {
             Ok((branch, revision, _)) if scenario == Scenario::Project => {
                 self.preview_tests(&revision, Some((project, &branch)), None)
                     .await

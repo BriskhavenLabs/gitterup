@@ -107,9 +107,13 @@ function fixture(){
     if(path===base+'/git/trees/revision')return json({truncated:false,tree:[{path:'.gitterup',type:'tree',sha:'a'.repeat(40)}]})
     if(path===base+'/git/trees/'+'a'.repeat(40))return json({truncated:false,tree:[{path:'check.sh',type:'blob',mode:'100644',size:42}]})
     if(path===base+'/actions/runners?per_page=1&page=1'){
+      if(mode==='no-runner-access')return res.writeHead(403).end('private runner response')
+      if(mode==='limit-runners')return res.writeHead(403,{'x-ratelimit-remaining':'0'}).end('private rate response')
+      if(mode==='invalid-list')return json({error:'private runner response'})
       if(another && existsSync('/tmp/no-runners'))return res.writeHead(403).end('private runner response')
       return json({runners:[]})
     }
+    if(path===base+'/commits/HEAD' && mode==='no-revision')return res.writeHead(409).end('private branch response')
     if(path===base+'/commits/HEAD')return json({sha:'revision'})
     if(path===base+'/contents/.github/workflows?ref=revision'){
       if(existsSync('/tmp/legacy'))return json(['gitterup-check.yml','old build.yaml'].map(name=>({name,type:'file',size:4000})))
@@ -173,6 +177,13 @@ async function visit(service,setupHost="setup"){
       const endpoint='/api/projects/connect?project=example/site'
       const choose=id=>call(endpoint,JSON.stringify({name:'example/other',id}))
       assert.equal((await choose('999')).code,409)
+      writeFileSync('/tmp/discovery','no-runner-access')
+      const denied=await choose('43')
+      assert.equal(denied.code,409)
+      assert.match(denied.body,/denied access to this project’s runner list/)
+      assert.doesNotMatch(denied.body,/private runner response|other-only/)
+      assert.deepEqual(JSON.parse((await call('/api/status')).body).projects,[project])
+      writeFileSync('/tmp/discovery','')
       const added=await choose('43')
       assert.equal(added.code,200)
       assert.equal(JSON.parse(added.body).state,'ready')
@@ -228,6 +239,18 @@ async function visit(service,setupHost="setup"){
     const review=await call(choose,fields)
     assert.ok(review.body.includes('Connect these projects?') && !review.body.includes('example/other'))
     fields.set('confirm','yes')
+    for(const [mode,reason] of Object.entries({
+      'no-runner-access':'denied access to this project’s runner list',
+      'limit-runners':'limiting requests',
+      'invalid-list':'couldn’t read the list of build computers',
+      'no-revision':'add a README on GitHub'
+    })){
+      change(mode)
+      const denied=await call(choose,fields)
+      assert.equal(denied.code,200)
+      assert.ok(denied.body.includes(reason),mode)
+      assert.doesNotMatch(denied.body,/private .* response|selected-only|Connect ready projects|Preview the starter check|private dashboard link/)
+    }
     change('paused')
     assert.ok((await call(choose,fields)).body.includes('App access is paused'))
     change('')
@@ -484,6 +507,7 @@ volumes:
     verify('second/site')
     assert.equal(alerts().trim(),'No projects need attention.')
     probe('both',compose(args))
+    console.log('Setup and later additions rejected inaccessible runner lists and recovered after access was restored.')
     console.log('Fresh project credentials, isolated read failures, runner list denial and recovery passed.')
     console.log('Two separate signing keys, live organization addition, locked setup and restart passed.')
     console.log('A second project joined without restart and retained its separate permissions after restart.')

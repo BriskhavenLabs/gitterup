@@ -373,7 +373,7 @@ fn review(names: &[(String, u64)], path: &str, installation: u64) -> Response {
     confirmation_page(
         "Connect these projects?",
         &format!(
-            r#"<p>Projects selected <b>{count}</b></p><p>Anyone with access to this dashboard can run checks for these projects. This list replaces any previous selection for this account. New projects stay disconnected until you choose them.</p>
+            r#"<p>Projects selected <b>{count}</b></p><p>GitterUp will check the latest code, runner list and starter file without starting a build. Anyone with access to this dashboard can run checks for these projects. This list replaces any previous selection for this account. New projects stay disconnected until you choose them.</p>
 <form method="post" action="{path}/choose"><ul>{list}</ul><button name="confirm" value="yes">Connect</button>
 <button class="secondary" formaction="{path}/edit">Change selection</button></form>"#
         ),
@@ -410,11 +410,12 @@ struct Readiness {
     ready: Projects,
     missing: Vec<(String, String)>,
     changed: Vec<(String, String, String)>,
-    unavailable: Vec<String>,
+    unavailable: Vec<(String, String)>,
 }
 impl Readiness {
     fn record(&mut self, choice: &(String, u64), result: Result<(String, String, u64)>) {
         let name = &choice.0;
+        let fallback = "Check the project’s sharing settings and try again.";
         match result {
             Ok((_, _, id)) if id == choice.1 => self.ready.push(choice.clone()),
             Err(error) => match error.downcast_ref::<WorkflowIssue>() {
@@ -422,16 +423,20 @@ impl Readiness {
                     if let Ok(url) = crate::github::editor(name, branch, Scenario::Check) {
                         self.missing.push((name.clone(), url.replace('&', "&amp;")));
                     } else {
-                        self.unavailable.push(name.clone());
+                        self.unavailable.push((name.clone(), fallback.into()));
                     }
                 }
                 Some(WorkflowIssue::Changed(diff)) => match diff.link(name, Scenario::Check) {
                     Ok(url) => self.changed.push((name.clone(), url, diff.message.clone())),
-                    Err(_) => self.unavailable.push(name.clone()),
+                    Err(_) => self.unavailable.push((name.clone(), fallback.into())),
                 },
-                None => self.unavailable.push(name.clone()),
+                None => self
+                    .unavailable
+                    .push((name.clone(), Issue::warning(&error, fallback))),
             },
-            _ => self.unavailable.push(name.clone()),
+            _ => self
+                .unavailable
+                .push((name.clone(), Issue::Identity.to_string())),
         }
     }
 
@@ -465,9 +470,10 @@ impl Readiness {
             body.push_str(&preview());
         }
         if !self.unavailable.is_empty() {
-            body.push_str("<h2>Couldn’t verify access</h2><p>Check your connection, the app’s permissions and the default branch for each project.</p><ul>");
-            for name in &self.unavailable {
-                body.push_str(&format!("<li>{name}</li>"));
+            body.push_str("<h2>Couldn’t verify access</h2><ul>");
+            for (name, reason) in &self.unavailable {
+                // Only validated project names and fixed, local explanations.
+                body.push_str(&format!("<li><b>{name}</b><p>{reason}</p></li>"));
             }
             body.push_str("</ul>");
         }
@@ -539,8 +545,9 @@ async fn inspect_projects(
         if pending.len() == MAX_INSPECTIONS {
             results.push(pending.join_next().await.unwrap()?);
         }
-        let gh = open(name, *id)?;
-        pending.spawn(async move { (index, gh.inspect(Scenario::Check).await) });
+        let id = *id;
+        let gh = open(name, id)?;
+        pending.spawn(async move { (index, gh.inspect_connection(id).await) });
     }
     while let Some(result) = pending.join_next().await {
         results.push(result?);
@@ -806,7 +813,7 @@ mod tests {
         let routes = Router::new().fallback(get(move |uri: Uri, headers: HeaderMap| {
             let (active, peak, first) = (active.clone(), high.clone(), first.clone());
             async move {
-                // A different fake credential identifies each project's three reads.
+                // A different fake credential identifies each project's reads.
                 let id: u64 = headers["authorization"]
                     .to_str()
                     .unwrap()
@@ -830,7 +837,23 @@ mod tests {
                     }))
                     .into_response();
                 }
+                assert_ne!(
+                    id, 499,
+                    "Identity mismatch must stop before any further read"
+                );
+                if uri.path() == "/actions/runners" {
+                    assert_eq!(uri.query(), Some("per_page=1&page=1"));
+                    return match id {
+                        9 => StatusCode::FORBIDDEN.into_response(),
+                        10 => StatusCode::TOO_MANY_REQUESTS.into_response(),
+                        11 => axum::Json(json!({"runners":"invalid"})).into_response(),
+                        _ => axum::Json(json!({"runners":[]})).into_response(),
+                    };
+                }
                 if uri.path() == "/commits/HEAD" {
+                    if id == 12 {
+                        return StatusCode::CONFLICT.into_response();
+                    }
                     return axum::Json(json!({"sha":format!("revision-{id}")})).into_response();
                 }
                 assert_eq!(uri.query().unwrap(), format!("ref=revision-{id}"));
@@ -863,11 +886,22 @@ mod tests {
         assert_eq!(report.changed[0].0, "example/project-005");
         assert_eq!(
             report.unavailable,
-            ["example/project-008", "example/project-499"]
+            [8, 9, 10, 11, 12, 499]
+                .into_iter()
+                .zip([
+                    Issue::Permission,
+                    Issue::RunnerPermission,
+                    Issue::Limit,
+                    Issue::RunnerList,
+                    Issue::Revision,
+                    Issue::Identity
+                ])
+                .map(|(id, issue)| (format!("example/project-{id:03}"), issue.to_string()))
+                .collect::<Vec<_>>()
         );
         let expected: Projects = choices
             .into_iter()
-            .filter(|(_, id)| !matches!(id, 3 | 5 | 8 | 499))
+            .filter(|(_, id)| !matches!(id, 3 | 5 | 8..=12 | 499))
             .collect();
         assert_eq!(report.ready, expected);
     }
@@ -1017,10 +1051,13 @@ mod tests {
             ))
             .into()),
         );
-        report.record(&names[3], Err(anyhow::anyhow!("private error")));
+        report.record(
+            &names[3],
+            Err(anyhow::anyhow!("private error").context(Issue::RunnerPermission)),
+        );
         report.record(&names[4], Ok(("main".into(), "commit".into(), 99)));
         let failed = Readiness {
-            unavailable: vec!["example/site".into()],
+            unavailable: vec![("example/site".into(), Issue::RunnerPermission.to_string())],
             ..Default::default()
         };
         let empty =
