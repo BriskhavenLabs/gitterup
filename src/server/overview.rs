@@ -230,10 +230,11 @@ pub(super) fn read(catalog: &[Manager], reservations: &Active) -> anyhow::Result
             let blocked = row.get::<_, Option<String>>(9)?.as_deref() == Some("blocked");
             let stage = match stage.as_str() {
                 _ if reservation.is_some_and(|r| r.saving) => "saving",
+                "releasing" if !blocked => "releasing",
                 _ if reservation.is_some_and(|r| r.stop.is_none()) => "cleaning",
                 "reconnect" if blocked => "reconnect",
                 _ if blocked => "blocked",
-                "cleaning" | "releasing" => "cleaning",
+                "cleaning" => "cleaning",
                 "queued" | "connecting" => "github",
                 "running" => "running",
                 "cancelling" => "stopping",

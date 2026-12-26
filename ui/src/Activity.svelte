@@ -5,7 +5,7 @@
   let expanded=$state(false)
   let filter=$state('All')
   let search=$state('')
-  const stages:Record<string,string>={running:'Running',preparing:'Preparing',cleaning:'Cleaning up',blocked:'Cleanup needs attention',reconnect:'Waiting to reconnect',saving:'Cannot save the result yet',github:'Waiting for GitHub',stopping:'Stopping',confirming:'Confirming result'}
+  const stages:Record<string,string>={running:'Running',preparing:'Preparing',cleaning:'Cleaning up',releasing:'Machine removed. Waiting for GitHub to release the runner',blocked:'Cleanup needs attention',reconnect:'Waiting to reconnect',saving:'Cannot save the result yet',github:'Waiting for GitHub',stopping:'Stopping',confirming:'Confirming result'}
   const results={passed:'Passed',failed:'Failed',interrupted:'Interrupted',stopped:'Stopped'}
   const active=(p:Summary)=>p.work.some(w=>!['blocked','reconnect','saving'].includes(w.stage))
   const counts=$derived({

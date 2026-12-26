@@ -339,6 +339,8 @@ node tests/network-loss.mjs --live --during-build
 
 Each of these two trials expects one cancelled GitHub run and one successful new run. The worker must remove its guest while disconnected. The manager holds the slot until it verifies cleanup after reconnection. GitHub can take several minutes to release a busy runner. The test checks GitHub for duplicate dispatches, retries and leftover test runners. If it fails, it prints the location of the private test profiles. Review cleanup before repeating the trial.
 
+To test a **worker crash during project tests**, use the same prerequisites as `--during-build` and run `node tests/network-loss.mjs --live --worker-crash`. The test force-stops only the worker process it launched. It checks that the temporary machine still exists and the manager holds its slot, then starts the worker from the same profile. The worker must clear the old machine before reporting ready. The test verifies cancellation on GitHub and runs a fresh build on that pairing. This simulates a service restart on one Mac. It does not reboot the computer or exercise the login service.
+
 To test a disconnect **before the guest starts**, run `node tests/network-loss.mjs --live --before-preparation` separately. The relay closes the connection while the manager checks project access. This trial expects the worker to reconnect, finish the original machine check and leave exactly one successful GitHub run with no guest or runner left behind.
 
 On success the test removes its temporary profiles. On failure it prints the location of the private profiles. Keep these files private. Check for unfinished cleanup and review the test project's runs and runners before trying again.

@@ -77,6 +77,16 @@ fn text(label: &str) -> String {
         .collect()
 }
 
+// A worker confirms removal before the manager enters this stage. Keep the
+// explanation fixed so a private service error cannot leak into the report.
+fn progress_label(job: &crate::Job) -> &str {
+    if job.stage == "releasing" {
+        "machine removed · checking GitHub for runner release"
+    } else {
+        &job.stage
+    }
+}
+
 impl Summary {
     fn computer(&self, id: &str, worker: Option<&Worker>) -> String {
         let mut states = Vec::new();
@@ -183,7 +193,9 @@ impl Summary {
             if index > 0 && j.cleanup == "clean" {
                 continue;
             }
-            let stage = if self.recovering.contains(&j.name) {
+            let stage = if j.stage == "releasing" && j.cleanup == "pending" {
+                progress_label(j)
+            } else if self.recovering.contains(&j.name) {
                 "checking cleanup"
             } else if j.stage == "saving" {
                 "saving result"
@@ -198,14 +210,25 @@ impl Summary {
             } else {
                 &j.stage
             };
-            let result = j.result.as_deref().unwrap_or("in progress");
+            let result = match (j.result.as_deref(), j.detail.as_deref()) {
+                (Some("error"), Some("Lost connection to the paired computer")) => {
+                    "worker disconnected"
+                }
+                (Some(result), _) => result,
+                _ => "in progress",
+            };
             let run = j
                 .run_id
                 .map(|id| format!("GitHub run {id}"))
                 .unwrap_or_else(|| "Check".into());
+            let computer = text(j.worker_name.as_deref().unwrap_or("this computer"));
+            let separator = if j.stage == "releasing" {
+                "\n  "
+            } else {
+                " · "
+            };
             lines.push(format!(
-                "{run} · {} · {} · {}",
-                text(j.worker_name.as_deref().unwrap_or("this computer")),
+                "{run} · {computer} · {}{separator}{}",
                 text(result),
                 text(stage)
             ));
@@ -488,6 +511,21 @@ mod tests {
         assert!(output.contains("last checked GitHub 11s ago"));
         assert!(output.contains("https://github.com/example/site/actions/runs/42"));
         assert!(output.contains("Waiting request · see queue show"));
+        assert!(!output.contains("private"));
+        let mut state = summary;
+        let job = &mut state.jobs[0];
+        job.finished = None;
+        job.stage = "releasing".into();
+        job.cleanup = "pending".into();
+        job.result = Some("error".into());
+        job.detail = Some("Lost connection to the paired computer".into());
+        let status = state.lines(112).join("\n");
+        assert!(status.contains(
+            "worker disconnected\n  machine removed · checking GitHub for runner release"
+        ));
+        state.jobs[0].detail = Some("private".into());
+        let output = state.lines(113).join("\n");
+        assert!(output.contains("error\n  machine removed"));
         assert!(!output.contains("private"));
     }
 }

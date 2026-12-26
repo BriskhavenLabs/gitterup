@@ -117,7 +117,7 @@ pub(crate) async fn submit(
         if last.as_ref() != Some(&progress) {
             eprintln!(
                 "{}{}",
-                text(&job.stage),
+                text(super::progress_label(&job)),
                 job.run_id
                     .map(|id| format!(" · GitHub run {id}"))
                     .unwrap_or_default()

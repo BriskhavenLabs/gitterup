@@ -5,6 +5,8 @@
  * Use --before-preparation to reconnect before creating a single guest instead.
  * Add --during-build for a trusted project with tests lasting at least a minute.
  * This interrupts a running project check and then runs the project again.
+ * Use --worker-crash instead to kill only the temporary worker during project
+ * tests, then start it from its saved profile and verify cleanup and reuse.
  * Exits nonzero on failure and preserves the private profiles for recovery.
  */
 import assert from 'node:assert/strict'
@@ -18,9 +20,10 @@ import {join} from 'node:path'
 import {setTimeout as sleep} from 'node:timers/promises'
 
 const before=process.argv[3]==='--before-preparation'
-const active=process.argv[3]==='--during-build'
+const crash=process.argv[3]==='--worker-crash'
+const active=crash || process.argv[3]==='--during-build'
 assert.ok(process.argv[2]==='--live' && (process.argv.length===3 || (process.argv.length===4 && (before || active))),
-  'Pass --live and optionally --before-preparation or --during-build')
+  'Pass --live and optionally --before-preparation, --during-build or --worker-crash')
 const kind=active?'project':'check'
 const {GH_TOKEN,GITTERUP_PROJECT}=process.env
 assert.ok(GH_TOKEN && /^[\w.-]+\/[\w.-]+$/.test(GITTERUP_PROJECT || ''), 'Provide one test project and credential')
@@ -65,6 +68,7 @@ function launch(dir,...args){
     stdio:'ignore'
   })
   processes.push(child)
+  return child
 }
 async function until(label,read,seconds){
   const end=Date.now()+seconds*1000
@@ -188,7 +192,7 @@ async function trial(){
     assert.ok(response.ok,'Dashboard request failed: '+response.status)
     return response.status===204?null:response.json()
   }
-  launch(worker,'agent')
+  const agent=launch(worker,'agent')
   const peer=await until('paired computer',async()=>{
     const s=await api()
     return s.worker?.online && s.worker.id
@@ -207,31 +211,66 @@ async function trial(){
     assert.ok(['checking','preparing','dispatching'].includes(job.stage),'Missed the dispatch window')
     return job.stage==='dispatching' && job
   },300)
-  cut=true
+  cut=!crash
   assert.equal(await readFile(marker,'utf8'),first.name)
   assert.ok(guests().includes(first.name))
   if(active)assert.ok(started.run_id && started.runner_id)
-  console.log(active?'Traffic stopped during project tests':'Traffic stopped after guest preparation')
-  const blocked=await until('worker timeout and isolated cleanup',async()=>{
-    const s=await api()
-    assert.equal(s.jobs.length,1)
-    assert.equal(s.occupancy[peer],s.project)
-    assert.equal(s.jobs[0].name,first.name)
-    if(active)assert.equal(s.jobs[0].run_id,started.run_id)
-    assert.notEqual(s.jobs[0].stage,'attention','Runner cleanup needs review')
-    return s.jobs[0].stage==='reconnect' && !existsSync(marker) && s
-  },active?540:160)
-  assert.ok(!blocked.worker.online && !existsSync(marker))
-  assert.ok(!guests().includes(first.name))
-  assert.equal(blocked.jobs[0].result,'error')
-  assert.ok(blocked.jobs[0].run_id)
-  console.log('Worker removed its guest while isolated. Manager retained the slot.')
-  closeConnections()
-  cut=false
+  if(crash){
+    // Kill only this trial's child. The agent cannot run shutdown handlers.
+    const exited=once(agent,'exit')
+    assert.ok(agent.kill('SIGKILL'))
+    assert.deepEqual(await exited,[null,'SIGKILL'])
+    processes.splice(processes.indexOf(agent),1)
+    try{
+      await until('lost worker with a reserved slot',async()=>{
+        const s=await api()
+        assert.equal(s.jobs.length,1)
+        assert.equal(s.jobs[0].run_id,started.run_id)
+        assert.equal(s.occupancy[peer],s.project)
+        return !s.worker.online
+      },15)
+      assert.equal(await readFile(marker,'utf8'),first.name)
+      assert.ok(guests().includes(first.name))
+      console.log('Temporary worker stopped during project tests. Guest and reservation still present.')
+    }finally{
+      launch(worker,'agent')
+    }
+    await until('restart with the original pairing',async()=>{
+      const s=await api()
+      assert.equal(s.worker.id,peer)
+      assert.equal(s.jobs.length,1)
+      assert.equal(s.jobs[0].run_id,started.run_id)
+      if(!s.worker.online){
+        assert.equal(s.occupancy[peer],s.project)
+        return false
+      }
+      assert.ok(!existsSync(marker) && !guests().includes(first.name))
+      return true
+    },120)
+    console.log('Restarted worker removed its guest before reporting ready.')
+  }else{
+    console.log(active?'Traffic stopped during project tests':'Traffic stopped after guest preparation')
+    const blocked=await until('worker timeout and isolated cleanup',async()=>{
+      const s=await api()
+      assert.equal(s.jobs.length,1)
+      assert.equal(s.occupancy[peer],s.project)
+      assert.equal(s.jobs[0].name,first.name)
+      if(active)assert.equal(s.jobs[0].run_id,started.run_id)
+      assert.notEqual(s.jobs[0].stage,'attention','Runner cleanup needs review')
+      return s.jobs[0].stage==='reconnect' && !existsSync(marker) && s
+    },active?540:160)
+    assert.ok(!blocked.worker.online && !existsSync(marker))
+    assert.ok(!guests().includes(first.name))
+    assert.equal(blocked.jobs[0].result,'error')
+    assert.ok(blocked.jobs[0].run_id)
+    console.log('Worker removed its guest while isolated. Manager retained the slot.')
+    closeConnections()
+    cut=false
+  }
   const recovered=await until('verified cleanup',async()=>{
     const s=await api()
     return s.worker.online && !s.occupancy[peer] && s
-  },90)
+  },crash?540:90)
   assert.equal(recovered.worker.id,peer)
   assert.equal(recovered.jobs.length,1)
   const original=recovered.jobs[0]
