@@ -187,6 +187,7 @@
   }
   let reviewHost=$state<{id:string;resume:boolean}|null>(null)
   let hostName=$derived(remote?data?.worker?.name:'This computer')
+  let automaticIssue=$derived(data?.overview?.find(item=>item.name===data?.project)?.automaticIssue)
   let waitingCount=$derived(data?.overview?.filter(p=>p.waiting && (remote?p.waiting.worker===computerId:p.waiting.local)).length)
   let pauseStatus=$derived.by(()=>{
     if(!online||!data?.reserved)return 'Reconnect to the manager to verify that checks have stopped.'
@@ -320,6 +321,9 @@
 {/if}
 {#if data.overview?.find(item=>item.name===data?.project)?.accessWarning}
   <p class="alert" role="status">GitHub access check failed for {data.project}. Open Manage projects to review and retry.</p>
+{/if}
+{#if automaticIssue}
+  <p class="alert" role="status">Automatic checks · {automaticIssue}</p>
 {/if}
 {#if occupied && !activeJob}
   <p class="alert" role="status">Waiting for {occupied} to finish its check and cleanup.</p>

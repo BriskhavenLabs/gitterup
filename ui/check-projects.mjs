@@ -5,7 +5,7 @@
  * Exit nonzero on a scope, authorization, status stream or layout mismatch.
  */
 import assert from 'node:assert/strict'
-import {spawn,execFileSync} from 'node:child_process'
+import {spawn,execFileSync,spawnSync} from 'node:child_process'
 import {once} from 'node:events'
 import {mkdir,mkdtemp,readFile,writeFile,rm} from 'node:fs/promises'
 import {join} from 'node:path'
@@ -176,6 +176,26 @@ try {
       COMMIT;`)
   const overview=first.getByRole('region',{name:'Project overview'})
   await overview.getByText('2 need attention').waitFor()
+  // A pause stops polling, so the dashboard must see this before any scan.
+  const schedule={queue:false,either:false,version:'00000000-0000-4000-8000-000000000123',repo:11,branch:'main',worker:null,computer:'This computer',sha:'private-revision',warning:null}
+  db(`INSERT INTO watches VALUES('app:1:1:11:example/Alpha','${JSON.stringify(schedule)}')`)
+  const stalled='Automatic checks · Waiting for a paused computer to resume'
+  await first.locator('p[role=status]').filter({hasText:stalled}).waitFor()
+  await overview.getByRole('button',{name:'3 need attention'}).click()
+  await overview.getByText(stalled).waitFor()
+  assert.equal(await first.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true)
+  await overview.getByRole('button',{name:'Hide'}).click()
+  const alerts=()=>spawnSync('../target/debug/gitterup',['--data',root,'--selected',a,'alerts','--check'],{encoding:'utf8',env})
+  if(desktop){
+    const report=alerts()
+    assert.equal(report.status,3,report.stderr)
+    assert.match(report.stdout,/Waiting for a paused computer to resume/)
+    assert.doesNotMatch(report.stdout,/private-revision|beta/)
+  }
+  db("DELETE FROM watches WHERE project='app:1:1:11:example/Alpha'")
+  await overview.getByText('2 need attention').waitFor()
+  assert.equal(await first.getByText(stalled).count(),0)
+  if(desktop)assert.equal(alerts().status,0)
   await overview.getByText('1 waiting').waitFor()
   await button(first,'Resume').click()
   await first.getByText('1 waiting check can use this computer.').waitFor()

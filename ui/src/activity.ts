@@ -3,6 +3,7 @@ export type Summary = {
   name:string
   disabled:boolean
   alerts?:string[]
+  automaticIssue?:string
   accessWarning?:string
   warning:boolean
   waiting:RequestTarget|null

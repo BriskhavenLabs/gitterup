@@ -212,6 +212,8 @@ Use `gitterup status --live` on the Mac running the desktop manager. If you buil
 
 **Find problems quickly.** With several projects connected, click the number that need attention to see just those projects. Open one to review its checks. The list flags a failed or interrupted last project test, problems saving results or cleaning up, and warnings about automatic checks. A machine diagnostic does not replace a project test result.
 
+Automatic checks show a warning even before a job enters the queue if none of the chosen computers can run the next check. The dashboard and `gitterup alerts` use the latest computer reports, including pauses that stop polling. With **Use either computer**, one available computer is enough. A separate warning from a previous GitHub scan may remain until the next successful scan.
+
 A waiting check also needs attention when all its chosen computers are paused, offline or short of resources. Open the project to see which computer needs help. Resume a paused computer when maintenance is complete, reconnect an offline worker or free space on its build drive. If the pairing changed, cancel the waiting request and choose again. A computer that is simply busy can finish its current work without intervention.
 
 Run `gitterup alerts` for the same report from the running manager, or `gitterup --selected example/site alerts` for one project. Add `--check` after `alerts` in scripts. Exit code 3 means attention is needed, 0 means the report is clear, and 1 means the manager could not provide the report. These are local snapshots. They do not fetch GitHub changes or send notifications.

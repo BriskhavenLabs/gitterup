@@ -50,11 +50,12 @@
             {/each}
             {#if p.waiting}<span>Waiting · {waitReason(p.waiting,data)}</span>{/if}
             {#if p.accessWarning}<span class="issue">GitHub access check failed</span>{/if}
-            {#if p.warning}<span class="issue">Review automatic checks</span>{/if}
+            {#if p.automaticIssue}<span class="issue">Automatic checks · {p.automaticIssue}</span>
+            {:else if p.warning}<span class="issue">Review automatic checks</span>{/if}
             {#if p.disabled}<span>Checks off</span>{/if}
             {#if p.last}
               <span class={{issue:['failed','interrupted'].includes(p.last.result)}}>Last project test · {results[p.last.result]}</span>
-            {:else if !p.work.length&&!p.waiting&&!p.disabled&&!p.warning}
+            {:else if !p.work.length&&!p.waiting&&!p.disabled&&!p.warning&&!p.automaticIssue}
               <span>No project tests yet</span>
             {/if}
           </span>

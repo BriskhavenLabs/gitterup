@@ -12,6 +12,10 @@ pub(super) struct Project {
     #[serde(rename = "accessWarning", skip_serializing_if = "Option::is_none")]
     access_warning: Option<String>,
     waiting: Option<Request>,
+    #[serde(skip)]
+    automatic: Option<Request>,
+    #[serde(rename = "automaticIssue", skip_serializing_if = "Option::is_none")]
+    automatic_issue: Option<String>,
     last: Option<Outcome>,
     work: Vec<Work>,
     alerts: Vec<&'static str>,
@@ -38,7 +42,7 @@ impl From<crate::link::Link> for Worker {
 }
 
 impl Project {
-    /// Add a warning only if the saved request cannot progress on any chosen
+    /// Flag a saved request or automatic schedule that cannot progress on any chosen
     /// computer. Use this snapshot's reports and pause state. No I/O or errors.
     pub(super) fn check_queue(
         &mut self,
@@ -47,7 +51,6 @@ impl Project {
         paused: &[String],
         occupied: impl Fn(&str) -> bool,
     ) {
-        let Some(request) = &self.waiting else { return };
         let problem = |key: &str, online: bool, report: Option<&crate::link::Capacity>| {
             if paused.iter().any(|p| p == key) {
                 Some("Waiting for a paused computer to resume")
@@ -59,34 +62,63 @@ impl Project {
                 report.and_then(crate::link::Capacity::queue_warning)
             }
         };
-        let mut warnings = Vec::new();
-        if let Some(id) = request.worker {
-            // Like run_waiting, never silently reroute a removed pairing.
-            let Some(worker) = workers.iter().find(|w| w.id == id) else {
-                self.alerts
-                    .push("Pairing changed. Cancel the waiting check and choose again");
-                return;
-            };
-            let Some(reason) = problem(&id.to_string(), worker.online, worker.capacity.as_ref())
-            else {
-                return;
-            };
-            warnings.push(reason);
-        }
-        if request.local {
-            let Some(reason) = problem("local", true, local) else {
-                return;
-            };
-            if !warnings.contains(&reason) {
-                warnings.push(reason)
+        // Both kinds of request keep their exact pairing. If either allowed
+        // computer can make progress, no intervention is needed.
+        let reasons = |request: &Request, missing: &'static str| {
+            let mut warnings = Vec::new();
+            if let Some(id) = request.worker {
+                let Some(worker) = workers.iter().find(|w| w.id == id) else {
+                    return vec![missing];
+                };
+                let Some(reason) =
+                    problem(&id.to_string(), worker.online, worker.capacity.as_ref())
+                else {
+                    return Vec::new();
+                };
+                warnings.push(reason);
+            }
+            if request.local {
+                let Some(reason) = problem("local", true, local) else {
+                    return Vec::new();
+                };
+                if !warnings.contains(&reason) {
+                    warnings.push(reason);
+                }
+            }
+            warnings
+        };
+        if !self.disabled
+            && let Some(schedule) = &self.automatic
+        {
+            // A paused computer can prevent a fresh scheduler warning.
+            let issues = reasons(
+                schedule,
+                "Choose a paired computer again for automatic checks",
+            );
+            if !issues.is_empty() {
+                self.automatic_issue = Some(issues.join(". "));
+                if !self.warning {
+                    self.alerts.push("Review automatic checks");
+                }
+                self.alerts.extend(issues);
             }
         }
-        self.alerts.extend(warnings);
+        if let Some(request) = &self.waiting {
+            for message in reasons(
+                request,
+                "Pairing changed. Cancel the waiting check and choose again",
+            ) {
+                if !self.alerts.contains(&message) {
+                    self.alerts.push(message);
+                }
+            }
+        }
     }
 
-    /// Return whether a queued request allows this computer. No I/O or errors.
+    /// Return whether a queued or automatic request allows this computer. No I/O or errors.
     pub(super) fn waiting_here(&self) -> bool {
         self.waiting.as_ref().is_some_and(|q| q.local)
+            || self.automatic.as_ref().is_some_and(|q| q.local)
     }
 }
 
@@ -115,7 +147,8 @@ SELECT p.key, disabled.project IS NOT NULL, json_extract(w.body,'$.warning') IS 
        json_extract(q.body,'$.local'), json_extract(q.body,'$.worker'),
        json_extract(last.body,'$.result'), json_extract(last.body,'$.worker_id'),
        active.name, json_extract(active.body,'$.stage'), json_extract(active.body,'$.cleanup'),
-       json_extract(active.body,'$.worker_id')
+       json_extract(active.body,'$.worker_id'), w.project IS NOT NULL,
+       json_extract(w.body,'$.worker'), json_extract(w.body,'$.either')
 FROM json_each(?1) p
 LEFT JOIN disabled_projects disabled ON disabled.project=p.value
 LEFT JOIN watches w ON w.project=p.value
@@ -166,7 +199,18 @@ pub(super) fn read(catalog: &[Manager], reservations: &Active) -> anyhow::Result
                 }),
                 None => None,
             };
+            let automatic = if row.get::<_, bool>(11)? {
+                let worker = worker(12)?;
+                Some(Request {
+                    local: worker.is_none() || row.get::<_, Option<bool>>(13)?.unwrap_or(false),
+                    worker,
+                })
+            } else {
+                None
+            };
             projects.push(Project {
+                automatic,
+                automatic_issue: None,
                 name: catalog[i].project.clone(),
                 disabled: row.get(1)?,
                 warning: row.get(2)?,
@@ -232,6 +276,58 @@ mod tests {
     use super::*;
     use crate::{Job, Scenario};
     use serde_json::json;
+
+    #[test]
+    fn automatic_alerts_track_current_capacity_even_before_a_job_is_queued() {
+        let m = crate::tests::fixture();
+        let id = Uuid::new_v4();
+        let check = |worker: Option<Uuid>,
+                     either: bool,
+                     paused: Vec<String>,
+                     online: bool,
+                     free: u64,
+                     occupied: bool| {
+            m.db.lock()
+                .unwrap()
+                .execute(
+                    "INSERT OR REPLACE INTO watches VALUES(?1,?2)",
+                    [
+                        m.storage_key(),
+                        json!({"worker":worker,"either":either}).to_string(),
+                    ],
+                )
+                .unwrap();
+            let mut p = read(std::slice::from_ref(&m), &m.active)
+                .unwrap()
+                .pop()
+                .unwrap();
+            assert_eq!(p.waiting_here(), worker.is_none() || either);
+            let paired = crate::link::Link::reported(id, online, free, false);
+            let here = crate::link::Link::reported(Uuid::new_v4(), true, 30, false);
+            p.check_queue(here.capacity().as_ref(), &[paired.into()], &paused, |_| {
+                occupied
+            });
+            assert_eq!(p.automatic_issue.is_none(), p.alerts.is_empty());
+            p.alerts
+        };
+        let paused = vec!["local".to_string()];
+        assert_eq!(
+            check(None, false, paused.clone(), true, 30, false),
+            [
+                "Review automatic checks",
+                "Waiting for a paused computer to resume"
+            ]
+        );
+        assert!(check(None, false, vec![], false, 0, false).is_empty());
+        assert!(check(Some(id), true, vec![], false, 0, false).is_empty());
+        assert!(check(Some(id), true, paused.clone(), true, 30, false).is_empty());
+        assert!(!check(Some(id), true, paused, false, 0, false).is_empty());
+        assert!(!check(Some(id), false, vec![], false, 0, false).is_empty());
+        assert!(!check(Some(id), false, vec![], true, 14, false).is_empty());
+        assert!(check(Some(id), false, vec![], true, 14, true).is_empty());
+        assert!(!check(Some(Uuid::new_v4()), true, vec![], true, 30, false).is_empty());
+        assert!(check(Some(id), false, vec![], true, 30, false).is_empty());
+    }
 
     #[test]
     fn queue_alerts_follow_the_exact_pairing_and_clear_when_either_computer_can_progress() {
