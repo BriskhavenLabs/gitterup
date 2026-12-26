@@ -82,6 +82,34 @@ fn read_running_manager_without_credentials_or_writes() {
     assert!(!denied.status.success());
     assert!(!String::from_utf8_lossy(&denied.stderr).contains(secret));
     assert_eq!(original, fs::read(root.join("jobs.sqlite")).unwrap());
+    // Machines are shared across both projects. Check both views.
+    let machines = |project: &str, args: &[&str], ok: bool| {
+        let output = cli()
+            .args(["--selected", project, "machines"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.success(),
+            ok,
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(!text.contains(secret));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(secret));
+        text
+    };
+    machines("example/two", &["drain", "unknown"], false);
+    machines("example/missing", &["drain", "local"], false);
+    assert!(machines("example/one", &["list"], true).contains("This computer · idle"));
+    assert!(
+        machines("example/one", &["drain", "local", "--timeout", "0"], true)
+            .contains("drained and paused")
+    );
+    assert!(machines("example/two", &["list"], true).contains("This computer · paused"));
+    machines("example/two", &["resume", "local"], true);
+    assert!(machines("example/one", &["list"], true).contains("This computer · idle"));
     trial.0.kill().unwrap();
     trial.0.wait().unwrap();
     let stale = cli().args(["status", "--live"]).output().unwrap();

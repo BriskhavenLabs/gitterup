@@ -1,4 +1,5 @@
 //! Read the local dashboard without opening the job database or contacting GitHub.
+pub(crate) mod machines;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{collections::HashMap, path::Path, time::Duration};
@@ -13,6 +14,7 @@ struct Summary {
     checks_disabled: bool,
     occupancy: HashMap<String, String>,
     paused: Vec<String>,
+    reserved: Option<Vec<String>>,
     worker: Option<Worker>,
     watch: Option<Watch>,
     last_scan: Option<u64>,
@@ -78,6 +80,12 @@ impl Summary {
         }
         if let Some(owner) = self.occupancy.get(id) {
             states.push(format!("reserved for {}", text(owner)));
+        } else if self
+            .reserved
+            .as_ref()
+            .is_some_and(|items| items.iter().any(|r| r == id))
+        {
+            states.push("finishing work".into());
         }
         if self.paused.iter().any(|item| item == id) {
             states.push("paused".into());
@@ -189,58 +197,81 @@ impl Summary {
 /// Accept an optional connected project. Return errors for unavailable sessions,
 /// unrecognized projects or invalid replies. Never start jobs or open a browser.
 pub(crate) async fn show(root: &Path, selected: Option<&str>) -> Result<()> {
-    // Stopped services leave the previous session file behind. Refuse to
-    // contact a different local process which might have reused that port.
-    let lock = std::fs::File::open(root.join("manager.lock"))
-        .context("Start the desktop or Compose manager first")?;
-    match fs2::FileExt::try_lock_shared(&lock) {
-        Ok(()) => anyhow::bail!("The manager is stopped. Start it before checking live status."),
-        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => (),
-        Err(e) => return Err(e.into()),
-    }
-    let address = std::fs::read_to_string(root.join("dashboard.url"))
-        .context("Start the desktop or Compose manager first")?;
-    let (port, secret) =
-        session(&address).context("Invalid local session. Restart the manager.")?;
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(4))
-        .build()?;
-    let mut req = client
-        .get(format!("http://127.0.0.1:{port}/api/status"))
-        .header("x-gitterup", secret);
-    if let Some(project) = selected {
-        ensure!(
-            crate::github::valid_repo(project),
-            "Use --selected owner/project"
-        );
-        req = req.query(&[("project", project)]);
-    }
-    let response = req.send().await.map_err(|_| {
-        anyhow::anyhow!("Cannot reach the local manager. Check that it is running.")
-    })?;
-    ensure!(
-        response.status() != reqwest::StatusCode::FORBIDDEN,
-        "Choose a connected project with --selected owner/project"
-    );
-    ensure!(
-        response.status().is_success(),
-        "Cannot read the local session. Check the manager and try again."
-    );
-    let state: Summary = response.json().await.map_err(|_| {
-        anyhow::anyhow!("Unexpected manager response. Check the installed version.")
-    })?;
-    ensure!(
-        selected.is_none_or(|name| name == state.project),
-        "The manager returned a different project"
-    );
+    let state = Session::open(root)?.read(selected).await?;
     for line in state.lines(crate::now()) {
         println!("{line}");
     }
     Ok(())
 }
 
+struct Session {
+    port: u16,
+    secret: String,
+    client: reqwest::Client,
+}
+impl Session {
+    fn open(root: &Path) -> Result<Self> {
+        // Stopped services leave the previous session file behind. Refuse to
+        // contact a different local process which might have reused that port.
+        let lock = std::fs::File::open(root.join("manager.lock"))
+            .context("Start the desktop or Compose manager first")?;
+        match fs2::FileExt::try_lock_shared(&lock) {
+            Ok(()) => {
+                anyhow::bail!("The manager is stopped. Start it before checking live status.")
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => (),
+            Err(e) => return Err(e.into()),
+        }
+        let address = std::fs::read_to_string(root.join("dashboard.url"))
+            .context("Start the desktop or Compose manager first")?;
+        let (port, secret) =
+            session(&address).context("Invalid local session. Restart the manager.")?;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(4))
+            .build()?;
+        Ok(Self {
+            port,
+            secret: secret.to_owned(),
+            client,
+        })
+    }
+    fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+        self.client
+            .request(method, format!("http://127.0.0.1:{}/api/{path}", self.port))
+            .header("x-gitterup", &self.secret)
+    }
+    async fn read(&self, selected: Option<&str>) -> Result<Summary> {
+        let mut req = self.request(reqwest::Method::GET, "status");
+        if let Some(project) = selected {
+            ensure!(
+                crate::github::valid_repo(project),
+                "Use --selected owner/project"
+            );
+            req = req.query(&[("project", project)]);
+        }
+        let response = req.send().await.map_err(|_| {
+            anyhow::anyhow!("Cannot reach the local manager. Check that it is running.")
+        })?;
+        ensure!(
+            response.status() != reqwest::StatusCode::FORBIDDEN,
+            "Choose a connected project with --selected owner/project"
+        );
+        ensure!(
+            response.status().is_success(),
+            "Cannot read the local session. Check the manager and try again."
+        );
+        let state: Summary = response.json().await.map_err(|_| {
+            anyhow::anyhow!("Unexpected manager response. Check the installed version.")
+        })?;
+        ensure!(
+            selected.is_none_or(|name| name == state.project),
+            "The manager returned a different project"
+        );
+        Ok(state)
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

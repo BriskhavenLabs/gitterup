@@ -103,6 +103,11 @@ enum Action {
     },
     /// Reconcile a check after the manager was interrupted. Never replay it.
     Recover,
+    /// List, drain or resume build computers on the running manager.
+    Machines {
+        #[command(subcommand)]
+        action: live::machines::Action,
+    },
     /// Show recent jobs without connecting to GitHub.
     Status {
         /// Read a short summary from the running desktop or Compose manager instead.
@@ -991,6 +996,9 @@ async fn main() -> Result<()> {
         .data
         .or_else(|| dirs::data_local_dir().map(|p| p.join("gitterup")))
         .context("Choose a data directory")?;
+    if let Action::Machines { action } = opts.command {
+        return live::machines::run(&root, opts.selected.as_deref(), action).await;
+    }
     if matches!(opts.command, Action::Status { live: true }) {
         return live::show(&root, opts.selected.as_deref()).await;
     }
@@ -1142,6 +1150,7 @@ async fn main() -> Result<()> {
         | Action::Connect { .. }
         | Action::Image { .. }
         | Action::Init
+        | Action::Machines { .. }
         | Action::Worker => unreachable!(),
         Action::Recover => {
             for manager in managers {

@@ -429,7 +429,7 @@ fn snapshot(app: &App) -> anyhow::Result<serde_json::Value> {
     let m = &app.manager;
     let watch = m.watch()?;
     let last_scan = watch.as_ref().and_then(|w| m.last_scan(w));
-    let (jobs, recovering) = {
+    let (jobs, recovering, reserved, paused, occupancy) = {
         let active = m.active.lock().unwrap();
         let mut jobs = m.jobs()?;
         let mut recovering = Vec::new();
@@ -444,7 +444,13 @@ fn snapshot(app: &App) -> anyhow::Result<serde_json::Value> {
                 recovering.push(r.job.clone());
             }
         }
-        (jobs, recovering)
+        // Sample pause and reservation state together so a drain cannot
+        // overlook a reservation that is still saving its result.
+        let reserved = active
+            .keys()
+            .map(|id| crate::computer_key(*id))
+            .collect::<Vec<_>>();
+        (jobs, recovering, reserved, m.paused()?, m.occupancy()?)
     };
     let image = if local_image(app) {
         let task = app.image_task.lock().unwrap();
@@ -463,7 +469,7 @@ fn snapshot(app: &App) -> anyhow::Result<serde_json::Value> {
         && (waiting.is_some() || overview.iter().any(|p| p.waiting_here())))
     .then(|| crate::link::Capacity::current(false));
     Ok(
-        json!({"allowed":m.allowed()?,"image":image,"revision":revision,"checksDisabled":m.checks_disabled()?,"managerOnly":m.manager_only,"container":m.computers.published.is_some(),"recovering":recovering,"addOrganization":app.connections.is_some(),"desktop":app.desktop,"paused":m.paused()?,"projects":projects,"overview":overview,"localCapacity":local_capacity,"waiting":waiting,"occupancy":m.occupancy()?,"watch":watch,"lastScan":last_scan,"pairing":m.computers.status(),"worker":m.computers.worker().map(|w|json!({"id":w.id,"name":w.name,"online":w.online(),"capacity":w.capacity()})),"project":m.project,"jobs":jobs,"platform":"Ubuntu"}),
+        json!({"allowed":m.allowed()?,"image":image,"revision":revision,"checksDisabled":m.checks_disabled()?,"managerOnly":m.manager_only,"container":m.computers.published.is_some(),"recovering":recovering,"addOrganization":app.connections.is_some(),"desktop":app.desktop,"paused":paused,"reserved":reserved,"projects":projects,"overview":overview,"localCapacity":local_capacity,"waiting":waiting,"occupancy":occupancy,"watch":watch,"lastScan":last_scan,"pairing":m.computers.status(),"worker":m.computers.worker().map(|w|json!({"id":w.id,"name":w.name,"online":w.online(),"capacity":w.capacity()})),"project":m.project,"jobs":jobs,"platform":"Ubuntu"}),
     )
 }
 async fn state(

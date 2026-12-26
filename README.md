@@ -154,6 +154,16 @@ This command reads the local dashboard through its private session. It needs no 
 
 For terminal use, stop the idle dashboard service and run `gitterup run` from the build directory. Use `status` to inspect recent runs or `recover` after an interrupted check. Recovery reconciles the existing job without dispatching it again. Restarting the manager also runs recovery for the configured project.
 
+### Pause a build computer for maintenance
+
+Use the running manager. **Draining pauses new checks on that computer for every project.** Active checks can finish. Other computers keep working.
+
+1. Run `gitterup machines list`. Use `local` for the manager’s own build computer or copy the paired computer’s full ID. A replacement gets a new ID even if its name stays the same.
+2. Run `gitterup machines drain local`, replacing `local` with the chosen ID. Wait for **drained and paused** before doing maintenance. The command checks active reservations, unfinished cleanup and the paired worker’s connection and activity.
+3. Run `gitterup machines resume local` with the same ID when ready. Authorized waiting checks can start immediately.
+
+The default wait is five minutes. Use `--timeout 0` after the ID to pause and check once. A timeout leaves the computer paused. Resolve outstanding work or connectivity issues and repeat the drain command. If interrupted, check `machines list` to verify the pause. The optional `--selected example/site` before `machines` changes the displayed project permissions. A pause always applies to all projects.
+
 ## Test
 
 ```sh
