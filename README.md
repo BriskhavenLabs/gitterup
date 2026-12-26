@@ -246,6 +246,10 @@ For standalone testing with the service stopped, use `gitterup run` from the bui
 
 Use the running manager. **Draining pauses new checks on that computer for every project.** Active checks can finish. Other computers keep working.
 
+On the dashboard, select the computer under **Run on**, choose **Pause** and confirm. Wait for the dashboard to show that checks and cleanup have finished. If the worker is offline, reconnect it first so the manager can verify its state. After maintenance, choose **Resume** and review the number of waiting checks across projects before confirming. Automatic checks can also start.
+
+From a terminal, follow these steps.
+
 1. Run `gitterup machines list`. Use `local` for the manager’s own build computer or copy the paired computer’s full ID. A replacement gets a new ID even if its name stays the same.
 2. Run `gitterup machines drain local`, replacing `local` with the chosen ID. Wait for **drained and paused** before doing maintenance. The command checks active reservations, unfinished cleanup and the paired worker’s connection and activity.
 3. Run `gitterup machines resume local` with the same ID when ready. Authorized waiting checks can start immediately.

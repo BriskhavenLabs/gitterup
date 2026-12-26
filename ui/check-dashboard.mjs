@@ -369,9 +369,21 @@ try {
     await waiting.getByText('Build Mac is offline. This computer needs 15 GiB free on the build drive.').waitFor()
     worker.online=true
     worker.capacity={free_gib:20,cores:2,busy:false}
+    state.reserved=['local']
     state.paused=['local']
     update()
     await waiting.getByText('Build Mac needs four processor cores. This computer is paused.').waitFor()
+    await page.getByText(/Wait for active checks and cleanup to finish/).waitFor()
+    await button('Resume').click()
+    await button('Confirm resume').waitFor()
+    await runOn.selectOption('paired')
+    await waiting.getByRole('button',{name:'View this computer'}).click()
+    assert.equal(await runOn.inputValue(),'local')
+    assert.equal(await button('Confirm resume').count(),0)
+    state.reserved=[]
+    update()
+    await page.getByText(/Idle. No check cleanup pending/).waitFor()
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
     worker.capacity.cores=8
     update()
     await waiting.getByText('Waiting for the manager to assign a computer.').waitFor()

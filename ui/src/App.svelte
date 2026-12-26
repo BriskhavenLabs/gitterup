@@ -14,7 +14,7 @@
   import Machine from './Machine.svelte'
 
   type Job = {local_wait?:number|null;github_wait?:number|null;prepare_seconds?:number|null;cleanup_seconds?:number|null;execution_seconds?:number|null;no_cleanup?:boolean;cleanup_help?:string|null;template?:string|null;failed_job?:number|null;waiting_id?:string|null;queued_job?:number|null;worker_id:string|null;automatic:boolean;worker_name:string|null;step_name:string|null;name:string;project:string;scenario:string;stage:string;started:number;finished:number|null;run_id:number|null;result:string|null;cleanup:string;detail:string|null;sha:string}
-  type Snapshot={ubuntuWorker?:string|null;workers?:import('svelte').ComponentProps<typeof Computers>['workers'];allowed?:{local:boolean;worker:string|null};overview?:Summary[];localCapacity?:Hosts["localCapacity"];image?:import('svelte').ComponentProps<typeof BuildImage>['image']|null;waiting?:{id:string;worker:string|null;local:boolean;sha:string;scenario:string}|null;revision?:number;checksDisabled?:boolean;managerOnly?:boolean;container?:boolean;recovering?:string[];addProject?:boolean;addOrganization?:boolean;desktop?:boolean;paused?:string[];projects?:string[];occupancy?:Record<string,string>;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];lastScan?:number|null;watch:{either?:boolean;worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
+  type Snapshot={reserved?:string[];ubuntuWorker?:string|null;workers?:import('svelte').ComponentProps<typeof Computers>['workers'];allowed?:{local:boolean;worker:string|null};overview?:Summary[];localCapacity?:Hosts["localCapacity"];image?:import('svelte').ComponentProps<typeof BuildImage>['image']|null;waiting?:{id:string;worker:string|null;local:boolean;sha:string;scenario:string}|null;revision?:number;checksDisabled?:boolean;managerOnly?:boolean;container?:boolean;recovering?:string[];addProject?:boolean;addOrganization?:boolean;desktop?:boolean;paused?:string[];projects?:string[];occupancy?:Record<string,string>;pairing?:import('svelte').ComponentProps<typeof Computers>['pairing'];lastScan?:number|null;watch:{either?:boolean;worker?:string|null;queue?:boolean;branch:string;computer:string;warning:string|null}|null;worker:import('svelte').ComponentProps<typeof Computers>['worker'];project:string;platform:string;jobs:Job[]}
   const token=location.hash.slice(1)||sessionStorage.getItem('session')||''
   if(location.hash){sessionStorage.removeItem('project');sessionStorage.setItem('session',token);history.replaceState(null,'',location.pathname)}
   let scope=locationScope()
@@ -28,11 +28,11 @@
   }
   function openActivity(item:Summary){
     const work=item.work.find(w=>['blocked','reconnect','saving'].includes(w.stage))??item.work[0]
-    const focus=work??item.last
+    const focus=work??item.waiting??item.last
     if(focus){
       const id=focus.worker||'local'
       sessionStorage.setItem('computer/'+item.name,id)
-      if(!work)sessionStorage.setItem('showProject',item.name)
+      if(!work&&!item.waiting)sessionStorage.setItem('showProject',item.name)
     }
     switchProject(item.name)
   }
@@ -182,11 +182,28 @@
     // Ignore a late response from before another tab's change.
     if((next.revision??0)>=(data?.revision??0))data=next
   }
+  let reviewHost=$state<{id:string;resume:boolean}|null>(null)
+  let hostName=$derived(remote?data?.worker?.name:'This computer')
+  let waitingCount=$derived(data?.overview?.filter(p=>p.waiting && (remote?p.waiting.worker===computerId:p.waiting.local)).length)
+  let pauseStatus=$derived.by(()=>{
+    if(!online||!data?.reserved)return 'Reconnect to the manager to verify that checks have stopped.'
+    if(offline)return 'Reconnect the computer so GitterUp can verify that checks have stopped.'
+    if(blocked)return 'Cleanup needs attention before maintenance.'
+    if(data.reserved.includes(computerId)||occupied||busy||report?.busy)return 'Wait for active checks and cleanup to finish.'
+    if(remote&&!report)return 'Waiting for the computer to report that it is idle.'
+    if(!remote&&(data.image?.task?.busy||data.image?.info?.changing))return 'Wait for the image change to finish.'
+    return 'Idle. No check cleanup pending.'
+  })
+  // A second tab can change the pause state while this review is open.
+  $effect(()=>{
+    if(!online||reviewHost?.id!==computerId||reviewHost.resume!==!!paused)reviewHost=null
+  })
   async function availability(){
-    if(pending||!online)return
+    if(pending||!online||!reviewHost||reviewHost.id!==computerId||reviewHost.resume!==!!paused)return
     pending=true;error=''
     try{
-      await api('computers/'+computerId+'/'+(paused?'resume':'pause'),'POST')
+      await api('computers/'+reviewHost.id+'/'+(reviewHost.resume?'resume':'pause'),'POST')
+      reviewHost=null
       update(await (await api('status')).json())
     }catch(e){error=(e as Error).message}finally{pending=false}
   }
@@ -375,16 +392,33 @@
       </select>
     {:else}{current?.worker_name || 'This computer'}{/if}
     <span>· {data.platform}</span></div>
-  <button class="availability" disabled={pending||!online} onclick={availability}>{paused?'Resume':'Pause'}</button>
+  <button class="availability" disabled={pending||!online} aria-expanded={!!reviewHost} onclick={()=>reviewHost=reviewHost?null:{id:computerId,resume:!!paused}}>{paused?'Resume':'Pause'}</button>
   <div class="flex items-center gap-2"><ShieldCheck size={17}/>{busy?'Temporary environment':blocked?'Check cleanup':'One clean computer per check'}</div>
 </div>
+{#if reviewHost}
+  <section class="watch" aria-label="Computer availability">
+    <div>
+      <b>{reviewHost.resume?'Resume':'Pause'} {remote?hostName:'this computer'} for all projects?</b>
+      {#if reviewHost.resume}
+        {#if waitingCount}<p>{waitingCount===1?'1 waiting check can use this computer.':waitingCount+' waiting checks can use this computer.'}</p>{/if}
+        <p>Waiting and automatic checks may start immediately. Project permissions stay the same.</p>
+      {:else}
+        <p>Active checks will finish. New checks will wait or use another allowed computer until you resume.</p>
+      {/if}
+    </div>
+    <div class="controls">
+      <button disabled={pending||!online} onclick={availability}>{reviewHost.resume?'Confirm resume':'Confirm pause'}</button>
+      <button class="quiet" disabled={pending} onclick={()=>reviewHost=null}>Cancel</button>
+    </div>
+  </section>
+{/if}
 {#if otherBusy && otherId}
   <button class="switch" disabled={pending} onclick={()=>chooseComputer(otherId!)}>{otherName} is busy with {otherBusy} · View computer</button>
 {:else if unavailable && alternative && otherId && !data.checksDisabled}
   <button class="switch" disabled={pending||!online} onclick={()=>chooseComputer(otherId!)}>Switch to {remote?'this computer':otherName}</button>
 {/if}
 {#if paused}
-  <p class="pause-note" role="status">{machine || 'This computer'} is paused for all projects. Active checks can finish. Resume to accept new checks.</p>
+  <p class="pause-note" role="status">{hostName} is paused for all projects. {pauseStatus}</p>
 {/if}
 {/if}
 {#if data.waiting}
@@ -392,6 +426,9 @@
     <div>
       <b>{data.waiting.scenario==='project'?'Project tests':'Machine check'} waiting · {data.waiting.sha.slice(0,8)}</b>
       <p>{waitReason(data.waiting,data)}</p>
+      {#if otherId && !data.managerOnly && data.paused?.includes(otherId) && (remote?data.waiting.local:data.waiting.worker===otherId)}
+        <button class="quiet" disabled={pending} onclick={()=>chooseComputer(otherId!)}>View {remote?'this computer':otherName}</button>
+      {/if}
       {#if !data.waiting.worker || data.waiting.worker===data.worker?.id}
         <p>Starts once when {data.waiting.worker?(data.worker?.name+(data.waiting.local?' or this computer':'')):'this computer'} is available. You can close this window.</p>
       {/if}
@@ -505,6 +542,9 @@
   .switch {background:none;color:#1f5845;font-size:14px;font-weight:650;text-align:left;margin:0;padding:12px 0;box-shadow:none;overflow-wrap:anywhere}
   .switch:hover {text-decoration:underline}
   .item {overflow-wrap:anywhere}
+  .controls{display:flex;gap:8px;flex-wrap:wrap}
+  .watch .quiet{background:#edf2ed;color:#20392f}
+  .controls button{width:auto}
   .availability {font-size:14px;margin:0;padding:6px 12px;background:#fff;width:auto;box-shadow:none;border:1px solid #c4ccc5;border-radius:8px}
   .pause-note {font-size:14px;color:#374f42;background:#edf3ea;border-radius:12px;padding:14px}
   .anywhere{background:none;box-shadow:none;color:#215141;padding:6px 0;margin-top:14px;font-size:15px;text-decoration:underline}
