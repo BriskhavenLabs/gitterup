@@ -4,7 +4,7 @@
   import CheckReport from './CheckReport.svelte'
   import Activity from './Activity.svelte'
   import QueueCheck from './QueueCheck.svelte'
-  import {capacityProblem,waitReason,type RequestTarget,type Summary,type Computers as Hosts} from './activity'
+  import {capacityProblem,flexibleStatus,waitReason,type RequestTarget,type Summary,type Computers as Hosts} from './activity'
   import Organizations from './Organizations.svelte'
   import Computers from './Computers.svelte'
   import BuildImage from './BuildImage.svelte'
@@ -471,6 +471,9 @@
       {#if data.watch}
         <b>{data.watch.queue?'GitHub queue on':'Automatic checks on'} · {data.watch.computer}</b>
         <p>{watchStatus}</p>
+        {#if data.watch.either && data.watch.worker}
+          <p>{flexibleStatus(data,data.watch.worker)}</p>
+        {/if}
         {#if data.lastScan}
           <p>Last checked GitHub <time datetime={new Date(data.lastScan*1000).toISOString()}>{new Date(data.lastScan*1000).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit',second:'2-digit'})}</time></p>
         {/if}
@@ -484,15 +487,15 @@
         </label>
         {#if data.worker && both}
           <label class="either">
-            <input type="checkbox" checked={either} disabled={pending||(!either&&!data.worker.online)}
+            <input type="checkbox" checked={either} disabled={pending}
               onchange={event=>eitherId=event.currentTarget.checked?data!.worker!.id:''}/>
             Use either computer
           </label>
         {/if}
-        <p>{trigger==='queue'?'Pick up waiting and future Test project requests for the latest default branch revision. Leave the ticket blank on GitHub.':'Every minute, look for new code on the default branch.'} {#if either}Try {data.worker?.name} first. If it’s unavailable, this computer can run the check.{:else}Run on {machine || 'this computer'}.{/if} Only enable this for a project you trust.</p>
+        <p>{trigger==='queue'?'Pick up waiting and future Test project requests for the latest default branch revision. Leave the ticket blank on GitHub.':'Every minute, look for new code on the default branch.'} {#if either}{flexibleStatus(data,eitherId)}{:else}Run on {machine || 'this computer'}.{/if} Only enable this for a project you trust.</p>
       {/if}
     </div>
-    <button disabled={pending||!online||(!data.watch&&(either?!data.worker?.online:offline||paused))} onclick={toggleWatch}>{data.watch?'Turn off':'Turn on'}</button>
+    <button disabled={pending||!online||(!data.watch&&!either&&(offline||paused))} onclick={toggleWatch}>{data.watch?'Turn off':'Turn on'}</button>
   </section>
 {/if}
 <section class="history">

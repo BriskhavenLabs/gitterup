@@ -30,6 +30,29 @@ export type Computers={
   managerOnly?:boolean
 }
 
+function computerProblem(data:Computers,id:string,name:string,capacity?:Capacity|null,online=true):string{
+  if(data.paused?.includes(id))return name+' is paused'
+  if(data.occupancy?.[id])return name+' is busy with '+data.occupancy[id]
+  if(!online)return name+' is offline'
+  const problem=capacityProblem(capacity)
+  return problem?name+' '+problem:''
+}
+
+/**
+ * Explain where a flexible automatic check can run using the current snapshot
+ * and the approved worker ID. Returns a hint, never claims a slot or throws.
+ */
+export function flexibleStatus(data:Computers,id:string):string{
+  const worker=data.worker
+  if(!worker || worker.id!==id || data.managerOnly)return 'Review the computers for automatic checks.'
+  const remote=computerProblem(data,id,worker.name,worker.capacity,worker.online)
+  const local=computerProblem(data,'local','This computer',data.localCapacity)
+  if(remote && local)return remote+'. '+local+'. Checks will wait.'
+  if(remote)return remote+'. GitterUp will try this computer.'
+  if(local)return local+'. GitterUp will try '+worker.name+'.'
+  return 'Try '+worker.name+' first. If it’s unavailable, this computer can run the check.'
+}
+
 /**
  * Describe why a saved request is waiting on its approved computers.
  * Uses the dashboard snapshot only. Missing capacity means readiness is unknown.
@@ -39,16 +62,12 @@ export function waitReason(request:RequestTarget,data:Computers):string{
   const reasons:string[]=[]
   const worker=data.workers?.find(w=>w.id===request.worker)??data.worker
   if(request.worker && request.worker!==worker?.id)return 'The paired computer changed. Cancel this request and choose again.'
-  function check(id:string,name:string,capacity?:Capacity|null){
-    if(data.paused?.includes(id))reasons.push(name+' is paused')
-    else if(data.occupancy?.[id])reasons.push(name+' is busy with '+data.occupancy[id])
-    else if(id!=='local'&&!worker?.online)reasons.push(name+' is offline')
-    else if(capacityProblem(capacity))reasons.push(name+' '+capacityProblem(capacity))
-    else return true
-    return false
+  const check=(reason:string)=>{
+    if(reason)reasons.push(reason)
+    return !reason
   }
-  const paired=request.worker && worker && check(worker.id,worker.name,worker.capacity)
-  const local=request.local && !data.managerOnly && check('local','This computer',data.localCapacity)
+  const paired=request.worker && worker && check(computerProblem(data,worker.id,worker.name,worker.capacity,worker.online))
+  const local=request.local && !data.managerOnly && check(computerProblem(data,'local','This computer',data.localCapacity))
   if(paired||local)return 'Waiting for the manager to assign a computer.'
   return reasons.length?reasons.join('. ')+'.':'Review the computers for this request.'
 }

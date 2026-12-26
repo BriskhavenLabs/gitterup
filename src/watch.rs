@@ -107,8 +107,10 @@ impl Manager {
         )?;
         Ok(())
     }
-    /// Set the current tip as a baseline for future project checks. Reject an unavailable
-    /// target, changed workflow, existing watch or concurrent job.
+    /// Save the current revision as the baseline for changes or GitHub queue requests.
+    /// Return an error for an invalid workflow, existing watch or unauthorized target.
+    /// A fixed worker must be online. A flexible watch keeps both approved identities
+    /// and defers availability checks to each scheduling attempt.
     pub(crate) async fn enable(&self, target: Target, queue: bool) -> Result<()> {
         ensure!(
             matches!(target, Target::Paired | Target::Worker(_)) || !self.manager_only,
@@ -131,7 +133,7 @@ impl Manager {
                 .allowed()?
                 .worker
                 .and_then(|id| self.computers.find(id))
-                .filter(|w| w.online())
+                .filter(|w| either || w.online())
                 .context("Connect the selected computer first")?;
             if let Target::Either(id) = target {
                 ensure!(
@@ -593,6 +595,52 @@ mod tests {
                 .contains("queue")
         );
         assert_eq!(m.last_scan(&w), None);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn offline_worker_can_join_only_an_approved_flexible_watch() {
+        use axum::{Json, Router, routing::get};
+        use serde_json::json;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut m = crate::tests::fixture();
+        m.gh.use_test_server(listener.local_addr().unwrap().port());
+        let routes=Router::new()
+            .route("/",get(||async {Json(json!({"private":true,"archived":false,"fork":false,"id":1,"default_branch":"main"}))}))
+            .route("/commits/HEAD",get(||async {Json(json!({"sha":"tip"}))}))
+            .route("/contents/.github/workflows/gitterup-project.yml",get(||async {include_str!("../.github/workflows/gitterup-project.yml")}))
+            .route("/git/trees/tip",get(||async {Json(json!({"truncated":false,"tree":[
+                {"path":"package.json","mode":"100644","type":"blob","size":55},
+                {"path":"package-lock.json","mode":"100644","type":"blob","size":120}
+            ]}))}))
+            .route("/contents/package.json",get(||async {r#"{"scripts":{"test":"run tests"}}"#}));
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        let id = Uuid::new_v4();
+        for queue in [false, true] {
+            pair(&mut m, id, false, 20, false);
+            assert!(m.enable(Target::Worker(id), queue).await.is_err());
+            assert!(
+                m.enable(Target::Either(Uuid::new_v4()), queue)
+                    .await
+                    .is_err()
+            );
+            m.enable(Target::Either(id), queue).await.unwrap();
+            let w = m.watch().unwrap().unwrap();
+            assert_eq!((w.worker, w.queue, w.either), (Some(id), queue, true));
+            assert_eq!(w.sha, "tip");
+            assert!(!m.choose_available(&w, true).unwrap());
+            assert!(m.choose_available(&w, false).is_err());
+            pair(&mut m, id, true, 20, false);
+            assert!(m.choose_available(&w, true).unwrap());
+            m.set_allowed(crate::placement::Allowed {
+                local: false,
+                worker: Some(id),
+            })
+            .unwrap();
+            assert!(m.watch().unwrap().is_none());
+            assert!(m.enable(Target::Either(id), queue).await.is_err());
+            assert!(m.jobs().unwrap().is_empty());
+        }
         server.abort();
     }
 

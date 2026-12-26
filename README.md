@@ -470,7 +470,7 @@ Select the computer under **Run on** and choose **Pause**. This affects every pr
 
 For a trusted private project with the test workflow, choose **Project code**, choose the computer and press **Turn on** under automatic checks. This setting starts off. The current revision becomes the starting point. Press **Test project** or **Run again** to test it immediately.
 
-With a paired worker, you can select **Use either computer** before turning on either automatic mode. This permits both computers to read and run the project. Leave it unchecked to keep checks on the selected computer. The one-time choice is independent of automatic checks.
+When both computers are approved for a project, select **Use either computer** to turn on automatic checks even while the paired computer is offline. The dashboard shows which computer GitterUp will try and explains when both need to wait. This permits both computers to read and run the project. Leave it unchecked to keep checks on the selected computer. The one-time choice is independent of automatic checks.
 
 GitterUp prefers the paired worker. If it is busy, offline, paused, awaiting cleanup or lacks capacity, the manager can run the check locally. Each computer needs at least four cores and 15 GiB of free space. If neither can run it, the manager waits and checks again. A job already assigned stays on its computer. Replacing or removing the paired worker stops new assignments under this setting until you turn it off and choose again. Dashboard-only managers cannot use this option.
 
