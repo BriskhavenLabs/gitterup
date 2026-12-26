@@ -38,15 +38,23 @@ impl Report {
             Some("Install Lima for Linux and make limactl available on PATH.")
         } else if !self.virtualization {
             Some("Virtualization is unavailable. Try a Mac that can run virtual machines.")
-        } else if self.cores < 4 || self.memory < 8 {
+        } else {
+            self.resources_issue()
+        }
+    }
+
+    fn minimum_disk(&self) -> u64 {
+        if self.template {
+            machine::RUN_GIB
+        } else {
+            machine::IMAGE_GIB
+        }
+    }
+
+    fn resources_issue(&self) -> Option<&str> {
+        if self.cores < 4 || self.memory < 8 {
             Some("Choose a computer with at least four processor cores and 8 GiB of memory.")
-        } else if self.free
-            < if self.template {
-                machine::RUN_GIB
-            } else {
-                machine::IMAGE_GIB
-            }
-        {
+        } else if self.free < self.minimum_disk() {
             Some(
                 "Free space on the build drive and check again. Allow 24 GiB for setup and 15 GiB for later checks.",
             )
@@ -98,35 +106,26 @@ async fn available(tool: &str) -> bool {
         .is_ok_and(|out| out.status.success())
 }
 
-async fn inspect() -> Result<Report> {
-    let lima = machine::lima()
-        .arg("--version")
-        .status()
-        .await
-        .is_ok_and(|status| status.success());
+// Do not launch Lima or QEMU here. New users can check capacity before
+// deciding whether to download either tool or grant virtualization access.
+async fn hardware() -> Result<Report> {
     let linux = cfg!(all(
         target_os = "linux",
         any(target_arch = "x86_64", target_arch = "aarch64")
     ));
     let x64 = cfg!(target_arch = "x86_64");
-    let (cores, memory, virtualization) = if linux {
+    let (cores, memory) = if linux {
         (
             std::thread::available_parallelism()?.get() as u64,
             linux_memory(&std::fs::read_to_string("/proc/meminfo")?)?,
-            std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open("/dev/kvm")
-                .is_ok(),
         )
     } else {
         (
             sysctl("hw.logicalcpu").await,
             sysctl("hw.memsize").await / GIB,
-            sysctl("kern.hv_support").await == 1,
         )
     };
-    let mut report = Report {
+    Ok(Report {
         system: if linux && x64 {
             "Linux x64".into()
         } else if linux {
@@ -139,27 +138,82 @@ async fn inspect() -> Result<Report> {
         cores,
         memory,
         free: machine::free_gib()?,
-        virtualization,
-        firmware: linux
-            && Path::new("/usr/lib/ipxe/qemu/efi-virtio.rom").is_file()
-            && Path::new(if x64 {
-                "/usr/share/OVMF/OVMF_CODE_4M.fd"
-            } else {
-                "/usr/share/AAVMF/AAVMF_CODE.fd"
-            })
-            .is_file(),
-        qemu: linux
-            && available(if x64 {
-                "qemu-system-x86_64"
-            } else {
-                "qemu-system-aarch64"
-            })
-            .await
-            && available("qemu-img").await,
-        lima,
-        template: lima && machine::has_base().await?,
+        virtualization: false,
+        firmware: false,
+        qemu: false,
+        lima: false,
+        template: false,
         issue: None,
+    })
+}
+
+/// Print the detected resources and minimums without modifying the account.
+/// No arguments. Return an error for insufficient capacity or inaccessible
+/// storage. The installer still verifies any saved image during preparation.
+pub(crate) async fn resources() -> Result<()> {
+    let mut report = hardware().await?;
+    let resolved = machine::storage_dir()?;
+    report.template = resolved.join("gitterup-base/lima.yaml").is_file();
+    println!(
+        "{} · {} cores · {} GiB usable memory · {} GiB free on the build drive",
+        report.system, report.cores, report.memory, report.free
+    );
+    println!(
+        "Required · 4 cores · 8 GiB usable memory · {} GiB free",
+        report.minimum_disk()
+    );
+    if let Some(reason) = report.resources_issue() {
+        if report.free < report.minimum_disk() {
+            println!(
+                "Free at least {} more GiB on the build drive.",
+                report.minimum_disk() - report.free
+            );
+        }
+        anyhow::bail!("{reason}");
+    }
+    ensure!(
+        fits_socket(&resolved),
+        "The folder path for Lima is too long. Use a shorter home folder or Lima directory."
+    );
+    Ok(())
+}
+
+async fn inspect() -> Result<Report> {
+    let mut report = hardware().await?;
+    let linux = cfg!(target_os = "linux");
+    let x64 = cfg!(target_arch = "x86_64");
+    report.virtualization = if linux {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/kvm")
+            .is_ok()
+    } else {
+        sysctl("kern.hv_support").await == 1
     };
+    let lima = machine::lima()
+        .arg("--version")
+        .status()
+        .await
+        .is_ok_and(|status| status.success());
+    report.firmware = linux
+        && Path::new("/usr/lib/ipxe/qemu/efi-virtio.rom").is_file()
+        && Path::new(if x64 {
+            "/usr/share/OVMF/OVMF_CODE_4M.fd"
+        } else {
+            "/usr/share/AAVMF/AAVMF_CODE.fd"
+        })
+        .is_file();
+    report.qemu = linux
+        && available(if x64 {
+            "qemu-system-x86_64"
+        } else {
+            "qemu-system-aarch64"
+        })
+        .await
+        && available("qemu-img").await;
+    report.lima = lima;
+    report.template = lima && machine::has_base().await?;
     let resolved = machine::storage_dir()?;
     report.issue = report.issue().map(String::from);
     if report.issue.is_none() && !fits_socket(&resolved) {
@@ -313,6 +367,24 @@ mod tests {
         assert!(report.issue().unwrap().contains("Lima"));
         report.lima = true;
         assert_eq!(report.issue(), None);
+        report.qemu = false;
+        report.lima = false;
+        report.virtualization = false;
+        // Capacity must be checked even before QEMU, Lima or account permissions exist.
+        for (cores, memory, free, saved, ready) in [
+            (3, 8, 24, false, false),
+            (4, 7, 24, false, false),
+            (4, 8, 23, false, false),
+            (4, 8, 24, false, true),
+            (4, 8, 14, true, false),
+            (4, 8, 15, true, true),
+        ] {
+            report.cores = cores;
+            report.memory = memory;
+            report.free = free;
+            report.template = saved;
+            assert_eq!(report.resources_issue().is_none(), ready);
+        }
     }
     #[test]
     fn prerequisites_distinguish_first_install_and_reuse() {

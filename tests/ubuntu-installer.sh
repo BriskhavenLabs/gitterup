@@ -40,6 +40,15 @@ for platform in arm64 amd64; do
         test "$(find . -type f | wc -l)" -eq 4
         test -f gitterup-worker.service
         "./bin/$cpu/gitterup" --version
+        # Processor emulation may create its own cache during --version.
+        before=$(find "$HOME" -printf "%P %y %s\n" | sort)
+        # Neither processor has access to a virtualization device in this container.
+        if ./install-worker.sh --check >log 2>&1; then exit 1; fi
+        grep -q "GiB usable memory" log
+        grep -q "24 GiB free" log
+        grep -q "needs /dev/kvm" log
+        if grep -q "Prepare this worker" log; then exit 1; fi
+        test "$(find "$HOME" -printf "%P %y %s\n" | sort)" = "$before"
         for action in "" --update --status; do
             if ./install-worker.sh $action >log 2>&1; then exit 1; fi
             grep -q "Sign in to a session with a user service manager" log

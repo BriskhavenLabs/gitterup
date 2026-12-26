@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prepare one Ubuntu worker, pair it and start a per-user login service.
 # Run beside the bundled gitterup executable without arguments to install,
-# --status to check the connection, --update or --rollback to switch versions, or --disconnect to retire an idle worker. Stop on a
+# --check for a read-only readiness report, --status to check the connection, --update or --rollback to switch versions, or --disconnect to retire an idle worker. Stop on a
 # missing prerequisite, unconfirmed change, failed check or service error.
 set -euo pipefail
 umask 077
@@ -48,9 +48,46 @@ fi
 # Check the executable's ELF machine field before changing this account.
 [[ $(od -An -tu2 -j18 -N2 "$binary" | tr -d ' ') == "$machine" ]] ||
     stop "Download the worker for $arch and try again."
-systemctl --user show-environment >/dev/null || stop "Sign in to a session with a user service manager."
+
 [[ ! -e "$data/project.json" && ! -e "$data/app.json" && ! -e "$data/manager-link.json" && ! -e "$data/paired-workers" ]] || stop "This account already manages projects."
 [[ ! -L "$app" && ! -L "$unit" ]] || stop "An existing symbolic link needs review."
+# Return success if any required Ubuntu tool or firmware is missing.
+# No arguments. Inspect paths only, without installing or starting tools.
+needs_packages() {
+    ! command -v "qemu-system-$arch" >/dev/null || ! command -v qemu-img >/dev/null ||
+    ! command -v ssh >/dev/null || ! command -v jq >/dev/null || ! command -v curl >/dev/null ||
+    [[ ! -f /usr/lib/ipxe/qemu/efi-virtio.rom || ! -f "$firmware" ]]
+}
+
+# Report capacity and missing host prerequisites. No arguments. Return
+# failure for blockers and leave fixable permission and package changes
+# to the consent prompts in the installer.
+check_host() {
+    local ready=0
+    "$binary" preflight --resources || ready=1
+    if [[ ! -c /dev/kvm ]]; then
+        echo "Enable virtualization before continuing. This computer needs /dev/kvm." >&2
+        ready=1
+    elif [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+        echo "Setup needs permission to use virtualization. You may need to sign in again."
+    fi
+    if needs_packages; then
+        echo "Setup will ask to install missing Ubuntu packages using sudo."
+    fi
+    if ! command -v limactl >/dev/null; then
+        echo "Setup will ask to download Lima for this user."
+    fi
+    return "$ready"
+}
+
+if [[ $# == 1 && $1 == --check ]]; then
+    echo "Checking this computer without installing anything."
+    check_host || exit 1
+    systemctl --user show-environment >/dev/null || stop "Sign in to a session with a user service manager."
+    echo "Host checks passed. Run ./install-worker.sh to continue setup."
+    exit 0
+fi
+systemctl --user show-environment >/dev/null || stop "Sign in to a session with a user service manager."
 # Check the user service's actual process and readiness marker. No arguments.
 # Return failure when the running worker is missing, stale or not yet ready.
 worker_ready() {
@@ -302,7 +339,7 @@ if [[ $# == 1 && $1 == --disconnect ]]; then
     echo "Disconnected. Run the installer again to join another manager."
     exit 0
 fi
-[[ $# == 0 ]] || stop "Run without arguments to install, or use --status, --update, --rollback or --disconnect."
+[[ $# == 0 ]] || stop "Run without arguments to install, or use --check, --status, --update, --rollback or --disconnect."
 if systemctl --user is-active --quiet gitterup-worker.service; then
     wait_for_worker || stop "The worker service is not ready. Check the service log."
     offer_boot_start
@@ -310,14 +347,18 @@ if systemctl --user is-active --quiet gitterup-worker.service; then
     exit 0
 fi
 
-[[ -c /dev/kvm ]] || stop "Enable virtualization before continuing. This computer needs /dev/kvm."
+# Let an interrupted setup reclaim its temporary disk before enforcing
+# the free space threshold. This is the only path that can skip the preview.
+if [[ -f "$data/setup-guest" && -x "$app" ]] && ! $replace; then
+    echo "Setup will retry cleanup before checking available space."
+else
+    check_host || exit 1
+fi
 echo "This computer will run trusted checks in disposable Ubuntu virtual machines."
-echo "Setup needs 24 GiB of free space. Each check uses 3 cores and 5 GiB of memory."
+echo "Each check uses 3 cores and 5 GiB of memory."
 echo "Keep your GitHub credentials on the manager."
 confirm "Prepare this worker?"
-if ! command -v "qemu-system-$arch" >/dev/null || ! command -v qemu-img >/dev/null ||
-    ! command -v ssh >/dev/null || ! command -v jq >/dev/null || ! command -v curl >/dev/null ||
-    [[ ! -f /usr/lib/ipxe/qemu/efi-virtio.rom || ! -f "$firmware" ]]; then
+if needs_packages; then
     confirm "Install QEMU, firmware, SSH, jq, curl and certificates through Ubuntu using sudo?"
     echo "Updating the Ubuntu package list…"
     sudo apt-get -qq update
@@ -371,7 +412,11 @@ log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 if ! "$app" --data "$data" preflight --prepare 2>&1 | tee "$log" | sed -un '
     /Downloading the image/c Downloading Ubuntu…
-    /Starting QEMU/c Starting Ubuntu and installing build tools…
+    /Starting QEMU/c Starting Ubuntu…
+    /^Installing build tools…$/p
+    /^Starting a temporary computer…$/p
+    /^Running the sample build…$/p
+    /^Removing the temporary computer…$/p
     /Linux image ready/c Checking the new image…
 '; then
     tail -n 10 "$log" >&2

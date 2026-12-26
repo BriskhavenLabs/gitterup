@@ -38,10 +38,18 @@ To build for another processor, add `--platform linux/amd64` for x64 or `--platf
 
 ## Install on Ubuntu
 
-On the worker, sign in and run the installer from that folder.
+On the worker, sign in and extract the archive in your home folder. Keep it there until setup finishes. Ubuntu can clear temporary folders such as `/tmp` during a restart. Open a terminal in the folder containing `gitterup-worker`. To check the computer before installing anything, run these commands.
 
 ```sh
 cd gitterup-worker
+./install-worker.sh --check
+```
+
+This shows the available processor cores, usable memory and build drive space. It checks for virtualization and a user service manager and lists any tools or permissions setup will ask for. It makes no changes, starts no guest and needs no pairing code. A failed check exits with code 1. Fix the reported problem and repeat the check. A passing result means you can proceed to installation. Setup tests the actual build environment later.
+
+To install, run this command from the same folder.
+
+```sh
 ./install-worker.sh
 ```
 
@@ -104,6 +112,10 @@ Wait for cleanup. On the old manager choose **Manage computer**, **Remove comput
 This disables the login service and moves the private pairing to a dated backup in `~/.local/share/gitterup`. Keep that folder private. Disconnecting locally cannot revoke access on the old manager. The installer keeps the executable, service file and stopped base machine so you can run `./install-worker.sh` again and pair with a new code.
 
 If you downloaded a newer installer after disconnecting, run it without arguments. Confirm replacement when asked. It saves the previous program in a private dated folder before switching. A connected worker still needs `--update`. If several managers answer, use the address next to the code, including its port.
+
+## Test readiness in a disposable account
+
+Use a fresh Ubuntu 24.04 account with virtualization available, at least four usable cores including CPUs 0 and 1, and no previous Lima or worker installation. From the extracted installer directory run `bash /path/to/tests/ubuntu-readiness.sh` using the test from the source tree. It limits the installer to two cores to verify early refusal, then checks all cores and declines setup. It fails if worker files appear.
 
 ## Test connection reporting in a disposable account
 

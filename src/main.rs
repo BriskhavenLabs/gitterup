@@ -54,6 +54,9 @@ enum Action {
     Enroll,
     /// Check hardware and optionally prepare and verify the default image.
     Preflight {
+        /// Report processor, memory and disk limits without creating files or starting tools.
+        #[arg(long, conflicts_with_all = ["prepare", "cleanup"])]
+        resources: bool,
         #[arg(long)]
         prepare: bool,
         /// Remove only an interrupted setup guest without starting a download.
@@ -1192,6 +1195,15 @@ async fn main() -> Result<()> {
     if matches!(opts.command, Action::Status { live: true }) {
         return live::show(&root, opts.selected.as_deref()).await;
     }
+    if matches!(
+        opts.command,
+        Action::Preflight {
+            resources: true,
+            ..
+        }
+    ) {
+        return preflight::resources().await;
+    }
     std::fs::create_dir_all(&root)?;
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     mac_lima::select(&root)?;
@@ -1205,7 +1217,8 @@ async fn main() -> Result<()> {
         opts.command,
         Action::Preflight {
             prepare: false,
-            cleanup: false
+            cleanup: false,
+            ..
         }
     ) {
         return preflight::run(&root, false).await;
