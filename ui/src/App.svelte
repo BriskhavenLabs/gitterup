@@ -298,6 +298,9 @@
     <Activity items={data.overview} {data} {pending} choose={openActivity}/>
   {/if}
 {/if}
+{#if data.overview?.find(item=>item.name===data?.project)?.accessWarning}
+  <p class="alert" role="status">GitHub access check failed for {data.project}. Open Manage projects to review and retry.</p>
+{/if}
 {#if occupied && !activeJob}
   <p class="alert" role="status">Waiting for {occupied} to finish its check and cleanup.</p>
 {/if}
@@ -409,6 +412,8 @@
 {/if}
 <Workflows project={data.project} {online} inspect={async()=>(await api('workflows')).json()}/>
 <ProjectAccess project={data.project} worker={data.worker} managerOnly={!!data.managerOnly}
+  warning={data.overview?.find(item=>item.name===data?.project)?.accessWarning}
+  verify={async()=>{await api('projects/verify','POST')}}
   {canLocal} {canWorker} {saveComputers} disabled={!!data.checksDisabled} {online} canAdd={!!(data.addProject??data.addOrganization)}
   setEnabled={async enabled=>{
     await api('projects/checks/'+(enabled?'enable':'disable'),'POST')

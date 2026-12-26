@@ -186,6 +186,10 @@ async fn report(
         ))
 }
 
+async fn verify_access(axum::Extension(app): axum::Extension<App>) -> Result<StatusCode, Error> {
+    app.manager.gh.verify_access().await.map_err(conflict)?;
+    Ok(StatusCode::NO_CONTENT)
+}
 async fn project_setup(
     axum::Extension(app): axum::Extension<App>,
 ) -> Result<Json<serde_json::Value>, Error> {
@@ -637,6 +641,7 @@ fn routes(app: App) -> Router {
         .route("/api/jobs", post(launch))
         .route("/api/workflows", get(workflows))
         .route("/api/project-setup", get(project_setup))
+        .route("/api/projects/verify", post(verify_access))
         .route("/api/project-check", post(project))
         .route("/api/jobs/{name}/cleanup", post(retry_cleanup))
         .route("/api/jobs/{name}/cancel", post(cancel))

@@ -21,6 +21,7 @@ try {
     const job={worker_id:worker.id,name:'test',worker_name:worker.name,project,scenario:'project',stage:'queued',started:123,finished:null,automatic:true,cleanup:'pending'}
     let review={state:'missing',source:'sample file',file:'.github/workflows/gitterup-project.yml',editor:'https://github.com/example/sample/new/main'}
     const calls=[]
+    let denied=true
     let socket
     await page.route('**/api/**',async route=>{
       const path=new URL(route.request().url()).pathname
@@ -43,6 +44,13 @@ try {
         assert.deepEqual(route.request().postDataJSON(),{current:'gitterup-base',previous:null})
         image.task.busy=true
         return route.fulfill({status:202})
+      }
+      if(path==='/api/projects/verify'){
+        assert.equal(route.request().method(),'POST')
+        const accessWarning=denied?'GitHub denied access. Check permissions.':null
+        state.overview=[{name:project,accessWarning}]
+        socket.send(JSON.stringify(state))
+        return denied?route.fulfill({status:409,body:accessWarning}):route.fulfill({status:204})
       }
       if(path==='/api/status')return route.fulfill({json:state})
       if(path==='/api/project-setup')return route.fulfill({json:review})
@@ -391,6 +399,20 @@ try {
     await button('Stop check').click()
     await page.waitForFunction(()=>document.querySelector('button.busy:not(:disabled)'))
     assert.equal(calls.at(-1),'/api/jobs/placed/cancel')
+    await button('Manage projects').click()
+    await button('Check GitHub access').click()
+    await page.getByText(/GitHub denied access. Check permissions/).waitFor()
+    const alert=page.getByText(/GitHub access check failed for example/)
+    await alert.waitFor()
+    await button('Close project settings').click()
+    await button('Manage projects').click()
+    await page.getByText(/GitHub denied access. Check permissions/).waitFor()
+    denied=false
+    await button('Check GitHub access').click()
+    await page.getByText('GitterUp can read this project and its runner list.').waitFor()
+    await alert.waitFor({state:'hidden'})
+    await button('Close project settings').click()
+    delete state.overview
     state.container=true
     state.addProject=true
     state.projects=[project]

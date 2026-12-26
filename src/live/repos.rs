@@ -9,6 +9,8 @@ pub(crate) enum Action {
     List,
     /// Load a saved organization into the running Compose manager.
     LoadOrganization { name: String },
+    /// Check GitHub reads for all connected projects or just --selected. Starts no builds.
+    Verify,
     /// Read existing workflows on the default branch. No builds or edits.
     Inspect,
     /// Preview migration without changing files. Export a patch only for an exact revision.
@@ -48,6 +50,43 @@ pub(crate) async fn run(root: &Path, selected: Option<&str>, action: Action) -> 
             "Could not load the organization. Check setup and the manager version."
         );
         println!("Organization connected. Review project permissions in the dashboard.");
+        return Ok(());
+    }
+    if matches!(action, Action::Verify) {
+        ensure!(
+            !state.projects.is_empty()
+                && selected.is_none_or(|s| state.projects.iter().any(|p| p == s)),
+            "Incomplete project list. Check the manager version."
+        );
+        let mut failed = 0;
+        for project in state
+            .projects
+            .iter()
+            .filter(|p| selected.is_none_or(|name| name == p.as_str()))
+        {
+            let response = session
+                .request(reqwest::Method::POST, "projects/verify")
+                .query(&[("project", project)])
+                .timeout(Duration::from_secs(120))
+                .send()
+                .await;
+            let message = match response {
+                Ok(r) if r.status() == reqwest::StatusCode::NO_CONTENT => {
+                    println!("{} · Project and runner list readable", text(project));
+                    continue;
+                }
+                Ok(r) if r.status() == reqwest::StatusCode::CONFLICT => {
+                    text(&r.text().await.unwrap_or_default())
+                }
+                _ => "Could not confirm access. Check the manager connection and version.".into(),
+            };
+            failed += 1;
+            println!("{} · {message}", text(project));
+        }
+        ensure!(
+            failed == 0,
+            "Could not verify GitHub access for {failed} of the selected projects."
+        );
         return Ok(());
     }
     if matches!(action, Action::List) {

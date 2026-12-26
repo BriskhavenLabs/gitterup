@@ -9,6 +9,8 @@ pub(super) struct Project {
     name: String,
     disabled: bool,
     warning: bool,
+    #[serde(rename = "accessWarning", skip_serializing_if = "Option::is_none")]
+    access_warning: Option<String>,
     waiting: Option<Request>,
     last: Option<Outcome>,
     work: Vec<Work>,
@@ -102,6 +104,7 @@ pub(super) fn read(catalog: &[Manager], reservations: &Active) -> anyhow::Result
                 name: catalog[i].project.clone(),
                 disabled: row.get(1)?,
                 warning: row.get(2)?,
+                access_warning: catalog[i].gh.access_warning(),
                 waiting,
                 last,
                 work: Vec::new(),
@@ -142,6 +145,9 @@ pub(super) fn read(catalog: &[Manager], reservations: &Active) -> anyhow::Result
             if !project.alerts.contains(&message) {
                 project.alerts.push(message);
             }
+        }
+        if project.access_warning.is_some() {
+            project.alerts.push("GitHub access check failed");
         }
         if project.warning {
             project.alerts.push("Review automatic checks");

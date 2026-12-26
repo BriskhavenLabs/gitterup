@@ -300,6 +300,15 @@ impl Selection {
 }
 
 impl Access {
+    /// Return an independent credential cache for an explicit connection test.
+    /// No network requests, errors or changes to the active build credential.
+    pub(crate) fn fresh(&self) -> Self {
+        Self {
+            cache: Default::default(),
+            ..self.clone()
+        }
+    }
+
     /// Return the selected repository ID, or None for a legacy connection.
     /// Reads only saved settings and cannot fail.
     pub(crate) fn project_id(&self) -> Option<u64> {

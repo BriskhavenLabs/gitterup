@@ -49,6 +49,7 @@
               <span>{stages[work.stage]||'In progress'} · {computer(work.worker)}</span>
             {/each}
             {#if p.waiting}<span>Waiting · {waitReason(p.waiting,data)}</span>{/if}
+            {#if p.accessWarning}<span class="issue">GitHub access check failed</span>{/if}
             {#if p.warning}<span class="issue">Review automatic checks</span>{/if}
             {#if p.disabled}<span>Checks off</span>{/if}
             {#if p.last}

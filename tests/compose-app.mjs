@@ -95,6 +95,10 @@ function fixture(){
     if(path===base)return json(other?{...repository,id:43,full_name:'example/other'}:repository)
     if(path===base+'/git/trees/revision')return json({truncated:false,tree:[{path:'.gitterup',type:'tree',sha:'a'.repeat(40)}]})
     if(path===base+'/git/trees/'+'a'.repeat(40))return json({truncated:false,tree:[{path:'check.sh',type:'blob',mode:'100644',size:42}]})
+    if(path===base+'/actions/runners?per_page=1&page=1'){
+      if(another && existsSync('/tmp/no-runners'))return res.writeHead(403).end('private runner response')
+      return json({runners:[]})
+    }
     if(path===base+'/commits/HEAD')return json({sha:'revision'})
     if(path===base+'/contents/.github/workflows?ref=revision'){
       if(existsSync('/tmp/legacy'))return json(['gitterup-check.yml','old build.yaml'].map(name=>({name,type:'file',size:4000})))
@@ -404,6 +408,31 @@ volumes:
     compose(['exec','-T','manager','sh','-ec','test ! -w /keys/12.pem && ! cmp -s /keys/11.pem /keys/12.pem && ! grep -r -q "PRIVATE KEY" /data'])
     compose(['restart','-t','1','manager'])
     probe('both',await link(args,before))
+    const verify=(name)=>cli(...(name?['--selected',name]:[]),'repos','verify')
+    const mark=(action,file)=>compose(['exec','-T','fixture',action,'/tmp/'+file])
+    const alerts=()=>cli('alerts')
+    assert.equal(verify().match(/runner list readable/g).length,3)
+    // The ordinary project clients have warm caches. Verification must still
+    // see a denial from a new token request and continue to the next account.
+    mark('touch','denied')
+    assert.throws(()=>verify(),error=>{
+      assert.match(error.stdout,/example\/site · GitHub couldn’t grant access/)
+      assert.match(error.stdout,/second\/site · Project and runner list readable/)
+      assert.doesNotMatch(error.stdout,/private test response|selected-only|access_tokens/)
+      return true
+    })
+    assert.equal(alerts().trim(),'example/site · GitHub access check failed')
+    mark('touch','no-runners')
+    assert.throws(()=>verify('second/site'),error=>error.stdout.includes('GitHub denied access')&&!error.stdout.includes('private runner response'))
+    assert.equal(alerts().trim().split('\n').length,2)
+    mark('rm','denied')
+    verify(project)
+    assert.equal(alerts().trim(),'second/site · GitHub access check failed')
+    mark('rm','no-runners')
+    verify('second/site')
+    assert.equal(alerts().trim(),'No projects need attention.')
+    probe('both',compose(args))
+    console.log('Fresh project credentials, isolated read failures, runner list denial and recovery passed.')
     console.log('Two separate signing keys, live organization addition, locked setup and restart passed.')
     console.log('A second project joined without restart and retained its separate permissions after restart.')
     console.log('Restored the selection and signing key on two fresh volumes.')

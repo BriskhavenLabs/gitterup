@@ -44,6 +44,9 @@ pub(crate) struct Github {
     token: String,
     access: Option<crate::connection::Access>,
     base: String,
+    // Clones for this project share the last explicit check for this manager session.
+    verification: std::sync::Arc<tokio::sync::Mutex<()>>,
+    access_warning: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 
 /// Check whether a string has a safe owner and repository path.
@@ -104,6 +107,8 @@ impl Github {
             client,
             token,
             access: None,
+            verification: Default::default(),
+            access_warning: Default::default(),
             base: format!("https://api.github.com/repos/{repo}"),
         })
     }
@@ -185,6 +190,37 @@ impl Github {
     }
     async fn get(&self, path: &str) -> Result<Value> {
         self.request(Method::GET, path, None, false).await
+    }
+
+    /// Return the last explicit access check warning for this project, if any.
+    /// Only fixed explanations are stored. No network requests or errors.
+    pub(crate) fn access_warning(&self) -> Option<String> {
+        self.access_warning.lock().unwrap().clone()
+    }
+
+    /// Check GitHub reads using a fresh project credential when using an app.
+    /// Return a safe explanation on failure. Never dispatch a job or change permissions.
+    pub(crate) async fn verify_access(&self) -> Result<()> {
+        let _guard = self
+            .verification
+            .try_lock()
+            .context("An access check is already running for this project.")?;
+        let mut probe = self.clone();
+        probe.access = self.access.as_ref().map(crate::connection::Access::fresh);
+        let result: Result<()> = async {
+            probe.private_head(None).await?;
+            let list = probe.get("/actions/runners?per_page=1&page=1").await?;
+            ensure!(list["runners"].is_array(), "Missing runner list");
+            Ok(())
+        }
+        .await;
+        let warning=result.err().map(|error|Issue::warning(&error,
+            "Could not verify GitHub access. Check the saved connection and that this is the same active private project."));
+        *self.access_warning.lock().unwrap() = warning.clone();
+        if let Some(message) = warning {
+            bail!("{message}")
+        }
+        Ok(())
     }
 
     /// Return the current default branch and commit only for a private project with the exact check.
@@ -866,6 +902,40 @@ async fn ambiguous_delete_needs_a_fresh_runner_list() {
         let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
         assert_eq!(gh.remove(&job).await.is_ok(), outcome == "gone");
         assert_eq!(reads.load(Ordering::SeqCst), 2);
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn access_probe_requires_a_matching_private_project_and_valid_runner_list() {
+    use axum::{Json, Router, routing::get};
+    for (id, private, list, success) in [
+        (42, true, json!({"runners":[]}), true),
+        (43, true, json!({"runners":[]}), false),
+        (42, false, json!({"runners":[]}), false),
+        (42, true, json!({"private":"sensitive response"}), false),
+    ] {
+        let selection = serde_json::from_value(json!({
+            "app":{"id":1,"slug":"sample","owner":{"login":"example"}},
+            "installation":2,"project":"example/site","ids":{"example/site":42}
+        }))
+        .unwrap();
+        let mut gh = Github::installed(selection).unwrap();
+        gh.access.as_mut().unwrap().use_test_issuer();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        gh.use_test_server(listener.local_addr().unwrap().port());
+        let routes=Router::new()
+            .route("/",get(move ||async move{Json(json!({"private":private,"fork":false,"archived":false,"default_branch":"main","id":id}))}))
+            .route("/commits/HEAD",get(||async{Json(json!({"sha":"abc"}))}))
+            .route("/actions/runners",get(move ||async move{Json(list)}));
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        assert_eq!(gh.clone().verify_access().await.is_ok(), success);
+        assert_eq!(gh.access_warning().is_none(), success);
+        assert!(
+            !gh.access_warning()
+                .unwrap_or_default()
+                .contains("sensitive")
+        );
         server.abort();
     }
 }

@@ -3,9 +3,11 @@
   import ProjectSetup from './ProjectSetup.svelte'
   type Choice={name:string;id:string}
   type Review=import('svelte').ComponentProps<typeof ProjectSetup>['info']
-  let {project,disabled,online,canAdd,setEnabled,list,connect,choose,worker,managerOnly,canLocal,canWorker,saveComputers}:{
+  let {project,disabled,online,canAdd,verify,warning,setEnabled,list,connect,choose,worker,managerOnly,canLocal,canWorker,saveComputers}:{
     project:string;disabled:boolean;online:boolean;canAdd:boolean
     worker?:{id:string;name:string}|null;managerOnly:boolean;canLocal:boolean;canWorker:boolean
+    verify:()=>Promise<void>
+    warning?:string
     saveComputers:(previous:{local:boolean;worker:string|null},local:boolean,worker:string|null)=>Promise<void>
     setEnabled:(enable:boolean)=>Promise<void>
     list:()=>Promise<Choice[]>
@@ -13,6 +15,17 @@
     choose:(name:string)=>void
   }=$props()
   let expanded=$state(false)
+  let verified=$state('')
+  let checking=$state(false)
+  let problem=$state('')
+  async function checkAccess(){
+    if(!online||checking||busy)return
+    checking=true;verified='';problem='';busy=true
+    const name=project
+    try{await verify();verified=name}
+    catch(e){problem=(e as Error).message}
+    finally{checking=false;busy=false}
+  }
   let local=$state(false)
   let paired=$state('')
   let editingId=$state('')
@@ -33,7 +46,7 @@
   let choice=$derived(projects?.find(p=>p.name===selected))
   let owner=$derived(project.split('/')[0])
   function close(){
-    expanded=false;projects=null;review=null;selected='';error=''
+    verified='';problem='';expanded=false;projects=null;review=null;selected='';error=''
   }
   async function run(task:()=>Promise<void>){
     if(!online||busy)return
@@ -63,6 +76,14 @@
       <b>{project}</b>
       <button class="link" aria-label="Close project settings" disabled={busy} onclick={close}><X size={18}/></button>
     </div>
+    <b>GitHub access</b>
+    <p>Check whether GitterUp can read this project and its runner list. This starts no builds and changes no permissions.</p>
+    <button disabled={busy||checking||!online} onclick={checkAccess}>{checking?'Checking access…':'Check GitHub access'}</button>
+    {#if !checking}
+      {#if problem||warning}<p role="alert">{problem||warning}</p>
+      {:else if verified===project}<p role="status">GitterUp can read this project and its runner list.</p>{/if}
+    {/if}
+    <hr/>
     <p>{disabled?'Allow new checks on the selected computers. Automatic checks will stay off.':'Turning checks off stops new requests and automatic checks for this project on every computer. Waiting requests are cancelled. Running checks can finish. Your history and GitHub permissions stay the same.'}</p>
     <button disabled={!online||busy} onclick={()=>run(async()=>{await setEnabled(disabled);close()})}>{disabled?'Allow checks':'Turn off project checks'}</button>
     <hr/>
@@ -112,7 +133,7 @@
         <p>No more private projects found. To add one, share it with your GitHub App and refresh this list.</p>
       {/if}
     {/if}
-    {#if busy}<p role="status">Working…</p>{/if}
+    {#if busy&&!checking}<p role="status">Working…</p>{/if}
     {#if error}<p role="alert">{error}</p>{/if}
   </section>
 {/if}
