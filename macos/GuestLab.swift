@@ -1,0 +1,272 @@
+// Apple Silicon guest lifecycle experiment. Keep the source image offline and
+// unmodified. No host shares, network devices, signing keys or project code.
+import Darwin
+import Foundation
+import Virtualization
+
+private let files = FileManager.default
+private let gib: UInt64 = 1 << 30
+
+private struct Failure: LocalizedError {
+  let message: String
+  init(_ message: String) { self.message = message }
+  var errorDescription: String? { message }
+}
+
+private func newFolder(_ url: URL) throws {
+  guard mkdir(url.path, 0o700) == 0 else {
+    throw Failure("Cannot create a new folder. Check permissions and existing lab files.")
+  }
+}
+
+private func checkSpace(_ folder: URL, _ minimum: UInt64) throws {
+  let attributes = try files.attributesOfFileSystem(forPath: folder.path)
+  guard let free = attributes[.systemFreeSize] as? NSNumber, free.uint64Value >= minimum * gib
+  else {
+    throw Failure("The lab needs at least \(minimum) GiB free on its drive.")
+  }
+}
+
+private struct Hardware: Codable {
+  let model: Data
+  let cpu: Int
+  let memory: UInt64
+  let build: String
+}
+
+@MainActor
+private func machine(_ folder: URL, installing: Bool) throws -> VZVirtualMachine {
+  let hardware = try JSONDecoder().decode(
+    Hardware.self, from: Data(contentsOf: folder.appendingPathComponent("hardware.json")))
+  guard let model = VZMacHardwareModel(dataRepresentation: hardware.model), model.isSupported else {
+    throw Failure("This Mac cannot use the saved guest hardware model.")
+  }
+  let platform = VZMacPlatformConfiguration()
+  platform.hardwareModel = model
+  platform.machineIdentifier = VZMacMachineIdentifier()
+  let aux = folder.appendingPathComponent("auxiliary")
+  if installing {
+    platform.auxiliaryStorage = try VZMacAuxiliaryStorage(
+      creatingStorageAt: aux, hardwareModel: model, options: [])
+  } else {
+    guard files.isReadableFile(atPath: aux.path) else {
+      throw Failure("Cannot load the guest boot data.")
+    }
+    platform.auxiliaryStorage = VZMacAuxiliaryStorage(contentsOf: aux)
+  }
+  let config = VZVirtualMachineConfiguration()
+  config.platform = platform
+  config.bootLoader = VZMacOSBootLoader()
+  config.cpuCount = hardware.cpu
+  config.memorySize = hardware.memory
+  let disk = try VZDiskImageStorageDeviceAttachment(
+    url: folder.appendingPathComponent("disk.img"), readOnly: false)
+  config.storageDevices = [VZVirtioBlockDeviceConfiguration(attachment: disk)]
+  let display = VZMacGraphicsDeviceConfiguration()
+  display.displays = [
+    VZMacGraphicsDisplayConfiguration(widthInPixels: 1440, heightInPixels: 900, pixelsPerInch: 110)
+  ]
+  config.graphicsDevices = [display]
+  config.keyboards = [VZUSBKeyboardConfiguration()]
+  config.pointingDevices = [VZUSBScreenCoordinatePointingDeviceConfiguration()]
+  config.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
+  try config.validate()
+  return VZVirtualMachine(configuration: config)
+}
+
+@MainActor
+private func install(_ root: URL) async throws {
+  try checkSpace(root, 96)
+  let media = root.appendingPathComponent("restore.ipsw")
+  let info = try media.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+  guard info.isRegularFile == true, info.isSymbolicLink != true else {
+    throw Failure("Use a local restore image from Apple.")
+  }
+  let image: VZMacOSRestoreImage = try await withCheckedThrowingContinuation { continuation in
+    VZMacOSRestoreImage.load(from: media) { continuation.resume(with: $0) }
+  }
+  guard image.isSupported, let requirements = image.mostFeaturefulSupportedConfiguration else {
+    throw Failure("This restore image is incompatible with the Mac.")
+  }
+  let hardware = Hardware(
+    model: requirements.hardwareModel.dataRepresentation,
+    cpu: max(4, requirements.minimumSupportedCPUCount),
+    memory: max(8 * gib, requirements.minimumSupportedMemorySize),
+    build: image.buildVersion)
+  let base = root.appendingPathComponent("base")
+  guard !files.fileExists(atPath: base.path) else { throw Failure("The base already exists.") }
+  let staging = root.appendingPathComponent("installing")
+  try newFolder(staging)
+  try JSONEncoder().encode(hardware).write(to: staging.appendingPathComponent("hardware.json"))
+  let disk = staging.appendingPathComponent("disk.img")
+  guard files.createFile(atPath: disk.path, contents: nil) else {
+    throw Failure("Cannot create the guest disk.")
+  }
+  let handle = try FileHandle(forWritingTo: disk)
+  try handle.truncate(atOffset: 80 * gib)
+  try handle.close()
+  let guest = try machine(staging, installing: true)
+  let installer = VZMacOSInstaller(virtualMachine: guest, restoringFromImageAt: media)
+  print("Installing macOS build \(hardware.build) on the new guest disk.")
+  let observer = installer.progress.observe(\.fractionCompleted, options: [.new]) { value, _ in
+    print("Installation \(Int(value.fractionCompleted * 100))%")
+  }
+  defer { observer.invalidate() }
+  try await installer.install()
+  // Completing the restore and stopping the VM are separate events.
+  // Allow a normal shutdown first, then stop the lab VM if it remains active.
+  if guest.canRequestStop { try guest.requestStop() }
+  for _ in 0..<30 where guest.state != .stopped && guest.state != .error {
+    try await Task.sleep(for: .seconds(1))
+  }
+  if guest.canStop {
+    print("Stopping the restored guest.")
+    try await guest.stop()
+  }
+  guard guest.state == .stopped else {
+    throw Failure("Cannot verify shutdown of the restored guest. The base was not published.")
+  }
+  // An accidental write should fail even if a later change opens the original.
+  for name in parts {
+    try files.setAttributes(
+      [.posixPermissions: 0o400], ofItemAtPath: staging.appendingPathComponent(name).path)
+  }
+  try files.moveItem(at: staging, to: base)
+  print("Base installed. No guest account has been created.")
+}
+
+private let parts = ["hardware.json", "auxiliary", "disk.img"]
+
+// Use an exclusive copy-on-write clone for every writable file. Refuse to
+// fall back to copying the whole disk or following links out of the base.
+private func disposableCopy(_ root: URL) throws -> URL {
+  let base = root.appendingPathComponent("base")
+  guard try base.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
+    throw Failure("The base folder must not be a symbolic link.")
+  }
+  let folder = root.appendingPathComponent("trial-" + UUID().uuidString)
+  try newFolder(folder)
+  do {
+    for name in parts {
+      let source = base.appendingPathComponent(name)
+      let info = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+      guard info.isRegularFile == true, info.isSymbolicLink != true,
+        clonefile(source.path, folder.appendingPathComponent(name).path, UInt32(CLONE_NOFOLLOW))
+          == 0
+      else {
+        throw Failure("Cannot clone the guest. Use a complete local base on an APFS drive.")
+      }
+      try files.setAttributes(
+        [.posixPermissions: 0o600], ofItemAtPath: folder.appendingPathComponent(name).path)
+    }
+    return folder
+  } catch {
+    try files.removeItem(at: folder)
+    throw error
+  }
+}
+
+private func unfinished(_ root: URL) throws -> [String] {
+  try files.contentsOfDirectory(atPath: root.path).filter {
+    $0.hasPrefix("trial-") && UUID(uuidString: String($0.dropFirst(6))) != nil
+  }
+}
+
+@MainActor
+private func trial(_ root: URL) async throws {
+  try checkSpace(root, 24)
+  let folder = try disposableCopy(root)
+  let guest: VZVirtualMachine
+  do {
+    guest = try machine(folder, installing: false)
+    try await guest.start()
+  } catch {
+    try files.removeItem(at: folder)
+    throw error
+  }
+  print("The isolated guest started. Checking for an early exit.")
+  do {
+    try await Task.sleep(for: .seconds(45))
+    guard guest.state == .running else { throw Failure("Guest stopped during the trial.") }
+    try await guest.stop()
+    guard guest.state == .stopped else { throw Failure("Guest did not stop.") }
+  } catch {
+    if guest.canStop { try await guest.stop() }
+    if guest.state == .stopped || guest.state == .error {
+      try files.removeItem(at: folder)
+    }
+    throw error
+  }
+  try files.removeItem(at: folder)
+  guard try unfinished(root).isEmpty else { throw Failure("Check the lab for a remaining trial.") }
+  print(
+    "Guest ran for 45 seconds, stopped and was removed. Guest login and build readiness remain untested."
+  )
+}
+
+private func download(_ root: URL) async throws {
+  try checkSpace(root, 128)
+  let media = root.appendingPathComponent("restore.ipsw")
+  guard !files.fileExists(atPath: media.path) else {
+    throw Failure("Restore image already exists.")
+  }
+  let image = try await VZMacOSRestoreImage.latestSupported
+  guard image.isSupported, image.url.scheme == "https" else {
+    throw Failure("No supported restore image available.")
+  }
+  print("Downloading Apple restore build \(image.buildVersion).")
+  let (temporary, response) = try await URLSession.shared.download(from: image.url)
+  guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.url?.scheme == "https"
+  else {
+    throw Failure("Apple restore download failed.")
+  }
+  try files.moveItem(at: temporary, to: media)
+  print("Restore image downloaded.")
+}
+
+@main
+private struct GuestLab {
+  @MainActor
+  static func main() async {
+    umask(0o077)
+    setbuf(stdout, nil)
+    do {
+      let args = CommandLine.arguments
+      guard args.count == 3 else {
+        throw Failure(
+          "Use guest-lab probe, download, install or trial followed by the lab directory.")
+      }
+      guard VZVirtualMachine.isSupported else { throw Failure("Virtualization is unavailable.") }
+      let root = URL(fileURLWithPath: args[2], isDirectory: true)
+      let lock = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+      guard lock >= 0, flock(lock, LOCK_EX | LOCK_NB) == 0 else {
+        throw Failure("Create a private lab directory first and run one operation at a time.")
+      }
+      defer { close(lock) }
+      var info = stat()
+      guard fstat(lock, &info) == 0, info.st_uid == getuid(), info.st_mode & 0o077 == 0 else {
+        throw Failure("Use a private folder owned by your account with permissions 700.")
+      }
+      guard !files.fileExists(atPath: root.appendingPathComponent("installing").path) else {
+        throw Failure(
+          "A previous installation is unfinished. Inspect the staging folder before trying again.")
+      }
+      guard try unfinished(root).isEmpty else {
+        throw Failure("An earlier trial is still present. Inspect it before running the lab again.")
+      }
+      switch args[1] {
+      case "trial": try await trial(root)
+      case "download": try await download(root)
+      case "probe":
+        let image = try await VZMacOSRestoreImage.latestSupported
+        print("Apple restore build \(image.buildVersion) · supported \(image.isSupported)")
+        try checkSpace(root, 128)
+      case "install": try await install(root)
+      default: throw Failure("Unknown lab operation.")
+      }
+    } catch {
+      FileHandle.standardError.write(Data("Guest lab failed. \(error.localizedDescription)\n".utf8))
+      exit(1)
+    }
+  }
+}

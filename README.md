@@ -8,6 +8,8 @@ The first working path is a **private machine check** on an Apple Silicon Mac. I
 
 This is an early developer build. The Mac app includes the manager. Pair one additional Apple Silicon Mac or [Ubuntu worker](LINUX.md). For a dedicated manager, [Docker Compose](COMPOSE.md) offers guided GitHub App setup with `sh compose-app.sh`.
 
+The [macOS guest lab](macos/README.md) tests disposable virtual machines on Apple Silicon. Native Mac builds remain experimental and unavailable in the dashboard.
+
 The [Windows lab experiment](windows/README.md) covers disposable guest testing only. Windows jobs remain unsupported.
 
 ### Install a local preview on an Apple Silicon Mac
