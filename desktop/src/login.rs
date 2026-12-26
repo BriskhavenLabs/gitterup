@@ -1,5 +1,5 @@
-//! Remove or restore the current user's standard login item. Leave the app,
-//! projects, pairing, job database, images and other services in place.
+//! Stop or restore the standard login service. Only an explicit second
+//! confirmation can move the stopped profile into a private archive.
 use super::{LABEL, Role, WORKER, root, same_service, service, update};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -180,6 +180,91 @@ impl Login {
         Ok(())
     }
 
+    // Tie the confirmation to the stopped profile shown in this window.
+    fn snapshot(&self) -> Result<String> {
+        use std::os::unix::fs::MetadataExt;
+        let root = self.dir.symlink_metadata()?;
+        let saved = self.dir.join(SAVED).symlink_metadata()?;
+        ensure!(
+            root.is_dir() && saved.is_file(),
+            "Unexpected setup folder or login file."
+        );
+        Ok(format!(
+            "{}-{}-{}-{}",
+            root.dev(),
+            root.ino(),
+            saved.ino(),
+            saved.ctime_nsec()
+        ))
+    }
+
+    fn archive(&self, reviewed: &str) -> Result<PathBuf> {
+        use std::os::unix::fs::DirBuilderExt;
+        let changed = "Setup changed. Reopen GitterUp to review it.";
+        ensure!(self.snapshot()? == reviewed, changed);
+        let _update = update::exclusive(&self.dir)?;
+        let mut locks = Vec::new();
+        for name in ["manager.lock", "images.lock"] {
+            let path = self.dir.join(name);
+            ensure!(!path.is_symlink(), changed);
+            let lock = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(path)?;
+            // macOS can unregister the service just before its process exits.
+            // Give that process a short time to release its profile lock.
+            let mut attempts = if name == "manager.lock" { 20 } else { 0 };
+            loop {
+                match lock.try_lock() {
+                    Ok(()) => break,
+                    Err(fs::TryLockError::WouldBlock) if attempts > 0 => {
+                        attempts -= 1;
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    Err(_) => bail!("Finish setup, checks and image changes before continuing."),
+                }
+            }
+            locks.push(lock);
+        }
+        ensure!(
+            !self.file.is_symlink()
+                && !self.file.try_exists()?
+                && same_service(&self.dir.join(SAVED), &self.expected)?,
+            changed
+        );
+        // Only accept the service-not-found response. A permission error
+        // cannot establish that the service is stopped.
+        let status = Command::new("/bin/launchctl")
+            .args(["print", &self.target])
+            .output()?
+            .status;
+        ensure!(
+            status.code() == Some(113),
+            "Could not confirm that the login service is stopped."
+        );
+        update::idle(&self.dir, self.worker)?;
+        for marker in ["setup-guest", "image-candidate", "image-probe"] {
+            ensure!(
+                !self.dir.join(marker).try_exists()?,
+                "Resume GitterUp and finish the pending image cleanup first."
+            );
+        }
+        ensure!(self.snapshot()? == reviewed, changed);
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let folder = self.dir.with_file_name(format!("gitterup-archive-{stamp}"));
+        fs::DirBuilder::new().mode(0o700).create(&folder)?;
+        // A single rename on the same disk preserves the entire profile,
+        // including SQLite journals, without a partially copied installation.
+        if let Err(error) = fs::rename(&self.dir, folder.join("profile")) {
+            let _ = fs::remove_dir(&folder);
+            return Err(error)
+                .context("Could not archive this setup. The stopped profile is still in place.");
+        }
+        Ok(folder)
+    }
+
     fn resume(&self) -> Result<()> {
         let _gate = update::exclusive(&self.dir)?;
         let saved = self.dir.join(SAVED);
@@ -237,12 +322,14 @@ impl Login {
 }
 
 /// Handle a confirmed login change from the local settings window only. Read
-/// the requested action and role, return the current mode or a user-facing error.
+/// the requested action, role and optional stopped profile identifier. Return
+/// its mode or archive name, or report invalid state and service errors.
 #[tauri::command]
 pub(super) async fn manage_login(
     window: tauri::WebviewWindow,
     action: String,
     worker: bool,
+    reviewed: Option<String>,
 ) -> Result<serde_json::Value, String> {
     if window.label() != WINDOW {
         return Err("Open login settings in the app.".into());
@@ -260,8 +347,19 @@ pub(super) async fn manage_login(
             "inspect" => {
                 let worker = dir.join("worker-link.json").is_file();
                 let resume = stopped(&dir)?;
-                Login::current(dir, worker, resume)?;
-                Ok(serde_json::json!({"worker":worker,"resume":resume}))
+                let item = Login::current(dir, worker, resume)?;
+                let snapshot = if resume { Some(item.snapshot()?) } else { None };
+                Ok(serde_json::json!({"worker":worker,"resume":resume,"snapshot":snapshot}))
+            }
+            "archive" => {
+                let item = Login::current(dir, worker, true)?;
+                let folder =
+                    item.archive(reviewed.as_deref().context("Review this setup first.")?)?;
+                Ok(serde_json::json!({"archive":folder.file_name().and_then(|s|s.to_str())}))
+            }
+            "quit" => {
+                app.exit(0);
+                Ok(serde_json::Value::Null)
             }
             "stop" | "backup_stop" => {
                 Login::current(dir, worker, false)?.stop(action == "backup_stop")?;
@@ -360,6 +458,40 @@ mod tests {
     }
 
     #[test]
+    fn archive_requires_the_same_stopped_and_clean_installation() {
+        let trial = trial(Role::Manager);
+        let item = &trial.0;
+        let dir = &item.dir;
+        sql(
+            dir,
+            "CREATE TABLE jobs(body TEXT); INSERT INTO jobs VALUES('{\"cleanup\":\"blocked\"}');",
+        );
+        let reviewed = item.snapshot().unwrap();
+        assert!(item.archive(&reviewed).is_err());
+        sql(dir, "DELETE FROM jobs");
+        assert!(item.archive("different profile").is_err());
+        for marker in [
+            "image-candidate",
+            "setup-guest",
+            "image-probe",
+            "assigned-guest",
+            "disconnecting",
+        ] {
+            fs::write(dir.join(marker), "pending").unwrap();
+            assert!(item.archive(&reviewed).is_err());
+            fs::remove_file(dir.join(marker)).unwrap();
+        }
+        for name in ["manager.lock", "images.lock", "upgrade.lock"] {
+            let gate = fs::File::create(dir.join(name)).unwrap();
+            gate.try_lock().unwrap();
+            assert!(item.archive(&reviewed).is_err());
+        }
+        fs::write(&item.file, &item.expected).unwrap();
+        assert!(item.archive(&reviewed).is_err());
+        assert!(dir.join(SAVED).is_file());
+    }
+
+    #[test]
     fn backup_is_private_and_contains_only_database() {
         let trial = trial(Role::Manager);
         let dir = &trial.0.dir;
@@ -452,6 +584,32 @@ mod tests {
                 assert_eq!(sql(dir, "SELECT count(*) FROM jobs"), "1\n");
             }
             trials.push(trial);
+        }
+        for trial in &trials {
+            let item = &trial.0;
+            item.stop(false).unwrap();
+            let key = if item.worker {
+                "worker-link.json"
+            } else {
+                "manager-link.json"
+            };
+            let identity = fs::read(item.dir.join(key)).unwrap();
+            let archive = item.archive(&item.snapshot().unwrap()).unwrap();
+            assert_eq!(
+                archive.metadata().unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            let profile = archive.join("profile");
+            assert_eq!(fs::read(profile.join(key)).unwrap(), identity);
+            assert!(!item.dir.exists() && !item.file.exists());
+            if !item.worker {
+                assert_eq!(sql(&profile, "SELECT count(*) FROM jobs"), "1\n");
+            }
+            // Rehearse recovery while the original path is still free.
+            fs::rename(profile, &item.dir).unwrap();
+            fs::remove_dir(archive).unwrap();
+            item.resume().unwrap();
+            assert!(item.ready());
         }
     }
 }

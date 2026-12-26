@@ -252,7 +252,12 @@ try{
       await login.exposeFunction('settings',async (command,args)=>{
         assert.equal(command,'manage_login')
         events.push(args.action)
-        if(args.action==='inspect')return {worker,resume}
+        if(args.action==='inspect')return {worker,resume,snapshot:resume?'stopped-test':null}
+        if(args.action==='archive'){
+          assert.equal(args.reviewed,'stopped-test')
+          if(events.filter(action=>action==='archive').length===1)throw Error('Setup changed. Reopen GitterUp to review it.')
+          return {archive:'gitterup-archive-1234567890123456789'}
+        }
         assert.equal(args.worker,worker)
         if(args.action.endsWith('stop'))throw Error('Finish the running check first.')
       })
@@ -261,6 +266,7 @@ try{
       await login.getByRole('heading',{name:worker?'Stop this worker?':'Stop this manager?'}).waitFor()
       assert.deepEqual(events,['inspect'])
       const choose=name=>login.getByRole('button',{name,exact:true}).click()
+      assert.equal(await login.getByRole('button',{name:/Undo setup/}).count(),0)
       await choose('Cancel')
       await login.getByRole('button',{name:'Cancel'}).waitFor()
       assert.ok(await login.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
@@ -281,6 +287,22 @@ try{
       await choose('Start at login')
       await login.waitForFunction(()=>!document.querySelector('.actions button').disabled)
       assert.deepEqual(events.slice(-3),['inspect','cancel','resume'])
+      await choose('Undo setup on this Mac…')
+      await login.getByText(worker?/Remove this computer/:/GitHub access and workflow/).waitFor()
+      await choose('Go back')
+      assert.ok(!events.includes('archive'))
+      await choose('Undo setup on this Mac…')
+      await choose('Archive setup')
+      await login.getByRole('alert').waitFor()
+      await choose('Go back')
+      await choose('Undo setup on this Mac…')
+      await choose('Archive setup')
+      await login.getByText(/gitterup-archive-1234567890123456789/).waitFor()
+      assert.ok(await login.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+      assert.equal(await login.getByRole('button').count(),1)
+      await choose('Quit')
+      await login.waitForFunction(()=>!document.querySelector('.actions button').disabled)
+      assert.deepEqual(events.slice(-3),['archive','archive','quit'])
       await login.close()
     }
   }
