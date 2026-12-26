@@ -11,7 +11,20 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn valid(login: &str) -> bool {
+/// Hold the shared catalog writer lock until the returned file is dropped.
+/// Fail if the root is unavailable or another setup is editing connections.
+pub(crate) fn writer(root: &Path) -> Result<fs::File> {
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(root.join("connections.lock"))?;
+    fs2::FileExt::try_lock_exclusive(&file).context("Finish the current GitHub setup first.")?;
+    Ok(file)
+}
+
+/// Return whether login is a possible organization path component. No I/O or errors.
+pub(crate) fn valid(login: &str) -> bool {
     !login.is_empty()
         && login.len() <= 39
         && !login.starts_with('-')

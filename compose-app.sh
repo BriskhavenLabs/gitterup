@@ -9,9 +9,20 @@ if [ "$#" -gt 1 ]; then
     echo "Use sh compose-app.sh or sh compose-app.sh organization" >&2
     exit 1
 fi
-if [ -n "$(docker compose ps --status running -q manager)" ]; then
-    echo "The manager is running. Finish all checks and stop it before changing GitHub access." >&2
-    exit 1
+running=$(docker compose ps --status running -q manager)
+if [ -n "$running" ]; then
+    if [ "$#" -ne 1 ]; then
+        echo "To add an organization, run sh compose-app.sh followed by its name." >&2
+        exit 1
+    fi
+    # Use the installed image. Never recreate a live manager or change its key mount.
+    docker compose exec -T manager gitterup --data /data repos load-organization --help >/dev/null
+    docker compose run --rm -T --no-deps --service-ports setup --add --org "$1"
+    docker compose exec -T manager gitterup --data /data repos load-organization "$1" || {
+        echo "Selection saved. Retry the load-organization command after the manager is available." >&2
+        exit 1
+    }
+    exit 0
 fi
 if [ "$#" -eq 1 ]; then
     set -- --org "$1"

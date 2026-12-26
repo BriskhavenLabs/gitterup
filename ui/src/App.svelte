@@ -418,8 +418,8 @@
   list={async()=>(await api('projects/available')).json()}
   connect={async item=>(await api('projects/connect','POST',item)).json()}
   choose={switchProject}/>
-{#if data.addOrganization}
-  <Organizations projects={data.projects||[]} desktop={!!data.desktop} {online}
+{#if data.addOrganization || (data.container && data.addProject)}
+  <Organizations compose={!!data.container} projects={data.projects||[]} desktop={!!data.desktop} {online}
     connect={async name=>(await api('organizations/'+encodeURIComponent(name),'POST')).json()}
     choose={switchProject}/>
 {/if}

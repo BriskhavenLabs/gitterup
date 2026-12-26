@@ -384,6 +384,37 @@ impl App {
     }
 }
 
+// Only import previously saved selections. The manager never receives an
+// installer key from a caller and existing project managers stay in place.
+async fn load_organization(
+    axum::Extension(app): axum::Extension<App>,
+    Path(org): Path<String>,
+) -> Result<StatusCode, Error> {
+    if !crate::connection::compose_storage()
+        || app.manager.computers.published.is_none()
+        || !crate::organizations::valid(&org)
+    {
+        return Err((StatusCode::FORBIDDEN, "Use the Compose app manager.".into()));
+    }
+    let root = app
+        .connections
+        .as_ref()
+        .ok_or_else(|| (StatusCode::FORBIDDEN, "Connect an app first.".into()))?;
+    let _writer = crate::organizations::writer(root).map_err(conflict)?;
+    app.add_projects(root, &org).map_err(conflict)?;
+    if !app.projects.read().unwrap().iter().any(|m| {
+        m.project
+            .split_once('/')
+            .is_some_and(|(owner, _)| owner.eq_ignore_ascii_case(&org))
+    }) {
+        return Err((
+            StatusCode::CONFLICT,
+            "Finish setup for this organization first.".into(),
+        ));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn organization(
     axum::Extension(app): axum::Extension<App>,
     Path(org): Path<String>,
@@ -590,6 +621,7 @@ fn routes(app: App) -> Router {
         .route("/api/projects/checks/{mode}", post(projects::access))
         .route("/api/projects/computers", post(projects::computers))
         .route("/api/organizations/{name}", post(organization))
+        .route("/api/organizations/{name}/load", post(load_organization))
         .route("/api/ubuntu-worker", get(download_worker))
         .route("/api/computers", get(networks).post(change))
         .route("/api/computers/{computer}/{action}", post(availability))

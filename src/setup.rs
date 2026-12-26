@@ -687,10 +687,18 @@ async fn validate_selection(
     )
 }
 
-/// Serve local onboarding for a personal account or organization for ten minutes.
+/// Serve onboarding for an account under root for ten minutes. Desktop mode
+/// prints only the link. Adding mode permits only a new organization.
 /// Return startup, storage or networking errors. No browser is opened automatically.
-pub(crate) async fn connect(root: PathBuf, org: Option<String>, desktop: bool) -> Result<()> {
-    let (url, session) = begin(root, org, desktop, false).await?;
+pub(crate) async fn connect(
+    root: PathBuf,
+    org: Option<String>,
+    desktop: bool,
+    adding: bool,
+) -> Result<()> {
+    let _writer = crate::organizations::writer(&root)?;
+    ensure!(!adding || org.is_some(), "Choose a new organization.");
+    let (url, session) = begin(root, org, desktop, adding).await?;
     let intro = if desktop {
         ""
     } else {

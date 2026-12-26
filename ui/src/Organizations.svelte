@@ -1,7 +1,8 @@
 <script lang="ts">
   import {ArrowUpRight, Plus, X} from '@lucide/svelte'
 
-  let {projects, desktop, online, connect, choose}:{
+  let {projects, desktop, online, connect, choose, compose}:{
+    compose:boolean
     projects:string[]
     desktop:boolean
     online:boolean
@@ -13,6 +14,17 @@
   let waiting=$state('')
   let link=$state('')
   let busy=$state(false)
+  let copied=$state(false)
+  const command=$derived('sh compose-app.sh '+waiting)
+  async function copyCommand(){
+    try{
+      await navigator.clipboard.writeText(command)
+      copied=true
+      error=''
+    }catch{
+      error='Select the command above and copy it manually.'
+    }
+  }
   let error=$state('')
   const added=$derived(waiting ? projects.find(name=>name.split('/')[0].toLowerCase()===waiting.toLowerCase()) : undefined)
 
@@ -20,6 +32,16 @@
     const name=org.trim()
     if(!/^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i.test(name)){
       error='Use the organization name only, without a link.'
+      return
+    }
+    if(compose){
+      error=''
+      copied=false
+      if(projects.some(project=>project.split('/')[0].toLowerCase()===name.toLowerCase())){
+        error='Already connected. Use Find projects under Manage projects.'
+        return
+      }
+      waiting=name
       return
     }
     busy=true;error='';link=''
@@ -41,19 +63,24 @@
         <button class="close" aria-label="Close organization setup" onclick={()=>expanded=false}><X size={18}/></button>
       </div>
       {#if added}
-        <p>Your projects are ready. Automatic checks start off.</p>
+        <p>Your projects are ready. Automatic checks start off.{#if compose} Choose a project and allow a computer before running checks.{/if}</p>
         <button onclick={()=>choose(added!)}>View {added}</button>
       {:else}
-        <p>Choose trusted private projects to share with this manager. Everyone using this dashboard can run checks for them on the connected computers.</p>
+        <p>Choose trusted private projects to share with this manager. Everyone using this dashboard can manage access and run checks.</p>
         <form onsubmit={e=>{e.preventDefault();start()}}>
-          <label>Organization name<input bind:value={org} disabled={busy} placeholder="example" maxlength="39" autocomplete="off" /></label>
-          <button disabled={busy||!online||!org.trim()}>{desktop?'Open default browser':'Prepare private link'}</button>
+          <label>Organization name<input bind:value={org} oninput={()=>{if(compose){waiting='';error='';copied=false}}} disabled={busy} placeholder="example" maxlength="39" autocomplete="off" /></label>
+          <button disabled={busy||!online||!org.trim()}>{compose?'Show setup command':desktop?'Open default browser':'Prepare private link'}</button>
         </form>
-        {#if link}
+        {#if compose && waiting}
+          <p>On the computer running Docker, open a terminal in your GitterUp folder. Run this command and open the private link it prints within ten minutes. Current builds can continue.</p>
+          <code>{command}</code>
+          <button onclick={copyCommand}>{copied?'Copied':'Copy command'}</button>
+          <p>After setup, your projects will appear here.</p>
+        {:else if link}
           <a href={link} target="_blank" rel="noopener noreferrer">Continue setup for {waiting} <ArrowUpRight size={16}/></a>
         {/if}
         {#if error}<p role="alert">{error}</p>
-        {:else if waiting}<p>Finish setup on this computer within ten minutes. Your projects will appear here.</p>{/if}
+        {:else if waiting && !compose}<p>Finish setup on this computer within ten minutes. Your projects will appear here.</p>{/if}
       {/if}
     </div>
   {/if}
@@ -69,5 +96,6 @@
   button{font-size:14px;padding:10px 14px;margin:0;box-shadow:none;border-radius:10px;overflow-wrap:anywhere}
   .add,.close{background:transparent;color:#365646;width:auto;padding:5px 0;flex:none}
   .add:hover,.close:hover{color:#14241b;text-decoration:underline}
+  code{display:block;background:#f2f5f1;padding:12px;border-radius:8px;user-select:all;margin:10px 0}
   [role=alert]{color:#a2360b}
 </style>

@@ -67,6 +67,9 @@ enum Action {
     Agent,
     /// Connect a private GitHub App to the manager.
     Connect {
+        /// Register a new organization in the Compose setup service without replacing any account.
+        #[arg(long, requires = "org", conflicts_with = "desktop")]
+        add: bool,
         #[arg(long)]
         org: Option<String>,
         #[arg(long)]
@@ -1126,6 +1129,13 @@ async fn main() -> Result<()> {
     if matches!(opts.command, Action::Preflight { prepare: false }) {
         return preflight::run(&root, false).await;
     }
+    if let Action::Connect { org, add: true, .. } = opts.command {
+        ensure!(
+            connection::compose_storage(),
+            "Use the Compose setup service to add an organization."
+        );
+        return setup::connect(root, org, false, true).await;
+    }
     let status = matches!(opts.command, Action::Status { .. });
     let lock = std::fs::OpenOptions::new()
         .read(true)
@@ -1144,8 +1154,8 @@ async fn main() -> Result<()> {
         Action::Agent => return link::agent(&root, &opts.image).await,
         _ => (),
     }
-    if let Action::Connect { org, desktop } = opts.command {
-        return setup::connect(root, org, desktop).await;
+    if let Action::Connect { org, desktop, .. } = opts.command {
+        return setup::connect(root, org, desktop, false).await;
     }
     let published = if matches!(
         opts.command,

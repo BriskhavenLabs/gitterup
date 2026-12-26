@@ -26,7 +26,11 @@ docker compose exec -T manager cat /data/dashboard.url
 
 For an existing account, open **Manage projects** → **Find projects**. Select a trusted private project and choose **Connect project**. The dashboard verifies access and the machine check. Allow a paired computer separately before running anything. This works while the manager stays online.
 
-To replace the selection or add another organization, turn off automatic checks, wait for cleanup, run `docker compose stop manager` and repeat the setup command with the account you want to change. Review all projects you want to keep for that account. If you cancel, run `docker compose start manager` to resume an existing installation. A first installation needs a completed selection.
+To add another organization while builds continue, choose **Add organization**, enter the name and choose **Show setup command**. Run the command in the same folder and Compose project as the running manager. For example, use `sh compose-app.sh example`. The setup service accepts only a new organization. Existing selections, workers and active jobs stay in place. Finish setup within ten minutes. Other GitHub connection changes must wait until setup finishes. A new project starts without an assigned worker.
+
+If the selection was saved but the dashboard did not update, run `docker compose exec -T manager gitterup --data /data repos load-organization example` with the same organization name. This reads saved selections without registering an app again. Older installations need an upgrade before they can add organizations while running.
+
+To replace the selection for an existing account, turn off automatic checks, wait for cleanup, run `docker compose stop manager` and repeat the setup command with the account you want to change. Review all projects you want to keep for that account. If you cancel, run `docker compose start manager` to resume an existing installation. A first installation needs a completed selection.
 
 ## Use an existing developer token
 

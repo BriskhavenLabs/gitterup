@@ -7,6 +7,8 @@ use std::{path::Path, time::Duration};
 pub(crate) enum Action {
     /// List connected projects.
     List,
+    /// Load a saved organization into the running Compose manager.
+    LoadOrganization { name: String },
     /// Read existing workflows on the default branch. No builds or edits.
     Inspect,
     /// Preview migration without changing files. Export a patch only for an exact revision.
@@ -30,6 +32,24 @@ pub(crate) enum Direction {
 pub(crate) async fn run(root: &Path, selected: Option<&str>, action: Action) -> Result<()> {
     let session = Session::open(root)?;
     let state = session.read(selected).await?;
+    if let Action::LoadOrganization { name } = action {
+        ensure!(
+            crate::organizations::valid(&name),
+            "Enter just the GitHub organization name."
+        );
+        let response = session
+            .request(reqwest::Method::POST, &format!("organizations/{name}/load"))
+            .query(&[("project", &state.project)])
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await?;
+        ensure!(
+            response.status() == reqwest::StatusCode::NO_CONTENT,
+            "Could not load the organization. Check setup and the manager version."
+        );
+        println!("Organization connected. Review project permissions in the dashboard.");
+        return Ok(());
+    }
     if matches!(action, Action::List) {
         for name in state.projects {
             println!("{}", text(&name))

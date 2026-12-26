@@ -117,6 +117,7 @@ impl Account {
 
     fn save(&self, app: &App, next: &Selection) -> Result<()> {
         let root = app.connections.as_ref().context("Missing connection")?;
+        let _writer = organizations::writer(root)?;
         ensure!(
             serde_json::to_value(Selection::load(&self.dir)?)?
                 == serde_json::to_value(&self.selected)?,

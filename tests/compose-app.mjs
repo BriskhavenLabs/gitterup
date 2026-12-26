@@ -1,7 +1,7 @@
 // Test the built image with fictional credentials on an internal Docker network.
 // Run from the checkout with node tests/compose-app.mjs after building the manager.
 import assert from 'node:assert/strict'
-import {execFileSync} from 'node:child_process'
+import {execFileSync,spawn} from 'node:child_process'
 import {generateKeyPairSync, verify, randomUUID} from 'node:crypto'
 import {mkdirSync,existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
 import {request} from 'node:http'
@@ -16,6 +16,7 @@ const repository = {id:42,full_name:project,private:true,archived:false,fork:fal
 // The throwaway app key exists only in the test service and the setup volume.
 function fixture(){
   const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048})
+  const second=generateKeyPairSync('rsa',{modulusLength:2048})
   const pem=privateKey.export({type:'pkcs8',format:'pem'})
   const server=createServer({key:readFileSync('/test/server.key'),cert:readFileSync('/test/server.crt')},async(req,res)=>{
     const json=value=>res.end(JSON.stringify(value))
@@ -25,10 +26,27 @@ function fixture(){
     if(path==='/app-manifests/example/conversions' && req.method==='POST'){
       return json({id:11,slug:'example-app',owner:{login:'example'},pem})
     }
+    if(path==='/app-manifests/second/conversions' && req.method==='POST'){
+      return json({id:12,slug:'second-app',owner:{login:'second'},pem:second.privateKey.export({type:'pkcs8',format:'pem'})})
+    }
     if(path.startsWith('/app/')){
       const [header,payload,signature]=token.split('.')
-      assert.ok(verify('RSA-SHA256',Buffer.from(header+'.'+payload),publicKey,Buffer.from(signature,'base64url')))
-      assert.equal(JSON.parse(Buffer.from(payload,'base64url')).iss,'11')
+      const issuer=JSON.parse(Buffer.from(payload,'base64url')).iss
+      assert.ok(verify('RSA-SHA256',Buffer.from(header+'.'+payload),issuer==='12'?second.publicKey:publicKey,Buffer.from(signature,'base64url')))
+      if(issuer==='12'){
+        if(path==='/app/installations?per_page=100&page=1')return json([{id:8,account:{login:'second'},suspended_at:null}])
+        assert.equal(path,'/app/installations/8/access_tokens')
+        let body=''
+        for await(const part of req)body+=part
+        const scope=JSON.parse(body)
+        if(scope.repository_ids){
+          assert.deepEqual(scope.repository_ids,[44])
+          return json({token:'second-only'})
+        }
+        assert.deepEqual(scope,{permissions:{metadata:'read'}})
+        return json({token:'second-list'})
+      }
+      assert.equal(issuer,'11')
       if(path==='/app/installations?per_page=100&page=1'){
         if(mode==='missing')return json([])
         if(mode==='limit')return res.writeHead(429).end('private test response')
@@ -55,6 +73,7 @@ function fixture(){
       return json({token:'list-only'})
     }
     if(path.startsWith('/installation/repositories?')){
+      if(token==='second-list')return json({total_count:1,repositories:[{...repository,id:44,full_name:'second/site'}]})
       assert.equal(token,'list-only')
       if(mode==='empty')return json({total_count:1,repositories:[{...repository,archived:true}]})
       if(path.endsWith('&page=1')){
@@ -68,9 +87,11 @@ function fixture(){
       return json({total_count:101,repositories:[{...repository,id:mode==='duplicate'?42:43,full_name:'example/other'}]})
     }
     const other=path.startsWith('/repos/example/other')
-    assert.equal(token,other?'other-only':'selected-only')
+    const another=path.startsWith('/repos/second/site')
+    assert.equal(token,another?'second-only':other?'other-only':'selected-only')
     assert.equal(req.method,'GET')
-    const base=other?'/repos/example/other':'/repos/'+project
+    const base=another?'/repos/second/site':other?'/repos/example/other':'/repos/'+project
+    if(path===base && another)return json({...repository,id:44,full_name:'second/site'})
     if(path===base)return json(other?{...repository,id:43,full_name:'example/other'}:repository)
     if(path===base+'/git/trees/revision')return json({truncated:false,tree:[{path:'.gitterup',type:'tree',sha:'a'.repeat(40)}]})
     if(path===base+'/git/trees/'+'a'.repeat(40))return json({truncated:false,tree:[{path:'check.sh',type:'blob',mode:'100644',size:42}]})
@@ -90,7 +111,7 @@ function fixture(){
 }
 
 // Act like the browser through the internal network without publishing ports.
-async function visit(service){
+async function visit(service,setupHost="setup"){
   const url=new URL(readFileSync(0,'utf8').trim())
   const adding=service==='add' || service==='added'
   function call(path,fields,origin=url.origin){
@@ -98,7 +119,7 @@ async function visit(service){
       const headers={host:url.host,origin,'content-type':'application/x-www-form-urlencoded'}
       if(url.hash)headers['x-gitterup']=url.hash.slice(1)
       if(typeof fields==='string')headers['content-type']='application/json'
-      const req=request({hostname:adding?'manager':service==='register'?'setup':service,port:url.port,path,headers,method:fields?'POST':'GET'},res=>{
+      const req=request({hostname:adding||service==='both'?'manager':service==='register'||service==='second'?setupHost:service,port:url.port,path,headers,method:fields?'POST':'GET'},res=>{
         let body=''
         res.on('data',chunk=>body+=chunk)
         res.on('end',()=>resolve({code:res.statusCode,body}))
@@ -106,6 +127,31 @@ async function visit(service){
       req.on('error',reject)
       req.end(fields?.toString())
     })
+  }
+  if(service==='second'){
+    const page=await call(url.pathname)
+    assert.ok(page.body.includes('/organizations/second/settings/apps/new'))
+    const state=page.body.match(/new\?state=(\w+)/)[1]
+    assert.equal((await call('/callback?state='+state+'&code=second')).code,303)
+    const list=await call(url.pathname+'/projects',new URLSearchParams())
+    assert.ok(list.body.includes('8:44:second/site')&&!list.body.includes('example/site'))
+    const fields=new URLSearchParams({project:'8:44:second/site'})
+    const endpoint=url.pathname+'/choose'
+    assert.ok((await call(endpoint,fields)).body.includes('Connect these projects?'))
+    fields.set('confirm','yes')
+    assert.ok((await call(endpoint,fields)).body.includes('Organization connected'))
+    return
+  }
+  if(service==='both'){
+    for(const name of [project,'second/site']){
+      const state=JSON.parse((await call('/api/status?project='+name)).body)
+      assert.deepEqual(state.projects,['example/other',project,'second/site'])
+      assert.deepEqual(state.allowed,{local:false,worker:null})
+      assert.equal(state.project,name)
+      assert.ok(!state.watch&&!state.waiting&&!state.jobs.length)
+      assert.equal(JSON.parse((await call('/api/project-setup?project='+name)).body).state,'ready')
+    }
+    return
   }
   if(adding){
     if(service==='add'){
@@ -320,7 +366,45 @@ volumes:
     probe('manager',restored)
     probe('add',restored)
     compose(['restart','-t','1','manager'])
-    probe('added',await link(args,restored))
+    const before=await link(args,restored)
+    probe('added',before)
+    const cli=(...commands)=>compose(['exec','-T','manager','gitterup','--data','/data',...commands])
+    const loadOrg=name=>cli('repos','load-organization',name)
+    assert.throws(()=>loadOrg('missing'))
+    assert.throws(()=>loadOrg('../invalid'))
+    assert.throws(()=>compose(['run','--rm','-T','--no-deps','setup','--add','--org','Example']))
+    assert.throws(()=>compose(['run','--rm','-T','--no-deps','setup','--org','second']))
+    // Exercise the exact operator command against the isolated, restored stack.
+    const config=compose(['--profile','setup','config'])
+    writeFileSync(join(dir,'compose.app.yaml'),config)
+    writeFileSync(join(dir,'compose-app.sh'),readFileSync(process.cwd()+'/compose-app.sh'))
+    const setup=spawn('sh',['compose-app.sh','second'],{cwd:dir,
+      env:{...process.env,COMPOSE_PROJECT_NAME:name},stdio:['ignore','pipe','ignore'],timeout:60000})
+    const finished=new Promise(resolve=>setup.once('exit',resolve))
+    let output=''
+    setup.stdout.on('data',chunk=>output+=chunk)
+    try{
+      for(let i=0;i<100&&!output.includes('127.0.0.1:5785/')&&setup.exitCode===null;i++)await wait(150)
+      const setupLink=output.match(/http:\/\/127\.0\.0\.1:5785\/[^\s]+/)?.[0]
+      assert.ok(setupLink,'Organization setup link missing')
+      const container=run('docker',['ps','-q','--filter','label=com.docker.compose.project='+name,
+        '--filter','label=com.docker.compose.service=setup']).trim()
+      const host=run('docker',['inspect','--format','{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}',container]).trim()
+      assert.throws(()=>loadOrg('example'))
+      probe('added',before)
+      compose(['exec','-T','fixture','node','/trial.mjs','second',host],setupLink)
+      assert.equal(await finished,0)
+      assert.ok(output.includes('Organization connected'))
+    }finally{
+      if(setup.exitCode===null)setup.kill()
+    }
+    loadOrg('Second')
+    assert.ok(compose(args).trim()===before,'Unexpected manager restart')
+    probe('both',before)
+    compose(['exec','-T','manager','sh','-ec','test ! -w /keys/12.pem && ! cmp -s /keys/11.pem /keys/12.pem && ! grep -r -q "PRIVATE KEY" /data'])
+    compose(['restart','-t','1','manager'])
+    probe('both',await link(args,before))
+    console.log('Two separate signing keys, live organization addition, locked setup and restart passed.')
     console.log('A second project joined without restart and retained its separate permissions after restart.')
     console.log('Restored the selection and signing key on two fresh volumes.')
   }finally{
@@ -338,5 +422,5 @@ volumes:
 }
 
 if(process.argv[2]==='fixture')fixture()
-else if(process.argv[2])await visit(process.argv[2])
+else if(process.argv[2])await visit(process.argv[2],process.argv[3])
 else await trial()
