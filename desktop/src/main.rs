@@ -1,4 +1,5 @@
 //! Open the existing dashboard, or guide the owner through a first installation.
+mod login;
 mod update;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -556,9 +557,14 @@ async fn first_run(
 fn main() {
     tauri::Builder::default()
         .manage(Shared::default())
-        .invoke_handler(tauri::generate_handler![first_run])
+        .invoke_handler(tauri::generate_handler![first_run, login::manage_login])
         .setup(|app| {
             let dir = root()?;
+            login::menu(app.handle())?;
+            if login::stopped(&dir)? {
+                login::window(app.handle())?;
+                return Ok(());
+            }
             let bundle = app.path().resource_dir()?.join("gitterup");
             let update = update::pending(&dir, &bundle).ok().flatten();
             if let Ok(url) = dashboard(&dir)
@@ -627,8 +633,18 @@ mod tests {
         let new = format!("http://{addr}/#{}", "b".repeat(32));
         fs::write(&path, &new).unwrap();
         assert_eq!(replacement(&dir, &first).unwrap().as_str(), new);
+        // Drain the successful probe before dropping the listener. A parallel
+        // child launch can briefly keep a descriptor alive on macOS.
+        drop(socket.accept().unwrap());
         drop(socket);
-        assert!(replacement(&dir, &first).is_none());
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while replacement(&dir, &first).is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "The stopped dashboard is still reachable"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 

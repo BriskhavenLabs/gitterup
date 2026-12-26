@@ -8,7 +8,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-fn target(worker: bool) -> Result<String> {
+/// Return the login service name for the requested worker or manager role. Propagate account lookup errors.
+pub(super) fn target(worker: bool) -> Result<String> {
     let uid = String::from_utf8(Command::new("/usr/bin/id").arg("-u").output()?.stdout)?;
     Ok(format!(
         "gui/{}/{}",
@@ -28,7 +29,8 @@ fn running(target: &str) -> Option<u32> {
     text.lines()
         .find_map(|line| line.trim().strip_prefix("pid = ")?.parse().ok())
 }
-fn ready(dir: &Path, worker: bool, target: &str) -> Option<u32> {
+/// Return the process ID if the named login service and the data folder agree on the role and readiness. Return None on errors.
+pub(super) fn ready(dir: &Path, worker: bool, target: &str) -> Option<u32> {
     let pid = running(target)?;
     let role = if worker { "worker" } else { "manager" };
     let marker = fs::read_to_string(dir.join("service.ready")).ok()?;
@@ -38,7 +40,8 @@ fn installed(dir: &Path) -> PathBuf {
     dir.join("bin/gitterup")
 }
 
-fn managed(dir: &Path, worker: bool) -> Result<bool> {
+/// Check whether the supplied folder and role belong to a standard installation. Propagate file and configuration errors.
+pub(super) fn managed(dir: &Path, worker: bool) -> Result<bool> {
     let label = if worker { WORKER } else { LABEL };
     let plist = dirs::home_dir()
         .context("Home folder unavailable")?
@@ -68,8 +71,9 @@ pub(super) fn pending(dir: &Path, source: &Path) -> Result<Option<bool>> {
     Ok(Some(worker))
 }
 
-fn idle(dir: &Path, worker: bool) -> Result<()> {
-    let message = "Let all checks and cleanup finish before updating.";
+/// Reject unfinished work in the given manager or worker folder. Return database and file errors.
+pub(super) fn idle(dir: &Path, worker: bool) -> Result<()> {
+    let message = "Let all checks and cleanup finish before changing this service.";
     ensure!(!dir.join("assigned-guest").try_exists()?, message);
     ensure!(
         !dir.join("disconnecting").try_exists()?,
@@ -104,7 +108,9 @@ fn restart(dir: &Path, worker: bool, target: &str, old: Option<u32>) -> Result<(
     bail!("The background service did not become ready.")
 }
 
-fn replace(dir: &Path, source: &Path, worker: bool, target: &str) -> Result<()> {
+/// Block new assignments and updates for this data folder until the returned
+/// file is dropped. Return an error if another change is already in progress.
+pub(super) fn exclusive(dir: &Path) -> Result<fs::File> {
     let gate = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -113,6 +119,11 @@ fn replace(dir: &Path, source: &Path, worker: bool, target: &str) -> Result<()> 
         .open(dir.join("upgrade.lock"))?;
     gate.try_lock()
         .context("A check or another update is starting. Try again shortly.")?;
+    Ok(gate)
+}
+
+fn replace(dir: &Path, source: &Path, worker: bool, target: &str) -> Result<()> {
+    let _gate = exclusive(dir)?;
     let old = ready(dir, worker, target)
         .context("The current service can’t confirm a safe update. Keep the current version.")?;
     idle(dir, worker)?;

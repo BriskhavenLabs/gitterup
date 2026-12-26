@@ -202,6 +202,22 @@ To use an existing developer connection, start `gitterup serve --desktop --port 
 
 The experimental `worker` command consumes exactly one registration from a trusted management pipe on standard input. It requires its own prepared image and never needs the manager's API credential. The operator must verify the run and registration at the manager after the worker exits. Do not accept registrations from unknown sources.
 
+### Stop starting at login or remove the Mac app
+
+In the Mac application menu beside the Apple menu, choose **Start at Login…**. Read the impact before you confirm. **Cancel** changes nothing. Closing the ordinary dashboard window leaves the background service running.
+
+- **Manager** — stopping it closes the dashboard and stops new assignments for every computer. Leave **Back up check history and scheduling settings** selected for a verified local copy before stopping. The original database stays in place.
+- **Worker** — stopping it takes only that computer offline. The manager keeps running and the pairing stays saved.
+- **Busy Mac** — finish checks, cleanup and image changes before trying again. A custom login service must be managed by the person who installed it.
+
+After you confirm, GitterUp removes its login item and quits. To resume, reopen the app and choose **Start at login**. The same service starts immediately. Previously enabled automatic checks and queued requests can run again. Choose **Stay stopped** to leave it off.
+
+To remove the app, stop it first and move **GitterUp** from Applications to the Trash. Local files, pairing, GitHub authorization, Linux images and Lima stay in place. For permanent removal, disconnect a worker from its manager first and review the GitHub App installation before revoking access. Revoking access affects all projects using that installation.
+
+To find a history backup in Finder, choose **Go → Go to Folder** and enter `~/Library/Application Support/gitterup`. Look in the newest `history-` folder for `jobs.sqlite`. Treat it as private. It contains the manager database with project names, history, pending requests and schedules. It excludes pairing files, credentials stored in Keychain and build images. Use the original database when restarting. Replacing it with an older copy could repeat work.
+
+To test removal without touching the installed services, build the release manager, then run `cargo test --release --locked stop_and_restore_login_services -- --ignored` from `desktop/` during a graphical login. The test creates temporary login items for a combined manager, a dashboard-only manager and a worker. It checks refusal during work, backup, restart, preserved pairing and isolation from the other temporary services.
+
 ### Update a Mac
 
 Open the new app on each Mac. If its background service differs from the installed one, choose **Update this Mac** or **Keep current version**. The updater works with standard login services created by this installer that support the update safety check. It leaves custom launch jobs alone. Builds from before that safety check require a manual upgrade after all work finishes.

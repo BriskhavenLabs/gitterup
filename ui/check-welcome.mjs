@@ -93,6 +93,44 @@ try{
       else await update.getByText('Opening GitterUp').waitFor()
       assert.equal(actions.at(-1),worker?'worker_state':'reopen')
       await update.close()
+
+      const login=await browser.newPage({viewport:{width,height:540}})
+      login.setDefaultTimeout(5000)
+      const events=[]
+      let resume=false
+      await login.exposeFunction('settings',async (command,args)=>{
+        assert.equal(command,'manage_login')
+        events.push(args.action)
+        if(args.action==='inspect')return {worker,resume}
+        assert.equal(args.worker,worker)
+        if(args.action.endsWith('stop'))throw Error('Finish the running check first.')
+      })
+      await login.addInitScript(()=>{window.__TAURI_INTERNALS__={invoke:window.settings}})
+      await login.goto(server.resolvedUrls.local[0]+'?login')
+      await login.getByRole('heading',{name:worker?'Stop this worker?':'Stop this manager?'}).waitFor()
+      assert.deepEqual(events,['inspect'])
+      const choose=name=>login.getByRole('button',{name,exact:true}).click()
+      await choose('Cancel')
+      await login.getByRole('button',{name:'Cancel'}).waitFor()
+      assert.ok(await login.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+      if(!worker){
+        await login.getByText(/only manager/).waitFor()
+        await choose('Back up and stop')
+        await login.getByRole('alert').waitFor()
+        await login.getByRole('checkbox').uncheck()
+      }else assert.equal(await login.getByRole('checkbox').count(),0)
+      await choose('Stop and quit')
+      await login.getByRole('alert').waitFor()
+      await login.waitForFunction(()=>!document.querySelector('.actions button').disabled)
+      assert.deepEqual(events,worker?['inspect','cancel','stop']:['inspect','cancel','backup_stop','stop'])
+      resume=true
+      await login.reload()
+      await login.getByRole('heading',{name:'Start GitterUp again?'}).waitFor()
+      await choose('Stay stopped')
+      await choose('Start at login')
+      await login.waitForFunction(()=>!document.querySelector('.actions button').disabled)
+      assert.deepEqual(events.slice(-3),['inspect','cancel','resume'])
+      await login.close()
     }
   }
   console.log('Welcome, prerequisite retry, account choice and startup consent passed.')
