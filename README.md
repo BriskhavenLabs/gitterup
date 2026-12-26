@@ -12,6 +12,10 @@ The [macOS guest lab](macos/README.md) tests disposable virtual machines on Appl
 
 The [Windows lab experiment](windows/README.md) covers disposable guest testing only. Windows jobs remain unsupported.
 
+### Resume an interrupted setup
+
+If setup stopped before removing its temporary computer, choose **Finish cleanup** on the welcome screen. GitterUp checks the drive again before offering to continue. Cleanup works even below the setup space requirement and leaves saved images in place. From a terminal, use `gitterup preflight --cleanup` with the same data directory and Lima settings as setup. This command never downloads an image. A retry with `gitterup preflight --prepare` also finishes pending cleanup before measuring available space.
+
 ### Install a local preview on an Apple Silicon Mac
 
 If you built the preview below, open the disk image, drag **GitterUp** to **Applications**, eject the disk and open the installed app. If a copy already exists, review [Update a Mac](#update-a-mac) first. The same app can run your first computer or join a second one.

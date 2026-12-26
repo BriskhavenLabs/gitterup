@@ -4,7 +4,7 @@
   import {ArrowUp, ArrowUpRight, Check, LoaderCircle, CircleAlert, Monitor} from '@lucide/svelte'
   import Machine from './Machine.svelte'
 
-  type Report={system:string;cores:number;memory:number;free:number;virtualization:boolean;lima:boolean;template:boolean;issue:string|null}
+  type Report={cleanupPending?:boolean;system:string;cores:number;memory:number;free:number;virtualization:boolean;lima:boolean;template:boolean;issue:string|null}
   type Step='update'|'enroll'|'approval'|'worker'|'joined'|'welcome'|'inspect'|'connect'|'waiting'|'start'
   let disconnecting=$state(false)
   const query=new URLSearchParams(location.search)
@@ -25,12 +25,19 @@
   let timer:number
   const stages=$derived(['This Mac',joining?'Pair':'GitHub','Finish'])
   const index=$derived(['start','worker','joined'].includes(step)?2:['connect','waiting','enroll','approval'].includes(step)?1:0)
-  const title=$derived(step==='update'?'Update this Mac?':step==='enroll'?'Join your manager':step==='approval'?'Check the other Mac':step==='worker'?'Start this worker':step==='joined'?'Worker started':step==='welcome'?'Welcome to GitterUp':step==='inspect'?report?.issue?'One thing to fix':'Prepare this Mac':step==='connect'?'Connect GitHub':step==='waiting'?'Choose your project':'Ready to open')
+  const title=$derived(step==='update'?'Update this Mac?':step==='enroll'?'Join your manager':step==='approval'?'Check the other Mac':step==='worker'?'Start this worker':step==='joined'?'Worker started':step==='welcome'?'Welcome to GitterUp':step==='inspect'?report?.cleanupPending?'Finish interrupted setup':report?.issue?'One thing to fix':'Prepare this Mac':step==='connect'?'Connect GitHub':step==='waiting'?'Choose your project':'Ready to open')
   const send=<T,>(action:string,org:string|null=null)=>invoke<T>('first_run',{action,org})
   function failure(e:unknown){error=String(e);busy=''}
   async function inspect(){
     busy='Checking this Mac';error=''
     try{report=await send<Report>('inspect');step='inspect';busy=''}catch(e){failure(e)}
+  }
+  async function cleanupSetup(){
+    busy='Removing the temporary setup computer';error=''
+    try{
+      await send('cleanup_setup')
+      await inspect()
+    }catch(e){failure(e)}
   }
   async function manageOnly(){
     busy='Checking your installation';error=''
@@ -155,7 +162,15 @@
           <div>{report.memory} GiB memory · {report.free} GiB free</div>
           <div>Virtualization {report.virtualization?'available':'unavailable'}</div>
         </div>
-        {#if report.issue}
+        {#if report.cleanupPending}
+          <p>Setup stopped before it could finish cleanup. Remove the temporary setup computer and check free space again? Your saved images stay in place. This won’t start a download.</p>
+          {#if report.lima}
+            <button disabled={!!busy} onclick={cleanupSetup}>Finish cleanup</button>
+          {:else}
+            <p>Restore Lima so GitterUp can remove the temporary computer.</p>
+            <button disabled={!!busy} onclick={inspect}>Check again</button>
+          {/if}
+        {:else if report.issue}
           <p>{report.issue}</p>
           <button disabled={!!busy} onclick={inspect}>Check again</button>
           {#if !joining}

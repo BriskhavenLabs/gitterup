@@ -53,6 +53,9 @@ enum Action {
     Preflight {
         #[arg(long)]
         prepare: bool,
+        /// Remove only an interrupted setup guest without starting a download.
+        #[arg(long, conflicts_with = "prepare")]
+        cleanup: bool,
     },
     /// Send a new worker identity through a trusted pipe.
     Invite {
@@ -1123,7 +1126,13 @@ async fn main() -> Result<()> {
     if matches!(opts.command, Action::Worker) {
         return machine::one_job(&images::selected(&root, &opts.image)?).await;
     }
-    if matches!(opts.command, Action::Preflight { prepare: false }) {
+    if matches!(
+        opts.command,
+        Action::Preflight {
+            prepare: false,
+            cleanup: false
+        }
+    ) {
         return preflight::run(&root, false).await;
     }
     if let Action::Connect { org, add: true, .. } = opts.command {
@@ -1145,7 +1154,8 @@ async fn main() -> Result<()> {
     }
     match opts.command {
         Action::Init => return preflight::initialize(&root).await,
-        Action::Preflight { prepare } => return preflight::run(&root, prepare).await,
+        Action::Preflight { cleanup: true, .. } => return preflight::cleanup(&root).await,
+        Action::Preflight { prepare, .. } => return preflight::run(&root, prepare).await,
         Action::Invite { listen, name } => return link::invite(&root, listen, name),
         Action::Enroll => return link::pairing::from_input(&root).await,
         Action::Join => return link::join(&root).await,

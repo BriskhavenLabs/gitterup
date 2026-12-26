@@ -435,6 +435,16 @@ impl Setup {
                     json!({"connected":dir.join("project.json").is_file(),"registered":dir.join("app.json").is_file()}),
                 )
             }
+            "cleanup_setup" => {
+                let result = manager(source, dir)
+                    .args(["preflight", "--cleanup"])
+                    .output()?;
+                ensure!(
+                    result.status.success(),
+                    "Could not verify cleanup. Check that Lima is installed and no other setup is running, then retry."
+                );
+                Ok(Value::Null)
+            }
             "prepare" => {
                 self.manager_role = None;
                 let result = manager(source, dir)

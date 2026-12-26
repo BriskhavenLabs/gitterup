@@ -14,9 +14,17 @@ try{
     const page=await browser.newPage({viewport:{width,height:780}})
     page.setDefaultTimeout(6000)
     const calls=[]
+    let interrupted=false
+    let attempts=0
     await page.exposeFunction('desktop',async (name,{action,org})=>{
       assert.equal(name,'first_run')
       calls.push(action)
+      if(action==='cleanup_setup'){
+        if(++attempts===1)throw new Error('Could not verify cleanup')
+        interrupted=false
+        return null
+      }
+      if(action==='inspect'&&interrupted)return {cleanupPending:true,system:'Apple Silicon Mac',cores:8,memory:16,free:2,virtualization:true,template:false,lima:true,issue:'Free more space'}
       if(action==='inspect')return {system:'Apple Silicon Mac',cores:8,memory:16,free:calls.length===1?9:80,virtualization:true,template:false,lima:false,brew:true,issue:calls.length===1?'Free more space':null}
       if(action==='prepare'||action==='manage_only')return {connected:false,registered:false}
       if(action==='connect')assert.equal(org,'example')
@@ -48,6 +56,18 @@ try{
     await button('Start at login and open').click()
     await page.getByRole('status').waitFor()
     assert.deepEqual(calls,['inspect','inspect','prepare','connect','connected','start'])
+    calls.length=0
+    interrupted=true
+    await page.goto(server.resolvedUrls.local[0]+'?welcome&cleanup')
+    await button('Get started').click()
+    await verify('Finish cleanup')
+    assert.equal(await button('Manage other computers only').count(),0)
+    assert.deepEqual(calls,['inspect'])
+    await button('Finish cleanup').click()
+    await page.getByRole('alert').waitFor()
+    await button('Finish cleanup').click()
+    await verify('Prepare this Mac')
+    assert.deepEqual(calls,['inspect','cleanup_setup','cleanup_setup','inspect'])
     for(const fallback of [false,true]){
       calls.length=0
       await page.goto(server.resolvedUrls.local[0]+'?welcome&trial='+Number(fallback))

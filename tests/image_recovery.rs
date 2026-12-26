@@ -129,6 +129,18 @@ esac
     )
     .unwrap();
     fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    let preflight = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_gitterup"))
+            .arg("--data")
+            .arg(&root)
+            .arg("preflight")
+            .args(args)
+            .env("PATH", &root)
+            .env("LAB", &root)
+            .env("LIMA_HOME", &root)
+            .output()
+            .unwrap()
+    };
     let attempt = || {
         let output = Command::new(env!("CARGO_BIN_EXE_gitterup"))
             .arg("--data")
@@ -149,10 +161,33 @@ esac
     let partial = root.join(format!("{stale}.machine"));
     fs::write(&partial, "partial").unwrap();
     fs::write(&marker, stale).unwrap();
+    let inspect = preflight(&[]);
+    assert!(inspect.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&inspect.stdout).unwrap();
+    assert_eq!(report["cleanupPending"], true);
+    assert!(!preflight(&["--cleanup", "--prepare"]).status.success());
+    let lock = fs::File::create_new(root.join("manager.lock")).unwrap();
+    fs2::FileExt::try_lock_exclusive(&lock).unwrap();
+    assert!(!preflight(&["--cleanup"]).status.success());
+    drop(lock);
+    assert!(marker.exists() && partial.exists());
+    fs::write(&marker, "gitterup-base").unwrap();
+    fs::write(&base, "saved").unwrap();
+    assert!(!preflight(&["--cleanup"]).status.success());
+    assert_eq!(fs::read_to_string(&base).unwrap(), "saved");
+    fs::remove_file(&base).unwrap();
+    fs::write(&marker, stale).unwrap();
     fs::write(root.join("busy"), "").unwrap();
+    assert!(!preflight(&["--cleanup"]).status.success());
     assert!(attempt().contains("Could not verify machine removal"));
     assert!(marker.exists() && partial.exists());
     fs::remove_file(root.join("busy")).unwrap();
+    for _ in 0..2 {
+        assert!(preflight(&["--cleanup"]).status.success());
+        assert!(!marker.exists() && !partial.exists() && !root.join("attempts").exists());
+    }
+    fs::write(&partial, "partial").unwrap();
+    fs::write(&marker, stale).unwrap();
     if fs2::available_space(&root).unwrap() >= 24 * 1024 * 1024 * 1024 {
         for _ in 0..2 {
             let error = attempt();

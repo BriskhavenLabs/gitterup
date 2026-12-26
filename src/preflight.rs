@@ -171,9 +171,15 @@ async fn inspect() -> Result<Report> {
 /// Report hardware and prerequisites as JSON. With consent, install missing Lima through
 /// Homebrew and test the build image. Return an error for failed setup or incomplete cleanup.
 pub(crate) async fn run(root: &Path, prepare: bool) -> Result<()> {
+    // An interrupted download can itself be the reason the drive is too full.
+    if prepare {
+        cleanup(root).await?;
+    }
     let report = inspect().await?;
     if !prepare {
-        println!("{}", serde_json::to_string(&report)?);
+        let mut state = serde_json::to_value(&report)?;
+        state["cleanupPending"] = root.join("setup-guest").try_exists()?.into();
+        println!("{state}");
         return Ok(());
     }
     if let Some(reason) = report.issue {
@@ -197,17 +203,32 @@ pub(crate) async fn run(root: &Path, prepare: bool) -> Result<()> {
 /// Initialize a new base image using the installed Lima. The caller holds the
 /// manager lock for root. Return a collision, provisioning or cleanup error.
 pub(crate) async fn initialize(root: &Path) -> Result<()> {
+    cleanup(root).await?;
     prepare_image(root, true).await
+}
+
+/// Finish interrupted setup in the locked data directory. Keep the record if
+/// the name is invalid, removal fails or Lima cannot verify the guest is gone.
+/// Return success when there is no guest left to clean up.
+pub(crate) async fn cleanup(root: &Path) -> Result<()> {
+    let marker = root.join("setup-guest");
+    if !marker.try_exists()? {
+        return Ok(());
+    }
+    ensure!(
+        marker.symlink_metadata()?.is_file(),
+        "Invalid setup record. Check the data directory."
+    );
+    let guest = std::fs::read_to_string(&marker)?;
+    machine::dispose(&guest).await?;
+    std::fs::remove_file(marker)?;
+    Ok(())
 }
 
 // Both installation paths create a disposable staging guest first. Failed
 // downloads must never occupy the base name and prevent the next attempt.
 async fn prepare_image(root: &Path, new_only: bool) -> Result<()> {
     let marker = root.join("setup-guest");
-    if marker.try_exists()? {
-        machine::dispose(&std::fs::read_to_string(&marker)?).await?;
-        std::fs::remove_file(&marker)?;
-    }
     let exists = machine::has_base().await?;
     ensure!(
         !new_only || !exists,
