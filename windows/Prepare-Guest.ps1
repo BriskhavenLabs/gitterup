@@ -167,16 +167,18 @@ if ($LASTEXITCODE -ne 0) {
     throw "Could not grant 'job' permissions on '$RunnerDir': $($icaclsOut -join ' ')"
 }
 
-$runnerVer = (& $listenerExe --version 2>&1 | Select-Object -First 1)
-if ($LASTEXITCODE -ne 0) {
-    throw "Could not verify Runner.Listener.exe version: $runnerVer"
+$verLines = @(& $listenerExe --version 2>&1)
+$runnerVer = ($verLines | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ -ne '' } | Select-Object -First 1)
+if ([string]::IsNullOrWhiteSpace($runnerVer) -or $runnerVer -notmatch '^\d+\.\d+\.\d+') {
+    throw "Could not verify Runner.Listener.exe version: $($verLines -join ' ')"
 }
 Write-Host "GitHub Actions runner $runnerVer ready in $RunnerDir."
 
 # 4. Check Git availability.
 $gitCmd = Get-Command git -ErrorAction SilentlyContinue
 if ($gitCmd) {
-    $gitVer = (& git --version 2>&1 | Select-Object -First 1)
+    $gitLines = @(& git --version 2>&1)
+    $gitVer = ($gitLines | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ -ne '' } | Select-Object -First 1)
     Write-Host "Detected $gitVer."
 } else {
     Write-Warning 'Git was not found on PATH. Install it machine-wide before sealing base.vhdx:'

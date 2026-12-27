@@ -455,9 +455,10 @@ try {
     if (!(Test-Path -LiteralPath $gitExe)) {
         throw "Git executable not found at '$gitExe' after installation."
     }
-    $gitVer = (& $gitExe --version 2>&1 | Select-Object -First 1)
-    if ($LASTEXITCODE -ne 0) {
-        throw "Could not run '$gitExe --version': $gitVer"
+    $gitLines = @(& $gitExe --version 2>&1)
+    $gitVer = ($gitLines | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ -ne '' } | Select-Object -First 1)
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($gitVer)) {
+        throw "Could not run '$gitExe --version': $($gitLines -join ' ')"
     }
     Write-Log "Verified $gitVer."
 
@@ -531,14 +532,14 @@ try {
         while ($true) {
             $state = (Get-VM -Id $vm.Id).State
             if ($state -eq 'Off') {
-                Write-Host ("Provisioning VM shut down cleanly after {0}m {1}s." -f [int]$timer.Elapsed.TotalMinutes, $timer.Elapsed.Seconds)
+                Write-Host ("Provisioning VM shut down cleanly after {0}m {1}s." -f [math]::Floor($timer.Elapsed.TotalMinutes), $timer.Elapsed.Seconds)
                 break
             }
             if ($timer.Elapsed -ge $deadline) {
                 throw "Timed out after $TimeoutMinutes minutes waiting for '$buildVmName' to finish provisioning and shut down."
             }
             if ($timer.Elapsed.TotalSeconds -ge $nextReport) {
-                Write-Host ("  Still provisioning... ({0}m {1}s elapsed, VM state: {2})" -f [int]$timer.Elapsed.TotalMinutes, $timer.Elapsed.Seconds, $state)
+                Write-Host ("  Still provisioning... ({0}m {1}s elapsed, VM state: {2})" -f [math]::Floor($timer.Elapsed.TotalMinutes), $timer.Elapsed.Seconds, $state)
                 $nextReport += 30
             }
             Start-Sleep -Seconds 10
