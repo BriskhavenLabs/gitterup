@@ -294,7 +294,20 @@ fn worker_connection(dir: &Path, target: &str) -> Result<Value> {
     } else {
         false
     };
-    Ok(json!({"connected":connected,"assigned":assigned,"running":running.is_some()}))
+    let activity: Option<Value> = if assigned {
+        fs::read_to_string(dir.join("assigned-activity.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .filter(|v| {
+                v["project"].is_string()
+                    && v["title"].is_string()
+                    && v["stage"].is_string()
+                    && v["started_at"].is_u64()
+            })
+    } else {
+        None
+    };
+    Ok(json!({"connected":connected,"assigned":assigned,"running":running.is_some(),"activity":activity}))
 }
 
 fn forget_worker(dir: &Path) -> Result<()> {

@@ -275,26 +275,41 @@ switch ($Action) {
     'Listen' {
         Assert-ValidGuestName $GuestName
         $cred = Get-GuestCredential $CredentialPath
-        $jitConfig = [Console]::In.ReadLine()
+        # Read piped stdin via raw OpenStandardInput so this works cleanly under
+        # CREATE_NO_WINDOW / windows_subsystem = "windows" with no Win32 console attached.
+        $reader = [System.IO.StreamReader]::new([Console]::OpenStandardInput())
+        try {
+            $jitConfig = $reader.ReadLine()
+        } finally {
+            $reader.Dispose()
+        }
         if ([string]::IsNullOrWhiteSpace($jitConfig)) {
-            throw 'Missing single-use GitHub Actions JIT configuration on standard input.'
+            [Console]::Error.WriteLine("Listen failed for guest '$GuestName': missing JIT configuration on standard input.")
+            exit 1
         }
-        $vm = Get-VM -Name $GuestName -ErrorAction Stop
-        $remoteExit = Invoke-Command -VMId $vm.Id -Credential $cred -ArgumentList $jitConfig -ScriptBlock {
-            param([string]$EncodedJitConfig)
-            $ErrorActionPreference = 'Stop'
-            # Match GitHub-hosted Windows runners so `shell: powershell` steps work without workflow edits.
-            Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned -Force
-            Set-Location -LiteralPath 'C:\actions-runner'
-            $global:LASTEXITCODE = 0
-            & '.\run.cmd' '--jitconfig' $EncodedJitConfig | Out-Null
-            return [int]$LASTEXITCODE
+        try {
+            $vm = Get-VM -Name $GuestName -ErrorAction Stop
+            $remoteExit = Invoke-Command -VMId $vm.Id -Credential $cred -ArgumentList $jitConfig -ErrorAction Stop -ScriptBlock {
+                param([string]$EncodedJitConfig)
+                $ErrorActionPreference = 'Stop'
+                # Match GitHub-hosted Windows runners so `shell: powershell` steps work without workflow edits.
+                Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned -Force
+                Set-Location -LiteralPath 'C:\actions-runner'
+                $global:LASTEXITCODE = 0
+                & '.\run.cmd' '--jitconfig' $EncodedJitConfig | Out-Null
+                return [int]$LASTEXITCODE
+            }
+            if ($null -eq $remoteExit) {
+                [Console]::Error.WriteLine("Listen failed for guest '$GuestName': runner exited without returning an exit code.")
+                exit 1
+            }
+            $exitCode = [int]@($remoteExit)[-1]
+            exit $exitCode
+        } catch {
+            # Surface a clean, secret-free diagnostic on stderr (never print $jitConfig).
+            [Console]::Error.WriteLine("Listen failed for guest '$GuestName': $($_.Exception.Message)")
+            exit 1
         }
-        if ($null -eq $remoteExit) {
-            throw "GitHub Actions runner on '$GuestName' exited without returning an exit code."
-        }
-        $exitCode = [int]@($remoteExit)[-1]
-        exit $exitCode
     }
 
     'Dispose' {

@@ -198,6 +198,67 @@ fn is_file_locked(path: &Path) -> bool {
     matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock))
 }
 
+/// Live build activity written by `gitterup.exe agent` into `assigned-activity.json`.
+#[derive(Clone, Debug)]
+struct WorkerActivity {
+    project: String,
+    title: String,
+    stage: String,
+    started_at: u64,
+}
+
+impl WorkerActivity {
+    fn from_value(v: &Value) -> Option<Self> {
+        Some(Self {
+            project: v["project"].as_str()?.to_owned(),
+            title: v["title"].as_str()?.to_owned(),
+            stage: v["stage"].as_str()?.to_owned(),
+            started_at: v["started_at"].as_u64()?,
+        })
+    }
+
+    fn to_value(&self) -> Value {
+        json!({
+            "project": self.project,
+            "title": self.title,
+            "stage": self.stage,
+            "started_at": self.started_at,
+        })
+    }
+}
+
+fn read_activity(dir: &Path, assigned: bool) -> Option<WorkerActivity> {
+    if !assigned {
+        return None;
+    }
+    let raw = fs::read_to_string(dir.join("assigned-activity.json")).ok()?;
+    let value: Value = serde_json::from_str(&raw).ok()?;
+    WorkerActivity::from_value(&value)
+}
+
+fn format_elapsed(started_at: u64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let secs = now.saturating_sub(started_at);
+    if secs < 60 {
+        format!("{secs}s")
+    } else {
+        format!("{}m {:02}s", secs / 60, secs % 60)
+    }
+}
+
+fn truncate_chars(text: String, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        text
+    } else {
+        let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
 #[derive(Clone, Debug)]
 struct LiveStatus {
     paired: bool,
@@ -208,6 +269,7 @@ struct LiveStatus {
     manager: Option<String>,
     address: Option<String>,
     host_name: String,
+    activity: Option<WorkerActivity>,
 }
 
 impl LiveStatus {
@@ -219,26 +281,17 @@ impl LiveStatus {
                 "GitterUp — Setup needed".into()
             };
         }
-        let peer = self.manager.as_deref().unwrap_or("manager");
-        let state = if self.assigned {
-            "Working"
-        } else if self.connected {
-            "Connected (Idle)"
-        } else if self.running {
-            "Connecting…"
-        } else {
-            "Stopped"
-        };
-        format!("GitterUp — Paired with {peer} · {state}")
-    }
-
-    fn menu_label(&self) -> String {
-        if !self.paired {
-            return if self.base_ready {
-                "Not paired · Open GitterUp to join".into()
-            } else {
-                "Setup needed · Open GitterUp".into()
-            };
+        if self.assigned
+            && let Some(act) = &self.activity
+        {
+            let elapsed = format_elapsed(act.started_at);
+            return truncate_chars(
+                format!(
+                    "GitterUp — {} {} · {} ({elapsed})",
+                    act.stage, act.project, act.title
+                ),
+                120,
+            );
         }
         let peer = self.manager.as_deref().unwrap_or("manager");
         let state = if self.assigned {
@@ -250,7 +303,40 @@ impl LiveStatus {
         } else {
             "Stopped"
         };
-        format!("Paired with {peer} · {state}")
+        truncate_chars(format!("GitterUp — Paired with {peer} · {state}"), 120)
+    }
+
+    fn menu_label(&self) -> String {
+        if !self.paired {
+            return if self.base_ready {
+                "Not paired · Open GitterUp to join".into()
+            } else {
+                "Setup needed · Open GitterUp".into()
+            };
+        }
+        if self.assigned
+            && let Some(act) = &self.activity
+        {
+            let elapsed = format_elapsed(act.started_at);
+            return truncate_chars(
+                format!(
+                    "{}: {} · {} ({elapsed})",
+                    act.stage, act.project, act.title
+                ),
+                96,
+            );
+        }
+        let peer = self.manager.as_deref().unwrap_or("manager");
+        let state = if self.assigned {
+            "Working"
+        } else if self.connected {
+            "Connected (Idle)"
+        } else if self.running {
+            "Connecting…"
+        } else {
+            "Stopped"
+        };
+        truncate_chars(format!("Paired with {peer} · {state}"), 96)
     }
 }
 
@@ -288,6 +374,7 @@ impl WinState {
         let connected = running && is_file_locked(&dir.join("service.ready"));
         let base_ready = base_vhdx_path().is_file() && credential_path().is_file();
         let (manager, address, host_name) = read_pairing_meta(dir);
+        let activity = read_activity(dir, assigned);
         LiveStatus {
             paired,
             running,
@@ -297,6 +384,7 @@ impl WinState {
             manager,
             address,
             host_name,
+            activity,
         }
     }
 
@@ -633,6 +721,7 @@ pub(crate) async fn first_run(
                     "address": st.address,
                     "hostName": st.host_name,
                     "baseReady": st.base_ready,
+                    "activity": st.activity.as_ref().map(WorkerActivity::to_value),
                 }))
             }
             "worker_state" => Ok(Value::Bool(guard.status(&dir).running)),

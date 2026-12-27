@@ -283,6 +283,42 @@ impl Job {
             cleanup_help: None,
         }
     }
+
+    /// Format a display title matching the dashboard Recent Builds feed.
+    fn display_title(&self) -> String {
+        let wf = self
+            .workflow_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let jn = self
+            .job_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match (wf, jn) {
+            (Some(w), Some(j)) if w.eq_ignore_ascii_case(j) => j.to_owned(),
+            (Some(w), Some(j)) => format!("{w} · {j}"),
+            (_, Some(j)) => j.to_owned(),
+            (Some(w), _) => w.to_owned(),
+            (None, None) => match self.scenario {
+                Scenario::Project => "Project check".into(),
+                Scenario::Check => "Machine check".into(),
+                Scenario::Failure => "Failure test".into(),
+                Scenario::Cancellation => "Cancellation test".into(),
+            },
+        }
+    }
+
+    /// Build a non-secret live activity summary for a paired worker's UI and tray tooltip.
+    fn worker_activity(&self, stage: &str) -> link::WorkerActivity {
+        link::WorkerActivity {
+            project: self.project.clone(),
+            title: self.display_title(),
+            stage: stage.to_owned(),
+            started_at: self.started,
+        }
+    }
 }
 
 /// Computers approved for a check. Either pins the paired identity
@@ -728,8 +764,13 @@ impl Manager {
             None => j.manager_build.clone(),
         };
         self.step(j, "preparing")?;
+        let mut last_activity_stage: Option<&'static str> = None;
         let preparing = Instant::now();
         if let Some(worker) = &remote {
+            worker
+                .send_activity(Some(j.worker_activity("Preparing")))
+                .await;
+            last_activity_stage = Some("Preparing");
             worker.request(j.os.prepare(j.arch, j.name.clone())?).await?;
         } else {
             machine::prepare(
@@ -831,6 +872,14 @@ impl Manager {
             }
             if !cancelled && j.runner_id.is_none() {
                 self.step(j, "connecting")?;
+                if let Some(worker) = &remote
+                    && last_activity_stage != Some("Connecting")
+                {
+                    worker
+                        .send_activity(Some(j.worker_activity("Connecting")))
+                        .await;
+                    last_activity_stage = Some("Connecting");
+                }
                 if j.queued_job.is_some() {
                     self.gh.verify_waiting(j).await?;
                 }
@@ -873,14 +922,25 @@ impl Manager {
                     }
                     refreshed = Some(Instant::now());
                 }
-                self.step(
-                    j,
-                    if active_status == "in_progress" {
-                        "running"
+                let next_stage = if active_status == "in_progress" {
+                    "running"
+                } else {
+                    "queued"
+                };
+                if let Some(worker) = &remote {
+                    let display = if next_stage == "running" {
+                        "Running"
                     } else {
-                        "queued"
-                    },
-                )?;
+                        "Connecting"
+                    };
+                    if last_activity_stage != Some(display) {
+                        worker
+                            .send_activity(Some(j.worker_activity(display)))
+                            .await;
+                        last_activity_stage = Some(display);
+                    }
+                }
+                self.step(j, next_stage)?;
             }
             tokio::select! {_=sleep(Duration::from_secs(3))=>{},_=stop.changed()=>{}}
         }
@@ -926,6 +986,14 @@ impl Manager {
         // A failed progress write must never strand a guest or its registration.
         if let Err(e) = self.step(job, "cleaning") {
             eprintln!("Could not save cleanup progress: {e}");
+        }
+        if let Some(id) = job.worker_id
+            && let Ok(worker) = self.paired(id)
+            && let Ok(current) = worker.assignment()
+        {
+            current
+                .send_activity(Some(job.worker_activity("Cleaning up")))
+                .await;
         }
         // The guest and the GitHub registration have separate lifetimes.
         // Keep the slot reserved until both operations have completed.

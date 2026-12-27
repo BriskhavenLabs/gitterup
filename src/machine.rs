@@ -665,10 +665,12 @@ pub(crate) async fn prepare(image: &str, name: &str) -> Result<()> {
 #[cfg(target_os = "windows")]
 /// Start the GitHub Actions single-use runner inside the Windows guest over PowerShell Direct,
 /// piping the JIT configuration via standard input so it is never written to disk.
+/// Inherits stderr so any PowerShell failure is recorded in `worker.log` without logging the JIT config.
 pub(crate) async fn listen(name: &str, credential: String) -> Result<Child> {
     ensure!(valid(name), "Invalid guest");
     let mut child = windows_hyperv::pwsh("Listen", "gitterup-base", Some(name))?
         .stdin(Stdio::piped())
+        .stderr(Stdio::inherit())
         .spawn()?;
     let mut input = child.stdin.take().context("Runner input unavailable")?;
     input.write_all(credential.as_bytes()).await?;

@@ -147,6 +147,16 @@ pub(crate) async fn join(root: &Path) -> Result<()> {
     )
 }
 
+/// Live display summary of the job currently assigned to a paired worker.
+/// Carries only non-secret display metadata (repository, title, stage, start time).
+#[derive(Serialize, Deserialize, PartialEq, Eq, Clone, Debug)]
+pub(crate) struct WorkerActivity {
+    pub(crate) project: String,
+    pub(crate) title: String,
+    pub(crate) stage: String,
+    pub(crate) started_at: u64,
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Command {
     Ping,
@@ -155,6 +165,7 @@ pub(crate) enum Command {
     PrepareWindowsX64(String),
     Start(String, String),
     Dispose(String),
+    Activity(Option<WorkerActivity>),
 }
 #[derive(Serialize, Deserialize, PartialEq)]
 enum Reply {
@@ -255,6 +266,8 @@ pub(crate) struct Capacity {
     pub(crate) os: GuestOs,
     #[serde(default)]
     pub(crate) arch: Architecture,
+    #[serde(default)]
+    pub(crate) activity_supported: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     stopped_guest: Option<String>,
     cores: usize,
@@ -301,12 +314,25 @@ impl Capacity {
     }
 
     // Keep reporting an exited listener until disposal. Exit alone says nothing
-    // about the outcome, which only GitHub can confirm.
-    fn heartbeat(active: Option<&str>, child: Option<&mut tokio::process::Child>) -> Result<Self> {
+    // about the outcome, which only GitHub can confirm. Log a brief secret-free
+    // diagnostic line once if the listener exits with a non-zero status.
+    fn heartbeat(
+        active: Option<&str>,
+        child: Option<&mut tokio::process::Child>,
+        logged_exit: &mut bool,
+    ) -> Result<Self> {
         let mut info = Self::current(active.is_some());
         if let Some(child) = child
-            && child.try_wait()?.is_some()
+            && let Some(status) = child.try_wait()?
         {
+            if !*logged_exit {
+                *logged_exit = true;
+                if !status.success()
+                    && let Some(guest) = active
+                {
+                    eprintln!("Listener exited for guest {guest} with status {status}");
+                }
+            }
             info.stopped_guest = active.map(String::from);
         }
         Ok(info)
@@ -325,6 +351,7 @@ impl Capacity {
             build: crate::software::current(),
             os: GuestOs::native(),
             arch: Architecture::native(),
+            activity_supported: true,
             stopped_guest: None,
             cores: std::thread::available_parallelism()
                 .map(usize::from)
@@ -377,6 +404,7 @@ impl Link {
             capacity: Arc::new(Mutex::new(Some(Capacity {
                 os,
                 arch,
+                activity_supported: false,
                 build: None,
                 stopped_guest: None,
                 cores: 4,
@@ -483,6 +511,24 @@ impl Assignment {
                 .and_then(|info| info.stopped_guest.as_deref())
                 == Some(name)
     }
+    /// Return true when the paired worker advertised support for live `Command::Activity` updates.
+    /// Older workers omit `activity_supported`, keeping wire compatibility intact.
+    pub(crate) fn supports_activity(&self) -> bool {
+        self.capacity
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|info| info.activity_supported)
+    }
+
+    /// Best-effort delivery of live build activity metadata to a paired worker that supports it.
+    /// Never fails a build and never sends `Command::Activity` to older workers.
+    pub(crate) async fn send_activity(&self, activity: Option<WorkerActivity>) {
+        if self.supports_activity() {
+            let _ = self.request(Command::Activity(activity)).await;
+        }
+    }
+
     /// Send one command on this connection. Fail on disconnect or worker rejection.
     pub(crate) async fn request(&self, cmd: Command) -> Result<()> {
         let tx = &self.channel;
@@ -606,7 +652,44 @@ impl Link {
     }
 }
 
+fn activity_file(marker: &Path) -> std::path::PathBuf {
+    marker.with_file_name("assigned-activity.json")
+}
+
+/// Atomically persist or clear the worker's current build activity next to `assigned-guest`.
+fn write_activity(marker: &Path, activity: Option<&WorkerActivity>) -> Result<()> {
+    let path = activity_file(marker);
+    match activity {
+        Some(info) => {
+            let bytes = serde_json::to_vec(info)?;
+            let tmp = marker.with_file_name(format!("assigned-activity-{}.tmp", Uuid::new_v4()));
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut file = opts.open(&tmp)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            drop(file);
+            if std::fs::rename(&tmp, &path).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+                std::fs::write(&path, &bytes)?;
+            }
+        }
+        None => match std::fs::remove_file(&path) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        },
+    }
+    Ok(())
+}
+
 async fn cleanup(marker: &Path) -> Result<()> {
+    let _ = write_activity(marker, None);
     if marker.try_exists()? {
         let name = std::fs::read_to_string(marker)?;
         machine::dispose(&name).await?;
@@ -625,10 +708,15 @@ async fn work(
     let mut connection = None;
     let mut active: Option<String> = None;
     let mut child = None;
+    let mut logged_exit = false;
     loop {
         let cmd: Command = timeout(Duration::from_secs(25), receive(stream)).await??;
         if matches!(cmd, Command::Ping) {
-            let info = Reply::Capacity(Capacity::heartbeat(active.as_deref(), child.as_mut())?);
+            let info = Reply::Capacity(Capacity::heartbeat(
+                active.as_deref(),
+                child.as_mut(),
+                &mut logged_exit,
+            )?);
             timeout(Duration::from_secs(8), send(stream, &info)).await??;
             if connection.is_none()
                 && let Ok(file) = std::fs::File::open(marker.with_file_name("service.ready"))
@@ -641,6 +729,9 @@ async fn work(
         let result: Result<()> = async {
             match cmd {
                 Command::Ping => (),
+                Command::Activity(info) => {
+                    write_activity(marker, info.as_ref())?;
+                }
                 Command::Prepare(_)
                     if GuestOs::native() != GuestOs::Linux
                         || Architecture::native() != Architecture::Arm64 =>
@@ -682,6 +773,7 @@ async fn work(
                         anyhow::bail!("Worker is disconnecting");
                     }
                     active = Some(name.clone());
+                    logged_exit = false;
                     machine::prepare(&image, &name).await?;
                 }
                 Command::Start(name, config) => {
@@ -689,7 +781,14 @@ async fn work(
                         active.as_ref() == Some(&name) && child.is_none(),
                         "No matching assignment"
                     );
-                    child = Some(machine::listen(&name, config).await?);
+                    logged_exit = false;
+                    match machine::listen(&name, config).await {
+                        Ok(proc) => child = Some(proc),
+                        Err(e) => {
+                            eprintln!("Listener failed to start for guest {name}: {e}");
+                            return Err(e);
+                        }
+                    }
                 }
                 Command::Dispose(name) => {
                     ensure!(
@@ -699,6 +798,7 @@ async fn work(
                     drop(child.take());
                     cleanup(marker).await?;
                     active = None;
+                    logged_exit = false;
                 }
             }
             Ok(())
@@ -787,6 +887,8 @@ mod tests {
             serde_json::from_str(r#"{"cores":4,"free_gib":18,"busy":false}"#).unwrap();
         assert_eq!(old.os, GuestOs::Linux);
         assert_eq!(old.arch, Architecture::Arm64);
+        assert!(!old.activity_supported);
+        assert!(Capacity::current(false).activity_supported);
         assert_eq!(serde_json::to_value(old.arch).unwrap(), "ARM64");
         assert!(matches!(
             old.arch.prepare("sample".into()),
@@ -864,6 +966,38 @@ mod tests {
         assert!(task.await.unwrap().is_err());
         fs2::FileExt::try_lock_shared(&file).unwrap();
         drop(file);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn activity_command_persists_and_clears_worker_activity_file() {
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        std::fs::create_dir(&root).unwrap();
+        let marker = root.join("assigned-guest");
+        let activity_path = root.join("assigned-activity.json");
+        let (mut manager, mut worker) = tokio::io::duplex(4096);
+        let task = tokio::spawn(async move { work(&mut worker, "dummy", &marker).await });
+
+        let sample = WorkerActivity {
+            project: "example/app".into(),
+            title: "CI · build".into(),
+            stage: "Running".into(),
+            started_at: 1_700_000_000,
+        };
+        send(&mut manager, &Command::Activity(Some(sample.clone())))
+            .await
+            .unwrap();
+        assert!(receive::<Reply>(&mut manager).await.unwrap() == Reply::Ok);
+        let saved: WorkerActivity =
+            serde_json::from_slice(&std::fs::read(&activity_path).unwrap()).unwrap();
+        assert_eq!(saved, sample);
+
+        send(&mut manager, &Command::Activity(None)).await.unwrap();
+        assert!(receive::<Reply>(&mut manager).await.unwrap() == Reply::Ok);
+        assert!(!activity_path.exists());
+
+        drop(manager);
+        assert!(task.await.unwrap().is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1268,9 +1402,12 @@ mod tests {
         let mut child = tokio::process::Command::new("false").spawn().unwrap();
         child.wait().await.unwrap();
         assert!(!assignment.stopped("first"));
+        let mut logged_exit = false;
         for _ in 0..2 {
-            let info = Capacity::heartbeat(Some("first"), Some(&mut child)).unwrap();
+            let info =
+                Capacity::heartbeat(Some("first"), Some(&mut child), &mut logged_exit).unwrap();
             assert!(info.busy && !info.available());
+            assert!(logged_exit);
             let wire = serde_json::to_vec(&info).unwrap();
             *link.capacity.lock().unwrap() = Some(serde_json::from_slice(&wire).unwrap());
             assert!(assignment.stopped("first"));
@@ -1279,7 +1416,7 @@ mod tests {
         drop(rx);
         assert!(!assignment.stopped("first"));
         assert!(
-            Capacity::heartbeat(None, None)
+            Capacity::heartbeat(None, None, &mut false)
                 .unwrap()
                 .stopped_guest
                 .is_none()

@@ -40,6 +40,12 @@
   let scannedOnce=$state(false)
   let ghOrgs=$state<string[]>([])
   let loadedOrgs=$state(false)
+  type WorkerActivity={
+    project:string
+    title:string
+    stage:string
+    started_at:number
+  }
   type WorkerStatus={
     connected:boolean
     assigned:boolean
@@ -48,10 +54,17 @@
     address?:string|null
     hostName?:string
     baseReady?:boolean
+    activity?:WorkerActivity|null
   }
   let workerStatus=$state<WorkerStatus|null>(null)
+  let nowSec=$state(Math.floor(Date.now()/1000))
+  function formatElapsed(startedAt:number,now:number):string{
+    const secs=Math.max(0,now-startedAt)
+    return secs<60?`${secs}s`:`${Math.floor(secs/60)}m ${String(secs%60).padStart(2,'0')}s`
+  }
   let workerTitle=$derived(
     !workerStatus?'Checking connection'
+    :workerStatus.activity?`${workerStatus.activity.stage} build`
     :workerStatus.assigned?'Working on a build'
     :workerStatus.connected?'Worker connected'
     :workerStatus.running?'Waiting for the manager'
@@ -75,6 +88,12 @@
     }
     pollWorker()
     return ()=>{closed=true;clearTimeout(next);workerStatus=null}
+  })
+  $effect(()=>{
+    if(step!=='joined' || !workerStatus?.activity)return
+    nowSec=Math.floor(Date.now()/1000)
+    const tick=window.setInterval(()=>{nowSec=Math.floor(Date.now()/1000)},1000)
+    return ()=>window.clearInterval(tick)
   })
   let advanced=$state(false)
   let report=$state<Report|null>(null)
@@ -450,11 +469,22 @@
         <button disabled={!!busy} onclick={startWorker}>{isWindows?'Start Windows worker':'Start worker at login'}</button>
       {:else if step==='joined'}
         <div role="status">
+          {#if workerStatus?.activity}
+            <div class="activity-card" aria-label="Current build">
+              <div class="activity-head">
+                <span class="activity-eyebrow">Current build</span>
+                <span class="stage-pill">{workerStatus.activity.stage}</span>
+              </div>
+              <div class="activity-repo">{workerStatus.activity.project}</div>
+              <div class="activity-title">{workerStatus.activity.title}</div>
+              <div class="activity-time">Elapsed · {formatElapsed(workerStatus.activity.started_at, nowSec)}</div>
+            </div>
+          {/if}
           {#if isWindows}
             <div class="specs">
               <div><b>{hostName||name}</b> · Windows · X64</div>
               <div>Paired manager · <b>{workerStatus?.manager||manager||'Configured manager'}</b>{#if workerStatus?.address && workerStatus.address!==workerStatus.manager} ({workerStatus.address}){/if}</div>
-              <div>Status · {workerStatus?.assigned?'Working on a build':workerStatus?.connected?'Connected (Idle)':workerStatus?.running?'Connecting…':'Stopped'}</div>
+              <div>Status · {workerStatus?.activity?`${workerStatus.activity.stage} (${formatElapsed(workerStatus.activity.started_at, nowSec)})`:workerStatus?.assigned?'Working on a build':workerStatus?.connected?'Connected (Idle)':workerStatus?.running?'Connecting…':'Stopped'}</div>
               <div>Base VHDX &amp; credential · {workerStatus?.baseReady===false?'Check C:\\GitterUp':'Ready'}</div>
             </div>
             {#if workerStatus?.running}
@@ -543,6 +573,13 @@
   .welcome .hero{min-height:530px}
   .hint{font-size:14px;margin-top:15px}
   .specs{padding:14px 18px;background:#edeee8;border-radius:14px;margin:18px 0;font-size:15px;line-height:1.8}
+  .activity-card{padding:14px 18px;background:#fff6f2;border:1px solid #f4b79f;border-radius:14px;margin:16px 0}
+  .activity-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px}
+  .activity-eyebrow{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:#b24722}
+  .stage-pill{font-size:12px;font-weight:700;padding:3px 9px;border-radius:999px;background:#fa5927;color:white}
+  .activity-repo{font-size:14px;color:#4f5a53}
+  .activity-title{font-size:17px;font-weight:700;color:#17211b;margin-top:2px}
+  .activity-time{font-size:13px;color:#5c6862;margin-top:6px}
   .quiet{background:none;color:#375245;font-size:14px;padding:6px 0;box-shadow:none;text-decoration:underline}
   .waiting,.alert{display:flex;align-items:center;gap:9px;margin-top:16px;font-size:14px}
   summary{display:block;text-decoration:underline;padding:4px 0}
