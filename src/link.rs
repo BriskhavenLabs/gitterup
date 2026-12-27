@@ -163,6 +163,7 @@ pub(crate) enum Command {
     Prepare(String),
     PrepareX64(String),
     PrepareWindowsX64(String),
+    PrepareMacosArm64(String),
     Start(String, String),
     Dispose(String),
     Activity(Option<WorkerActivity>),
@@ -196,9 +197,11 @@ pub(crate) enum GuestOs {
     #[default]
     Linux,
     Windows,
+    #[serde(rename = "macOS", alias = "Macos", alias = "macos")]
+    Macos,
 }
 impl GuestOs {
-    /// Return the guest operating system built into this binary without I/O.
+    /// Return the primary guest operating system built into this binary without I/O.
     pub(crate) fn native() -> Self {
         if cfg!(target_os = "windows") {
             Self::Windows
@@ -207,23 +210,28 @@ impl GuestOs {
         }
     }
 
-    /// Return the GitHub Actions self-hosted runner OS label (`Linux` or `Windows`).
+    /// Return the GitHub Actions self-hosted runner OS label (`Linux`, `Windows`, or `macOS`).
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Linux => "Linux",
             Self::Windows => "Windows",
+            Self::Macos => "macOS",
         }
     }
 
     /// Encode a guest prepare command for the worker's OS and processor architecture.
-    /// Fails if an unsupported OS/architecture pair (such as Windows ARM64) is requested.
+    /// Fails if an unsupported OS/architecture pair is requested.
     pub(crate) fn prepare(self, arch: Architecture, name: String) -> Result<Command> {
         match (self, arch) {
             (Self::Linux, Architecture::Arm64) => Ok(Command::Prepare(name)),
             (Self::Linux, Architecture::X64) => Ok(Command::PrepareX64(name)),
             (Self::Windows, Architecture::X64) => Ok(Command::PrepareWindowsX64(name)),
+            (Self::Macos, Architecture::Arm64) => Ok(Command::PrepareMacosArm64(name)),
             (Self::Windows, Architecture::Arm64) => {
                 anyhow::bail!("Windows ARM64 workers are not supported yet.")
+            }
+            (Self::Macos, Architecture::X64) => {
+                anyhow::bail!("macOS x64 workers are not supported.")
             }
         }
     }
@@ -264,6 +272,10 @@ pub(crate) struct Capacity {
     build: Option<crate::software::Build>,
     #[serde(default)]
     pub(crate) os: GuestOs,
+    /// All guest operating systems currently prepared on this host (e.g. `[Linux, macOS]`).
+    /// Empty on older workers, which implicitly support `[self.os]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) supported_os: Vec<GuestOs>,
     #[serde(default)]
     pub(crate) arch: Architecture,
     #[serde(default)]
@@ -338,18 +350,44 @@ impl Capacity {
         Ok(info)
     }
 
-    /// Check whether this host's guest OS and processor architecture satisfy a job's request.
-    /// Returns false if the guest OS differs or an explicitly requested architecture differs.
+    /// Return all guest operating systems supported by this host. Older workers
+    /// without `supported_os` fall back to `[self.os]`. No I/O or errors.
+    pub(crate) fn supported_oses(&self) -> Vec<GuestOs> {
+        if self.supported_os.is_empty() {
+            vec![self.os]
+        } else {
+            self.supported_os.clone()
+        }
+    }
+
+    /// Return true when this host can run disposable guests for `os`. No I/O or errors.
+    pub(crate) fn supports_os(&self, os: GuestOs) -> bool {
+        if self.supported_os.is_empty() {
+            self.os == os
+        } else {
+            self.supported_os.contains(&os)
+        }
+    }
+
+    /// Check whether this host's guest OS capabilities and processor architecture
+    /// satisfy a job's request. Returns false if the guest OS is unsupported or
+    /// an explicitly requested architecture differs.
     pub(crate) fn matches(&self, os: GuestOs, arch: Option<Architecture>) -> bool {
-        self.os == os && arch.is_none_or(|wanted| self.arch == wanted)
+        self.supports_os(os) && arch.is_none_or(|wanted| self.arch == wanted)
     }
 
     /// Report capacity for the current host and its supplied busy state.
     /// An unavailable measurement reports zero, preventing automatic placement.
     pub(crate) fn current(busy: bool) -> Self {
+        let os = GuestOs::native();
+        let mut supported_os = vec![os];
+        if crate::machine::has_macos_base_fast() && !supported_os.contains(&GuestOs::Macos) {
+            supported_os.push(GuestOs::Macos);
+        }
         Self {
             build: crate::software::current(),
-            os: GuestOs::native(),
+            os,
+            supported_os,
             arch: Architecture::native(),
             activity_supported: true,
             stopped_guest: None,
@@ -396,13 +434,29 @@ impl Link {
         free_gib: u64,
         busy: bool,
     ) -> Self {
+        Self::reported_platforms(id, online, vec![os], arch, free_gib, busy)
+    }
+
+    /// Simulate a paired host advertising multiple guest operating systems
+    /// (for example, a Mac with both Linux and macOS base images ready).
+    #[cfg(test)]
+    pub(crate) fn reported_platforms(
+        id: Uuid,
+        online: bool,
+        supported_os: Vec<GuestOs>,
+        arch: Architecture,
+        free_gib: u64,
+        busy: bool,
+    ) -> Self {
+        let primary = supported_os.first().copied().unwrap_or_default();
         Self {
             id,
             listener: None,
             name: "Test computer".into(),
             channel: Arc::new(Mutex::new(online.then(|| mpsc::channel(1).0))),
             capacity: Arc::new(Mutex::new(Some(Capacity {
-                os,
+                os: primary,
+                supported_os,
                 arch,
                 activity_supported: false,
                 build: None,
@@ -490,7 +544,7 @@ impl Assignment {
             return Ok(None);
         };
         ensure!(
-            info.os == expected_os && info.arch == expected_arch,
+            info.supports_os(expected_os) && info.arch == expected_arch,
             "The paired computer changed platform. Check the pairing before trying again."
         );
         info.require_available()?;
@@ -554,7 +608,8 @@ impl Link {
             let seconds = match command {
                 Command::Prepare(_)
                 | Command::PrepareX64(_)
-                | Command::PrepareWindowsX64(_) => 240,
+                | Command::PrepareWindowsX64(_)
+                | Command::PrepareMacosArm64(_) => 240,
                 Command::Dispose(_) => 130,
                 _ => 12,
             };
@@ -707,6 +762,7 @@ async fn work(
     // Closing the file (including on a crash) releases it without a disk write.
     let mut connection = None;
     let mut active: Option<String> = None;
+    let mut active_os = GuestOs::native();
     let mut child = None;
     let mut logged_exit = false;
     loop {
@@ -750,17 +806,23 @@ async fn work(
                 {
                     anyhow::bail!("Expected Windows x64")
                 }
+                Command::PrepareMacosArm64(_)
+                    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) =>
+                {
+                    anyhow::bail!("Expected macOS ARM64")
+                }
                 Command::Prepare(name)
                 | Command::PrepareX64(name)
                 | Command::PrepareWindowsX64(name) => {
                     ensure!(active.is_none(), "Already busy");
                     let drain = marker.with_file_name("disconnecting");
                     ensure!(!drain.try_exists()?, "Worker is disconnecting");
+                    let guest_os = GuestOs::native();
                     let image = crate::images::selected(
                         marker.parent().context("Missing worker folder")?,
                         image,
                     )?;
-                    machine::ready(&image).await?;
+                    machine::ready_for(guest_os, &image).await?;
                     machine::available(&name).await?;
                     {
                         let _permit = crate::service_permit(
@@ -773,8 +835,34 @@ async fn work(
                         anyhow::bail!("Worker is disconnecting");
                     }
                     active = Some(name.clone());
+                    active_os = guest_os;
                     logged_exit = false;
-                    machine::prepare(&image, &name).await?;
+                    machine::prepare_for(guest_os, &image, &name).await?;
+                }
+                Command::PrepareMacosArm64(name) => {
+                    ensure!(active.is_none(), "Already busy");
+                    let drain = marker.with_file_name("disconnecting");
+                    ensure!(!drain.try_exists()?, "Worker is disconnecting");
+                    let mac_image = std::env::var("GITTERUP_MACOS_IMAGE")
+                        .ok()
+                        .filter(|v| !v.trim().is_empty())
+                        .unwrap_or_else(|| machine::MACOS_BASE_IMAGE.to_owned());
+                    machine::ready_for(GuestOs::Macos, &mac_image).await?;
+                    machine::available(&name).await?;
+                    {
+                        let _permit = crate::service_permit(
+                            marker.parent().context("Missing worker folder")?,
+                        )?;
+                        create(marker, name.as_bytes())?;
+                    }
+                    if drain.try_exists()? {
+                        std::fs::remove_file(marker)?;
+                        anyhow::bail!("Worker is disconnecting");
+                    }
+                    active = Some(name.clone());
+                    active_os = GuestOs::Macos;
+                    logged_exit = false;
+                    machine::prepare_for(GuestOs::Macos, &mac_image, &name).await?;
                 }
                 Command::Start(name, config) => {
                     ensure!(
@@ -782,7 +870,7 @@ async fn work(
                         "No matching assignment"
                     );
                     logged_exit = false;
-                    match machine::listen(&name, config).await {
+                    match machine::listen_for(active_os, &name, config).await {
                         Ok(proc) => child = Some(proc),
                         Err(e) => {
                             eprintln!("Listener failed to start for guest {name}: {e}");
@@ -798,6 +886,7 @@ async fn work(
                     drop(child.take());
                     cleanup(marker).await?;
                     active = None;
+                    active_os = GuestOs::native();
                     logged_exit = false;
                 }
             }
@@ -914,6 +1003,18 @@ mod tests {
         ));
         assert!(win.matches(GuestOs::Windows, Some(Architecture::X64)));
         assert!(!win.matches(GuestOs::Linux, None));
+        let dual_mac: Capacity = serde_json::from_str(
+            r#"{"os":"Linux","supported_os":["Linux","macOS"],"arch":"ARM64","cores":10,"free_gib":120,"busy":false}"#,
+        )
+        .unwrap();
+        assert!(dual_mac.matches(GuestOs::Linux, Some(Architecture::Arm64)));
+        assert!(dual_mac.matches(GuestOs::Macos, Some(Architecture::Arm64)));
+        assert!(!dual_mac.matches(GuestOs::Windows, Some(Architecture::X64)));
+        assert!(matches!(
+            GuestOs::Macos.prepare(Architecture::Arm64, "sample".into()).unwrap(),
+            Command::PrepareMacosArm64(_)
+        ));
+        assert!(GuestOs::Macos.prepare(Architecture::X64, "sample".into()).is_err());
         assert!(serde_json::from_str::<Architecture>(r#""other""#).is_err());
     }
 

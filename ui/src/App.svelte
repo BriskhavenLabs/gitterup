@@ -121,9 +121,10 @@
   function hostLabel(job:Job):string{
     return job.worker_name || localHostName
   }
-  function platformLabel(cap?:{os?:string;arch?:string}|null):string{
-    if(!cap?.os && !cap?.arch)return ''
-    return [cap.os||'Linux', cap.arch].filter(Boolean).join(' · ')
+  function platformLabel(cap?:{os?:string;supported_os?:string[];arch?:string}|null):string{
+    if(!cap?.os && !cap?.arch && !cap?.supported_os?.length)return ''
+    const oses=cap.supported_os?.length?cap.supported_os:[cap.os||'Linux']
+    return [oses.join(' + '), cap.arch].filter(Boolean).join(' · ')
   }
   function runUrl(job:Job):string{
     const run='https://github.com/'+job.project+'/actions/runs/'+job.run_id

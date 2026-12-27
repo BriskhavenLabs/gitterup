@@ -12,6 +12,142 @@ use tokio::{
 pub(crate) const RUN_GIB: u64 = 15;
 /// Minimum whole GiB available to install a new template.
 pub(crate) const IMAGE_GIB: u64 = 24;
+/// Default local Tart base VM name for Apple Silicon macOS guests.
+pub(crate) const MACOS_BASE_IMAGE: &str = "gitterup-macos-base";
+
+/// Fast filesystem check for whether this host has Tart and `gitterup-macos-base` ready.
+/// Used for synchronous capacity heartbeats and dashboard snapshots without spawning a subprocess.
+pub(crate) fn has_macos_base_fast() -> bool {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        macos_tart::has_base_fast()
+    }
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    {
+        false
+    }
+}
+
+/// Dispatch a readiness check to the backend for the requested guest operating system.
+pub(crate) async fn ready_for(os: crate::link::GuestOs, image: &str) -> Result<()> {
+    match os {
+        crate::link::GuestOs::Linux => {
+            #[cfg(not(target_os = "windows"))]
+            {
+                ready(image).await
+            }
+            #[cfg(target_os = "windows")]
+            {
+                let _ = image;
+                anyhow::bail!("Linux guests are not supported on Windows workers.")
+            }
+        }
+        crate::link::GuestOs::Windows => {
+            #[cfg(target_os = "windows")]
+            {
+                ready(image).await
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let _ = image;
+                anyhow::bail!("Windows guests require a Windows Hyper-V worker.")
+            }
+        }
+        crate::link::GuestOs::Macos => {
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            {
+                macos_tart::ready(image).await
+            }
+            #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+            {
+                let _ = image;
+                anyhow::bail!("macOS ARM64 guests require an Apple Silicon Mac.")
+            }
+        }
+    }
+}
+
+/// Dispatch disposable guest creation to the backend for the requested guest operating system.
+pub(crate) async fn prepare_for(os: crate::link::GuestOs, image: &str, name: &str) -> Result<()> {
+    match os {
+        crate::link::GuestOs::Linux => {
+            #[cfg(not(target_os = "windows"))]
+            {
+                prepare(image, name).await
+            }
+            #[cfg(target_os = "windows")]
+            {
+                let _ = (image, name);
+                anyhow::bail!("Linux guests are not supported on Windows workers.")
+            }
+        }
+        crate::link::GuestOs::Windows => {
+            #[cfg(target_os = "windows")]
+            {
+                prepare(image, name).await
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let _ = (image, name);
+                anyhow::bail!("Windows guests require a Windows Hyper-V worker.")
+            }
+        }
+        crate::link::GuestOs::Macos => {
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            {
+                macos_tart::prepare(image, name).await
+            }
+            #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+            {
+                let _ = (image, name);
+                anyhow::bail!("macOS ARM64 guests require an Apple Silicon Mac.")
+            }
+        }
+    }
+}
+
+/// Dispatch single-use JIT runner launch to the backend for the requested guest operating system.
+pub(crate) async fn listen_for(
+    os: crate::link::GuestOs,
+    name: &str,
+    credential: String,
+) -> Result<Child> {
+    match os {
+        crate::link::GuestOs::Linux => {
+            #[cfg(not(target_os = "windows"))]
+            {
+                listen(name, credential).await
+            }
+            #[cfg(target_os = "windows")]
+            {
+                let _ = (name, credential);
+                anyhow::bail!("Linux guests are not supported on Windows workers.")
+            }
+        }
+        crate::link::GuestOs::Windows => {
+            #[cfg(target_os = "windows")]
+            {
+                listen(name, credential).await
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let _ = (name, credential);
+                anyhow::bail!("Windows guests require a Windows Hyper-V worker.")
+            }
+        }
+        crate::link::GuestOs::Macos => {
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            {
+                macos_tart::listen(name, credential).await
+            }
+            #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+            {
+                let _ = (name, credential);
+                anyhow::bail!("macOS ARM64 guests require an Apple Silicon Mac.")
+            }
+        }
+    }
+}
 
 /// Generate a compact guest name usable on both Lima sockets and Hyper-V VMs. No arguments or errors.
 pub(crate) fn guest_name() -> String {
@@ -60,7 +196,7 @@ pub(crate) fn lima() -> Command {
 #[cfg(not(target_os = "windows"))]
 /// Look up the exact Lima instance name without starting it. Return false
 /// if absent, or an error if inventory fails or times out.
-pub(crate) async fn exists(name: &str) -> Result<bool> {
+async fn lima_exists(name: &str) -> Result<bool> {
     let out = timeout(
         Duration::from_secs(20),
         lima()
@@ -76,9 +212,20 @@ pub(crate) async fn exists(name: &str) -> Result<bool> {
 }
 
 #[cfg(not(target_os = "windows"))]
+/// Look up an exact guest name across Lima (and Tart on macOS) without starting it.
+/// Return false if absent, or an error if inventory fails or times out.
+pub(crate) async fn exists(name: &str) -> Result<bool> {
+    #[cfg(target_os = "macos")]
+    if macos_tart::exists(name).await? {
+        return Ok(true);
+    }
+    lima_exists(name).await
+}
+
+#[cfg(not(target_os = "windows"))]
 /// Report whether the default template exists. Return Lima inspection failures.
 pub(crate) async fn has_base() -> Result<bool> {
-    exists("gitterup-base").await
+    lima_exists("gitterup-base").await
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -121,7 +268,7 @@ pub(crate) async fn ready(image: &str) -> Result<()> {
         "Invalid image name"
     );
     ensure!(
-        exists(image)
+        lima_exists(image)
             .await
             .context("Install Lima to manage build computers")?,
         "The prepared Linux image is missing"
@@ -250,12 +397,16 @@ pub(crate) async fn listen(name: &str, credential: String) -> Result<Child> {
 }
 
 #[cfg(not(target_os = "windows"))]
-/// Delete one owned guest and verify its absence. Refuse all unrelated names.
+/// Delete one owned guest (Tart or Lima) and verify its absence. Refuse all unrelated names.
 pub(crate) async fn dispose(name: &str) -> Result<()> {
     ensure!(
         valid(name),
         "Refusing to delete a machine outside this installation"
     );
+    #[cfg(target_os = "macos")]
+    if macos_tart::exists(name).await? {
+        return macos_tart::dispose(name).await;
+    }
     remove_instance(name).await
 }
 
@@ -272,18 +423,299 @@ pub(crate) async fn discard_candidate(name: &str) -> Result<()> {
 
 #[cfg(not(target_os = "windows"))]
 async fn remove_instance(name: &str) -> Result<()> {
-    if exists(name).await? {
+    if lima_exists(name).await? {
         let status = timeout(
             Duration::from_secs(90),
             lima().args(["delete", "--force", name]).status(),
         )
         .await??;
         ensure!(
-            status.success() && !exists(name).await?,
+            status.success() && !lima_exists(name).await?,
             "Could not verify machine removal"
         );
     }
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+mod macos_tart {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// Locate the `tart` executable from `GITTERUP_TART`, GitterUp's tools bundle,
+    /// standard Homebrew/local paths, or `PATH`. Returns `None` if Tart is not installed.
+    pub(super) fn tart_binary() -> Option<PathBuf> {
+        if let Some(path) = std::env::var_os("GITTERUP_TART").filter(|v| !v.is_empty()) {
+            let p = PathBuf::from(path);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        if let Some(home) = dirs::home_dir() {
+            let bundled = home.join(
+                "Library/Application Support/gitterup/tools/tart.app/Contents/MacOS/tart",
+            );
+            if bundled.is_file() {
+                return Some(bundled);
+            }
+        }
+        for candidate in ["/opt/homebrew/bin/tart", "/usr/local/bin/tart"] {
+            let p = PathBuf::from(candidate);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        if let Some(paths) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&paths) {
+                let candidate = dir.join("tart");
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
+    }
+
+    fn tart_home() -> Option<PathBuf> {
+        if let Some(dir) = std::env::var_os("TART_HOME").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(dir));
+        }
+        dirs::home_dir().map(|h| h.join(".tart"))
+    }
+
+    /// Fast filesystem check for whether Tart and `gitterup-macos-base` exist locally.
+    pub(super) fn has_base_fast() -> bool {
+        if tart_binary().is_none() {
+            return false;
+        }
+        let image = std::env::var("GITTERUP_MACOS_IMAGE")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| MACOS_BASE_IMAGE.to_owned());
+        tart_home().is_some_and(|home| home.join("vms").join(image).join("config.json").is_file())
+    }
+
+    fn tart() -> Result<Command> {
+        let bin = tart_binary().context("Install Tart to manage macOS build computers")?;
+        let mut cmd = Command::new(bin);
+        cmd.kill_on_drop(true)
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        Ok(cmd)
+    }
+
+    async fn list_local() -> Result<Vec<String>> {
+        let out = timeout(
+            Duration::from_secs(20),
+            tart()?
+                .args(["list", "--source", "local", "-q"])
+                .stdout(Stdio::piped())
+                .output(),
+        )
+        .await??;
+        ensure!(out.status.success(), "Could not list local Tart VMs");
+        Ok(String::from_utf8(out.stdout)?
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect())
+    }
+
+    /// Return true if a local Tart VM with this exact name exists. Returns false cleanly if Tart is absent.
+    pub(super) async fn exists(name: &str) -> Result<bool> {
+        if tart_binary().is_none() {
+            return Ok(false);
+        }
+        Ok(list_local().await?.iter().any(|row| row == name))
+    }
+
+    /// Verify Tart, the prepared macOS base VM, and free disk space before cloning a guest.
+    pub(super) async fn ready(image: &str) -> Result<()> {
+        ensure!(
+            !image.is_empty()
+                && !image.starts_with('-')
+                && image
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)),
+            "Invalid macOS image name"
+        );
+        ensure!(
+            tart_binary().is_some(),
+            "Install Tart to manage macOS build computers"
+        );
+        ensure!(
+            exists(image).await?,
+            "The prepared macOS image ({image}) is missing. Run macos/prepare-base.sh first."
+        );
+        let free = free_gib()?;
+        ensure!(
+            free >= RUN_GIB,
+            "Free at least 15 GiB on the build drive before starting. Currently {free} GiB free."
+        );
+        Ok(())
+    }
+
+    fn host_memory_mb() -> u64 {
+        std::process::Command::new("/usr/sbin/sysctl")
+            .args(["-n", "hw.memsize"])
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .and_then(|out| String::from_utf8(out.stdout).ok())
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .map(|bytes| bytes / (1024 * 1024))
+            .unwrap_or(16384)
+    }
+
+    /// Clone the sealed macOS base VM via APFS CoW, size CPU/RAM safely for the host,
+    /// start it headlessly, and wait up to 90s for Tart Guest Agent + runner readiness.
+    pub(super) async fn prepare(image: &str, name: &str) -> Result<()> {
+        ensure!(
+            valid(name) && !super::exists(name).await?,
+            "Machine name unavailable"
+        );
+        let cloned = timeout(
+            Duration::from_secs(60),
+            tart()?.args(["clone", image, name]).status(),
+        )
+        .await??;
+        ensure!(cloned.success(), "Could not clone the macOS base VM");
+
+        let boot_result: Result<()> = async {
+            let host_cpus = std::thread::available_parallelism()
+                .map(usize::from)
+                .unwrap_or(4);
+            let vm_cpus = (host_cpus / 2).clamp(2, 4);
+            let vm_mem_mb = (host_memory_mb() / 2).clamp(4096, 8192);
+            let sized = timeout(
+                Duration::from_secs(20),
+                tart()?
+                    .args([
+                        "set",
+                        name,
+                        "--cpu",
+                        &vm_cpus.to_string(),
+                        "--memory",
+                        &vm_mem_mb.to_string(),
+                    ])
+                    .status(),
+            )
+            .await??;
+            ensure!(sized.success(), "Could not configure macOS guest resources");
+
+            let bin = tart_binary().context("Tart binary unavailable")?;
+            let mut run_cmd = Command::new(bin);
+            run_cmd
+                .kill_on_drop(false)
+                .env_remove("GH_TOKEN")
+                .env_remove("GITHUB_TOKEN")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .args(["run", "--no-graphics", "--no-audio", name]);
+            let mut vm_proc = run_cmd
+                .spawn()
+                .context("Could not start the disposable macOS VM")?;
+
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+            let mut ready_ok = false;
+            while tokio::time::Instant::now() < deadline {
+                if let Some(status) = vm_proc.try_wait()? {
+                    anyhow::bail!("Disposable macOS VM exited during boot ({status})");
+                }
+                let probe = timeout(
+                    Duration::from_secs(10),
+                    tart()?
+                        .args([
+                            "exec",
+                            name,
+                            "/bin/sh",
+                            "-lc",
+                            r#"test -x "$HOME/actions-runner/run.sh""#,
+                        ])
+                        .status(),
+                )
+                .await;
+                if matches!(probe, Ok(Ok(s)) if s.success()) {
+                    ready_ok = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            if !ready_ok {
+                let _ = vm_proc.start_kill();
+                let _ = vm_proc.wait().await;
+                anyhow::bail!("Timed out waiting for the disposable macOS VM to boot");
+            }
+            // Reap the detached `tart run` process cleanly once `dispose()` stops the VM.
+            tokio::spawn(async move {
+                let _ = vm_proc.wait().await;
+            });
+            Ok(())
+        }
+        .await;
+
+        if let Err(err) = boot_result {
+            let _ = dispose(name).await;
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    /// Launch the single-use GitHub Actions runner inside the disposable macOS VM over
+    /// `tart exec -i`, passing the JIT config via stdin so it is never written to disk or logged.
+    pub(super) async fn listen(name: &str, credential: String) -> Result<Child> {
+        ensure!(valid(name), "Invalid guest");
+        let mut child = tart()?
+            .args([
+                "exec",
+                "-i",
+                name,
+                "/bin/sh",
+                "-lc",
+                r#"read -r JIT && cd "$HOME/actions-runner" && exec ./run.sh --jitconfig "$JIT""#,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()?;
+        let mut input = child.stdin.take().context("Runner input unavailable")?;
+        input.write_all(credential.as_bytes()).await?;
+        input.write_all(b"\n").await?;
+        input.flush().await?;
+        drop(input);
+        Ok(child)
+    }
+
+    /// Stop and delete one owned Tart macOS guest and verify its absence from `tart list`.
+    pub(super) async fn dispose(name: &str) -> Result<()> {
+        ensure!(
+            valid(name),
+            "Refusing to delete a macOS machine outside this installation"
+        );
+        if !exists(name).await? {
+            return Ok(());
+        }
+        let _ = timeout(
+            Duration::from_secs(40),
+            tart()?.args(["stop", name, "--timeout", "30"]).status(),
+        )
+        .await;
+        let deleted = timeout(
+            Duration::from_secs(60),
+            tart()?.args(["delete", name]).status(),
+        )
+        .await??;
+        ensure!(
+            deleted.success() && !exists(name).await?,
+            "Could not verify macOS machine removal"
+        );
+        Ok(())
+    }
 }
 #[test]
 fn rejects_other_guests() {

@@ -398,7 +398,7 @@ impl Manager {
         w: &Watch,
         os: crate::link::GuestOs,
         arch: Option<crate::link::Architecture>,
-        local_ready: bool,
+        local_os: &[crate::link::GuestOs],
         active: &HashMap<Option<Uuid>, crate::Reservation>,
     ) -> Result<Option<Option<Uuid>>> {
         let occupied = self.occupancy()?;
@@ -439,9 +439,8 @@ impl Manager {
             (w.worker.is_none() || w.either) && !self.manager_only
         };
         if local_allowed
-            && local_ready
             && is_free(None)
-            && crate::link::GuestOs::native() == os
+            && local_os.contains(&os)
             && arch.is_none_or(|wanted| wanted == crate::link::Architecture::native())
         {
             return Ok(Some(None));
@@ -450,7 +449,7 @@ impl Manager {
     }
 
     async fn poll(&self, w: Watch, scan: &mut Scan) -> Result<()> {
-        let (remote, local_ready) = if w.fleet {
+        let (remote, local_os) = if w.fleet {
             let occupied = self.occupancy()?;
             let paused = self.paused()?;
             let is_free = |id: Option<Uuid>| {
@@ -459,23 +458,41 @@ impl Manager {
                 !active.contains_key(&id) && !occupied.contains_key(&key) && !paused.contains(&key)
             };
             let local_allowed = !self.manager_only && self.allowed()?.local;
-            let local_ready = if local_allowed
+            let mut local_os = Vec::new();
+            if local_allowed
                 && is_free(None)
                 && crate::link::Capacity::current(false).available()
             {
-                crate::machine::ready(&self.current_image()?).await.is_ok()
-            } else {
-                false
-            };
+                let native = crate::link::GuestOs::native();
+                if crate::machine::ready_for(native, &self.current_image()?)
+                    .await
+                    .is_ok()
+                {
+                    local_os.push(native);
+                }
+                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                {
+                    let mac_image = std::env::var("GITTERUP_MACOS_IMAGE")
+                        .ok()
+                        .filter(|v| !v.trim().is_empty())
+                        .unwrap_or_else(|| crate::machine::MACOS_BASE_IMAGE.to_owned());
+                    if crate::machine::ready_for(crate::link::GuestOs::Macos, &mac_image)
+                        .await
+                        .is_ok()
+                    {
+                        local_os.push(crate::link::GuestOs::Macos);
+                    }
+                }
+            }
             let any_worker_free = self.computers.workers().into_iter().any(|worker| {
                 is_free(Some(worker.id))
                     && worker.online()
                     && worker.capacity().is_none_or(|c| c.available())
             });
-            if !local_ready && !any_worker_free {
+            if local_os.is_empty() && !any_worker_free {
                 return Ok(());
             }
-            (any_worker_free, local_ready)
+            (any_worker_free, local_os)
         } else {
             if let Err(error) = self.require_allowed(w.either || w.worker.is_none(), w.worker) {
                 return self.report_scan(w.version, Some(&error.to_string()));
@@ -528,7 +545,12 @@ impl Manager {
             } else if !remote && let Err(error) = crate::machine::ready(&self.current_image()?).await {
                 return self.report_scan(w.version, Some(&error.to_string()));
             }
-            (remote, !remote || (w.either && local_ok))
+            let local_os = if !remote || (w.either && local_ok) {
+                crate::link::Capacity::current(false).supported_oses()
+            } else {
+                Vec::new()
+            };
+            (remote, local_os)
         };
         // Only a GitHub request consumes the polling interval. A worker
         // can reconnect seconds after the manager starts.
@@ -561,7 +583,7 @@ impl Manager {
                     }
                     let active = self.active.lock().unwrap();
                     Ok(self
-                        .pick_computer(&w, ticket.os, ticket.arch, local_ready, &active)?
+                        .pick_computer(&w, ticket.os, ticket.arch, &local_os, &active)?
                         .is_some())
                 })
                 .await
@@ -1648,5 +1670,118 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn mixed_fleet_routes_macos_only_to_macos_capable_workers() {
+        use crate::{
+            github::queue::Ticket,
+            link::{Architecture, GuestOs, Link, pairing::Computers},
+        };
+        let mut m = crate::tests::fixture();
+        m.manager_only = true;
+        let linux_only_id = Uuid::new_v4();
+        let dual_mac_id = Uuid::new_v4();
+        let windows_id = Uuid::new_v4();
+        m.computers = Computers::new(Default::default(), None, None);
+        m.computers.add_worker(Link::reported_platform(
+            linux_only_id,
+            true,
+            GuestOs::Linux,
+            Architecture::Arm64,
+            22,
+            false,
+        ));
+        m.computers.add_worker(Link::reported_platforms(
+            dual_mac_id,
+            true,
+            vec![GuestOs::Linux, GuestOs::Macos],
+            Architecture::Arm64,
+            180,
+            false,
+        ));
+        m.computers.add_worker(Link::reported_platform(
+            windows_id,
+            true,
+            GuestOs::Windows,
+            Architecture::X64,
+            400,
+            false,
+        ));
+        let version = Uuid::new_v4();
+        let w = Watch {
+            extras: vec![],
+            either: false,
+            fleet: true,
+            first_pending: false,
+            queue: true,
+            version,
+            repo: 10,
+            branch: "main".into(),
+            worker: Some(linux_only_id),
+            computer: "Shared fleet pool".into(),
+            sha: String::new(),
+            warning: None,
+            review_run: None,
+        };
+        m.write_watch(&w).unwrap();
+
+        let mac_ticket = Ticket {
+            run: 300,
+            job: 301,
+            label: "gitterup".into(),
+            os: GuestOs::Macos,
+            arch: Some(Architecture::Arm64),
+            branch: "main".into(),
+            sha: "mac123".into(),
+            workflow_name: "macOS Check".into(),
+            job_name: "macos".into(),
+        };
+        let (mac_job, _) = m
+            .reserve(
+                Scenario::Project,
+                Target::Fleet,
+                Some((version, "mac123".into(), Some(mac_ticket.clone()))),
+            )
+            .unwrap();
+        assert_eq!(mac_job.worker_id, Some(dual_mac_id));
+        assert_eq!(mac_job.os, GuestOs::Macos);
+        assert_eq!(mac_job.arch, Architecture::Arm64);
+
+        // With the dual-OS Mac busy, another macOS job must NOT fall back to the Linux-only Mac or Windows PC.
+        let mac_ticket_2 = Ticket {
+            job: 302,
+            ..mac_ticket
+        };
+        assert!(
+            m.reserve(
+                Scenario::Project,
+                Target::Fleet,
+                Some((version, "mac123".into(), Some(mac_ticket_2))),
+            )
+            .is_err()
+        );
+
+        // A Linux job still routes cleanly to the free Linux-only Mac while the dual-OS Mac is running macOS.
+        let linux_ticket = Ticket {
+            run: 303,
+            job: 304,
+            label: "gitterup".into(),
+            os: GuestOs::Linux,
+            arch: None,
+            branch: "main".into(),
+            sha: "lin123".into(),
+            workflow_name: "UI Check".into(),
+            job_name: "ui".into(),
+        };
+        let (linux_job, _) = m
+            .reserve(
+                Scenario::Project,
+                Target::Fleet,
+                Some((version, "lin123".into(), Some(linux_ticket))),
+            )
+            .unwrap();
+        assert_eq!(linux_job.worker_id, Some(linux_only_id));
+        assert_eq!(linux_job.os, GuestOs::Linux);
     }
 }

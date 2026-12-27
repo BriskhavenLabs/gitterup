@@ -1,4 +1,4 @@
-//! Read-only workflow inventory for routing compatible Linux and Windows jobs to GitterUp.
+//! Read-only workflow inventory for routing compatible Linux, macOS, and Windows jobs to GitterUp.
 use super::{Github, Scenario, queue, workflow};
 use crate::link::GuestOs;
 use anyhow::{Context, Result, ensure};
@@ -36,6 +36,7 @@ impl RoutableJob {
         match self.os {
             GuestOs::Linux => format!("[self-hosted, Linux, {}]", self.label),
             GuestOs::Windows => format!("[self-hosted, Windows, X64, {}]", self.label),
+            GuestOs::Macos => format!("[self-hosted, macOS, ARM64, {}]", self.label),
         }
     }
 }
@@ -129,11 +130,8 @@ fn classify_job(file: &str, name: &str, job: &Value, exact: bool) -> (Entry, Opt
         entry
             .reasons
             .push("The computer cannot be determined in advance.".into());
-    } else if labels.contains("macos") {
-        unsupported = true;
-        entry
-            .reasons
-            .push("This check needs a different operating system.".into());
+    } else if labels.starts_with("macos-") || labels.contains("macos") {
+        target_os = GuestOs::Macos;
     } else if labels.starts_with("windows-") || labels.contains("windows") {
         target_os = GuestOs::Windows;
     } else if !labels.starts_with("ubuntu-") && !labels.contains("linux") {
@@ -313,9 +311,9 @@ mod tests {
             ("deploy", "Compatible"),
             ("routed", "Compatible"),
             ("windows", "Compatible"),
+            ("mac", "Compatible"),
             ("keys", "Compatible"),
             ("containerized", "Unsupported"),
-            ("mac", "Unsupported"),
             ("call", "Unknown"),
             ("matrix", "Unknown"),
         ] {
@@ -350,6 +348,14 @@ mod tests {
                 .unwrap()
                 .reasons[0]
                 .contains("[self-hosted, Windows, X64, gitterup]")
+        );
+        assert!(
+            entries
+                .iter()
+                .find(|e| e.job == "mac")
+                .unwrap()
+                .reasons[0]
+                .contains("[self-hosted, macOS, ARM64, gitterup]")
         );
         for source in ["invalid: [", "jobs: {}", "jobs: {build: {}, build: {}}"] {
             assert_eq!(inspect("other.yml", source)[0].state, "Unknown")

@@ -11,7 +11,7 @@ export type Summary = {
   last:{result:'passed'|'failed'|'stopped'|'interrupted';worker:string|null}|null
   work:{worker:string|null;stage:string}[]
 }
-type Capacity={os?:string;arch?:string;cores:number;free_gib:number;busy:boolean}
+type Capacity={os?:string;supported_os?:string[];arch?:string;cores:number;free_gib:number;busy:boolean}
 /**
  * Describe the first limit in a computer report. Return an empty string when
  * usable or unknown. Reads only the supplied report and cannot throw.

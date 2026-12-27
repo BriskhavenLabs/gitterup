@@ -567,9 +567,17 @@ impl Manager {
                     .as_ref()
                     .map(|t| (t.os, t.arch))
                     .unwrap_or((link::GuestOs::Linux, None));
-                let local_ready = !self.manager_only
-                    && (!self.serving || link::Capacity::current(false).available());
-                self.pick_computer(&w, os, arch, local_ready, &lock)?
+                let local_os = if !self.manager_only {
+                    let cap = link::Capacity::current(false);
+                    if !self.serving || cap.available() {
+                        cap.supported_oses()
+                    } else {
+                        Vec::new()
+                    }
+                } else {
+                    Vec::new()
+                };
+                self.pick_computer(&w, os, arch, &local_os, &lock)?
                     .context("No matching computer is ready for this job's platform.")?
             }
             Target::Available(primary) if waiting.is_none() => Some(match &revision {
@@ -611,10 +619,21 @@ impl Manager {
             job.worker_name = Some(worker.name.clone());
         }
         if let Some((_, _, Some(ticket))) = &revision {
+            let supports = match (&chosen, &report) {
+                (Some(_), Some(cap)) => cap.matches(ticket.os, ticket.arch),
+                (Some(_), None) => {
+                    ticket.os == link::GuestOs::Linux
+                        && ticket
+                            .arch
+                            .is_none_or(|wanted| wanted == link::Architecture::Arm64)
+                }
+                (None, _) => link::Capacity::current(false).matches(ticket.os, ticket.arch),
+            };
             ensure!(
-                job.os == ticket.os && ticket.arch.is_none_or(|wanted| job.arch == wanted),
+                supports,
                 "The selected computer does not match the job's platform"
             );
+            job.os = ticket.os;
         }
         ensure!(
             !lock.contains_key(&job.worker_id),
@@ -711,8 +730,15 @@ impl Manager {
         mut stop: tokio::sync::watch::Receiver<bool>,
     ) -> Result<()> {
         if j.worker_id.is_none() {
-            let image = self.current_image()?;
-            machine::ready(&image).await?;
+            let image = if j.os == link::GuestOs::Macos {
+                std::env::var("GITTERUP_MACOS_IMAGE")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+                    .unwrap_or_else(|| machine::MACOS_BASE_IMAGE.to_owned())
+            } else {
+                self.current_image()?
+            };
+            machine::ready_for(j.os, &image).await?;
             j.template = Some(image);
         }
         let (branch, sha, repo) = if j.queued_job.is_some() {
@@ -773,7 +799,8 @@ impl Manager {
             last_activity_stage = Some("Preparing");
             worker.request(j.os.prepare(j.arch, j.name.clone())?).await?;
         } else {
-            machine::prepare(
+            machine::prepare_for(
+                j.os,
                 j.template.as_deref().context("Missing worker image")?,
                 &j.name,
             )
@@ -891,7 +918,7 @@ impl Manager {
                         .request(link::Command::Start(j.name.clone(), config))
                         .await?;
                 } else {
-                    listener = Some(machine::listen(&j.name, config).await?);
+                    listener = Some(machine::listen_for(j.os, &j.name, config).await?);
                 }
             }
             let stopped = match (&remote, listener.as_mut()) {

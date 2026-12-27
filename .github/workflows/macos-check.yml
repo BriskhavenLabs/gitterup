@@ -1,0 +1,36 @@
+name: macOS Check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: [self-hosted, macOS, ARM64, gitterup]
+    timeout-minutes: 15
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Verify macOS ARM64 disposable guest
+        run: |
+          set -euo pipefail
+          sw_vers
+          arch="$(uname -m)"
+          if [[ "$arch" != "arm64" ]]; then
+            echo "Expected arm64 architecture, got '$arch'" >&2
+            exit 1
+          fi
+          git --version
+          marker="$HOME/.gitterup-previous-job"
+          if [[ -e "$marker" ]]; then
+            echo "Found leftover marker from a previous job: $marker" >&2
+            exit 1
+          fi
+          printf '%s\n' 'disposable-check' > "$marker"
+          echo "Verified macOS ARM64 disposable guest ($(id -un))."

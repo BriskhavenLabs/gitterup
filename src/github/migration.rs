@@ -242,17 +242,24 @@ jobs:
     runs-on: windows-latest
     steps:
       - run: cargo build --release
+
+  mac-build:
+    name: macOS Build
+    runs-on: macos-latest
+    steps:
+      - run: swift test
 "#;
         let sources = HashMap::from([("deploy.yml".to_owned(), original.to_owned())]);
         let entries = [json!({"type": "file", "name": "deploy.yml"})];
         let review = plan(&entries, &sources, 0);
         assert!(!review.blocked);
-        assert_eq!(review.steps.len(), 3);
+        assert_eq!(review.steps.len(), 4);
         let applied =
             diffy::apply(original, &diffy::Patch::from_str(&review.forward).unwrap()).unwrap();
         assert!(applied.contains("    runs-on: [self-hosted, Linux, gitterup]\n"));
         assert!(applied.contains("    runs-on: [self-hosted, Linux, gitterup-deploy]\n"));
         assert!(applied.contains("    runs-on: [self-hosted, Windows, X64, gitterup]\n"));
+        assert!(applied.contains("    runs-on: [self-hosted, macOS, ARM64, gitterup]\n"));
         assert!(applied.contains("    permissions:\n      id-token: write\n"));
         assert!(applied.contains("    needs: check\n"));
         let reverted =

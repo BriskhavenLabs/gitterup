@@ -59,7 +59,7 @@ fn unassigned(job: &Value) -> bool {
 
 /// Parse the GitterUp runner class, guest OS, and optional architecture requested
 /// by a job's `runs-on` labels. Requires `self-hosted`, exactly one supported OS
-/// (`Linux` or `Windows`), at most one processor architecture (`ARM64` or `X64`),
+/// (`Linux`, `Windows`, or `macOS`), at most one processor architecture (`ARM64` or `X64`),
 /// and either `gitterup` or `gitterup-deploy` (never both). No I/O or errors.
 pub(crate) fn requested_target(
     labels: &[Value],
@@ -69,12 +69,13 @@ pub(crate) fn requested_target(
             .iter()
             .any(|l| l.as_str().is_some_and(|s| s.eq_ignore_ascii_case(wanted)))
     };
-    if !has("self-hosted") || has("macOS") {
+    if !has("self-hosted") {
         return None;
     }
-    let os = match (has("Linux"), has("Windows")) {
-        (true, false) => GuestOs::Linux,
-        (false, true) => GuestOs::Windows,
+    let os = match (has("Linux"), has("Windows"), has("macOS")) {
+        (true, false, false) => GuestOs::Linux,
+        (false, true, false) => GuestOs::Windows,
+        (false, false, true) => GuestOs::Macos,
         _ => return None,
     };
     let arch = match (has("ARM64"), has("X64")) {
@@ -272,17 +273,19 @@ mod tests {
         assert!(!same_repo_run(&fork, 5));
 
         let jobs = json!({
-            "total_count": 5,
+            "total_count": 7,
             "jobs": [
                 {"id": 10, "name": "Check", "run_id": 42, "status": "queued", "runner_id": null, "head_sha": "abc123", "head_branch": "feature/test", "labels": ["self-hosted", "Linux", "gitterup"]},
                 {"id": 11, "name": "Deploy", "run_id": 42, "status": "queued", "runner_id": null, "head_sha": "abc123", "head_branch": "main", "labels": ["self-hosted", "Linux", "ARM64", "gitterup-deploy"]},
                 {"id": 12, "name": "Mixed", "run_id": 42, "status": "queued", "runner_id": null, "head_sha": "abc123", "head_branch": "main", "labels": ["self-hosted", "Linux", "gitterup", "gitterup-deploy"]},
                 {"id": 13, "name": "WinBuild", "run_id": 42, "status": "queued", "runner_id": null, "head_sha": "abc123", "head_branch": "feature/test", "labels": ["self-hosted", "Windows", "X64", "gitterup"]},
-                {"id": 14, "name": "BothOs", "run_id": 42, "status": "queued", "runner_id": null, "head_sha": "abc123", "head_branch": "main", "labels": ["self-hosted", "Linux", "Windows", "X64", "gitterup"]}
+                {"id": 14, "name": "BothOs", "run_id": 42, "status": "queued", "runner_id": null, "head_sha": "abc123", "head_branch": "main", "labels": ["self-hosted", "Linux", "Windows", "X64", "gitterup"]},
+                {"id": 15, "name": "MacBuild", "run_id": 42, "status": "queued", "runner_id": null, "head_sha": "abc123", "head_branch": "main", "labels": ["self-hosted", "macOS", "ARM64", "gitterup"]},
+                {"id": 16, "name": "LinuxMac", "run_id": 42, "status": "queued", "runner_id": null, "head_sha": "abc123", "head_branch": "main", "labels": ["self-hosted", "Linux", "macOS", "ARM64", "gitterup"]}
             ]
         });
         let found = waiting_jobs(&jobs, 42, "feature/test", "abc123", "Deploy");
-        assert_eq!(found.len(), 3);
+        assert_eq!(found.len(), 4);
         assert_eq!(found[0].job, 10);
         assert_eq!(found[0].label, CHECK_LABEL);
         assert_eq!(found[0].os, GuestOs::Linux);
@@ -299,5 +302,10 @@ mod tests {
         assert_eq!(found[2].os, GuestOs::Windows);
         assert_eq!(found[2].arch, Some(Architecture::X64));
         assert_eq!(found[2].job_name, "WinBuild");
+        assert_eq!(found[3].job, 15);
+        assert_eq!(found[3].label, CHECK_LABEL);
+        assert_eq!(found[3].os, GuestOs::Macos);
+        assert_eq!(found[3].arch, Some(Architecture::Arm64));
+        assert_eq!(found[3].job_name, "MacBuild");
     }
 }
