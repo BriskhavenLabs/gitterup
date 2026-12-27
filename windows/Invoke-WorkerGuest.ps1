@@ -283,6 +283,8 @@ switch ($Action) {
         $remoteExit = Invoke-Command -VMId $vm.Id -Credential $cred -ArgumentList $jitConfig -ScriptBlock {
             param([string]$EncodedJitConfig)
             $ErrorActionPreference = 'Stop'
+            # Match GitHub-hosted Windows runners so `shell: powershell` steps work without workflow edits.
+            Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned -Force
             Set-Location -LiteralPath 'C:\actions-runner'
             $global:LASTEXITCODE = 0
             & '.\run.cmd' '--jitconfig' $EncodedJitConfig | Out-Null

@@ -174,6 +174,9 @@ if ([string]::IsNullOrWhiteSpace($runnerVer) -or $runnerVer -notmatch '^\d+\.\d+
 }
 Write-Host "GitHub Actions runner $runnerVer ready in $RunnerDir."
 
+# Match GitHub-hosted Windows runners so `shell: powershell` steps run out of the box.
+Set-ExecutionPolicy -Scope LocalMachine -ExecutionPolicy RemoteSigned -Force
+
 # 4. Check Git availability.
 $gitCmd = Get-Command git -ErrorAction SilentlyContinue
 if ($gitCmd) {
