@@ -1,0 +1,46 @@
+name: Windows Check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: [self-hosted, Windows, X64, gitterup]
+    timeout-minutes: 15
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Verify Windows x64 disposable guest
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
+            throw "Expected AMD64 architecture, got '$env:PROCESSOR_ARCHITECTURE'"
+          }
+          $principal = [Security.Principal.WindowsPrincipal]::new(
+            [Security.Principal.WindowsIdentity]::GetCurrent()
+          )
+          if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or
+              $principal.Identity.Groups.Value -contains 'S-1-5-32-544') {
+            throw 'Build job must not run as a local Administrator'
+          }
+          if ($env:USERNAME -ne 'job') {
+            throw "Expected non-admin 'job' user, got '$env:USERNAME'"
+          }
+          git --version
+          if ($LASTEXITCODE -ne 0) {
+            throw 'git --version failed'
+          }
+          $marker = Join-Path $env:USERPROFILE '.gitterup-previous-job'
+          if (Test-Path -LiteralPath $marker) {
+            throw "Found leftover marker from a previous job: $marker"
+          }
+          Set-Content -LiteralPath $marker -Value 'disposable-check'
+          Write-Host "Verified Windows x64 non-admin disposable guest ($env:USERNAME)."
