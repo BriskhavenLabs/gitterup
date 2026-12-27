@@ -23,7 +23,7 @@
     ],
     "resources": {
       "../target/release/gitterup": null,
-      "../target/release/gitterup.exe": "gitterup.exe",
+      "../target/release/gitterup.exe": "bin/gitterup.exe",
       "../windows/Invoke-WorkerGuest.ps1": "Invoke-WorkerGuest.ps1"
     }
   }

@@ -80,7 +80,8 @@ if ([string]::IsNullOrWhiteSpace($BaseDisk)) { $BaseDisk = Join-Path $InstallDir
 if ([string]::IsNullOrWhiteSpace($WorkRoot)) { $WorkRoot = Join-Path $InstallDir 'work' }
 if ([string]::IsNullOrWhiteSpace($CredentialPath)) { $CredentialPath = Join-Path $InstallDir 'guest-credential.xml' }
 
-$installedExe = Join-Path $InstallDir 'gitterup.exe'
+$binDir = Join-Path $InstallDir 'bin'
+$installedExe = Join-Path $binDir 'gitterup.exe'
 $installedGuestScript = Join-Path $InstallDir 'Invoke-WorkerGuest.ps1'
 $dataDir = Join-Path $env:LOCALAPPDATA 'gitterup'
 $linkFile = Join-Path $dataDir 'worker-link.json'
@@ -158,7 +159,7 @@ if (!(Get-VMSwitch -Name $SwitchName -ErrorAction SilentlyContinue)) {
     throw "Hyper-V virtual switch '$SwitchName' was not found. Verify Hyper-V Default Switch is enabled."
 }
 
-New-Item -ItemType Directory -Path $InstallDir, $WorkRoot -Force | Out-Null
+New-Item -ItemType Directory -Path $InstallDir, $binDir, $WorkRoot -Force | Out-Null
 
 if (!(Test-Path -LiteralPath $BaseDisk)) {
     throw "Base Windows VHDX not found at '$BaseDisk'. Prepare a Gen-2 guest with windows\Prepare-Guest.ps1 first (see windows/README.md)."

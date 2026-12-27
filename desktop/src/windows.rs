@@ -87,25 +87,45 @@ fn hidden_cmd(program: impl AsRef<std::ffi::OsStr>) -> Command {
     cmd
 }
 
-/// Locate `gitterup.exe` next to this desktop binary, in Tauri resources, or in `C:\GitterUp`.
+/// Locate the CLI `gitterup.exe` worker under `bin\gitterup.exe` (next to this desktop
+/// binary, in Tauri resources, or in `C:\GitterUp\bin\gitterup.exe`). Explicitly skips
+/// any path matching the running desktop executable so case-insensitive NTFS cannot cause self-spawn.
 fn worker_binary(app: &AppHandle) -> Result<PathBuf> {
+    let self_exe = std::env::current_exe()
+        .ok()
+        .and_then(|p| fs::canonicalize(&p).ok().or(Some(p)));
+    let is_self = |candidate: &Path| {
+        let Some(ref current) = self_exe else {
+            return false;
+        };
+        let resolved = fs::canonicalize(candidate).unwrap_or_else(|_| candidate.to_path_buf());
+        resolved
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&current.to_string_lossy())
+    };
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        candidates.push(dir.join("gitterup.exe"));
-        candidates.push(dir.join("..").join("..").join("target").join("release").join("gitterup.exe"));
+        candidates.push(dir.join("bin").join("gitterup.exe"));
+        candidates.push(
+            dir.join("..")
+                .join("..")
+                .join("target")
+                .join("release")
+                .join("gitterup.exe"),
+        );
     }
     if let Ok(res) = app.path().resource_dir() {
-        candidates.push(res.join("gitterup.exe"));
+        candidates.push(res.join("bin").join("gitterup.exe"));
     }
-    candidates.push(PathBuf::from(DEFAULT_ROOT).join("gitterup.exe"));
+    candidates.push(PathBuf::from(DEFAULT_ROOT).join("bin").join("gitterup.exe"));
     for path in candidates {
-        if path.is_file() {
+        if path.is_file() && !is_self(&path) {
             return Ok(path);
         }
     }
-    bail!("Could not find gitterup.exe next to GitterUp or in C:\\GitterUp.")
+    bail!("Could not find bin\\gitterup.exe next to GitterUp or in C:\\GitterUp\\bin.")
 }
 
 /// Locate `Invoke-WorkerGuest.ps1` via env override, next to the desktop binary,
@@ -235,7 +255,7 @@ impl LiveStatus {
 }
 
 #[derive(Default)]
-struct WinState {
+pub(crate) struct WinState {
     enroll_child: Option<Child>,
     worker_child: Option<Child>,
     prepared: bool,

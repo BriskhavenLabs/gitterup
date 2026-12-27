@@ -79,11 +79,35 @@ $desktopExe = Join-Path $desktopDir 'target\release\gitterup-desktop.exe'
 $workerExe = Join-Path $repoRoot 'target\release\gitterup.exe'
 $guestScript = Join-Path $repoRoot 'windows\Invoke-WorkerGuest.ps1'
 
-New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+# Refuse staging while a disposable Windows build is actively running.
+foreach ($dataCandidate in @($InstallDir, (Join-Path $env:LOCALAPPDATA 'gitterup'))) {
+    if (Test-Path -LiteralPath (Join-Path $dataCandidate 'assigned-guest')) {
+        throw "A GitterUp build is currently running ($dataCandidate\assigned-guest). Wait for cleanup before staging."
+    }
+}
+
+# Stop existing GitterUp / gitterup processes cleanly so binaries can be replaced on Windows.
+$task = Get-ScheduledTask -TaskName 'GitterUpWorker' -ErrorAction SilentlyContinue
+if ($task -and $task.State -eq 'Running') {
+    Write-Host 'Stopping GitterUpWorker Scheduled Task before staging...'
+    Stop-ScheduledTask -TaskName 'GitterUpWorker' -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 1
+}
+$running = @(Get-Process -Name 'GitterUp', 'gitterup' -ErrorAction SilentlyContinue)
+if ($running.Count -gt 0) {
+    Write-Host ("Stopping running GitterUp process(es): {0}..." -f (($running | ForEach-Object { "$($_.ProcessName)($($_.Id))" }) -join ', '))
+    $running | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 1
+}
+
+$binDir = Join-Path $InstallDir 'bin'
+New-Item -ItemType Directory -Path $InstallDir, $binDir -Force | Out-Null
 Copy-Item -LiteralPath $desktopExe -Destination (Join-Path $InstallDir 'GitterUp.exe') -Force
-Copy-Item -LiteralPath $workerExe -Destination (Join-Path $InstallDir 'gitterup.exe') -Force
+Copy-Item -LiteralPath $workerExe -Destination (Join-Path $binDir 'gitterup.exe') -Force
 Copy-Item -LiteralPath $guestScript -Destination (Join-Path $InstallDir 'Invoke-WorkerGuest.ps1') -Force
 
 Write-Host ''
 Write-Host "Staged GitterUp Desktop + System Tray in $InstallDir" -ForegroundColor Green
+Write-Host "  Desktop GUI : $InstallDir\GitterUp.exe"
+Write-Host "  CLI Worker  : $binDir\gitterup.exe"
 Write-Host "Launch with:  Start-Process '$InstallDir\GitterUp.exe'"

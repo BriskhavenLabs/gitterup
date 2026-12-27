@@ -504,6 +504,12 @@ mod windows_hyperv {
                     return Ok(candidate);
                 }
             }
+            if let Some(parent) = dir.parent() {
+                let sibling = parent.join("Invoke-WorkerGuest.ps1");
+                if sibling.is_file() {
+                    return Ok(sibling);
+                }
+            }
         }
         let standard = default_root().join("Invoke-WorkerGuest.ps1");
         if standard.is_file() {
