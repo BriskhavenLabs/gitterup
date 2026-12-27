@@ -183,6 +183,9 @@ switch ($Action) {
             -AutomaticCheckpointsEnabled $false `
             -AutomaticStartAction Nothing `
             -AutomaticStopAction TurnOff
+        Set-VMFirmware -VM $vm -EnableSecureBoot On -SecureBootTemplate 'MicrosoftWindows'
+        Set-VMKeyProtector -VM $vm -NewLocalKeyProtector
+        Enable-VMTPM -VM $vm
         Start-VM -VM $vm | Out-Null
 
         $timer = [Diagnostics.Stopwatch]::StartNew()

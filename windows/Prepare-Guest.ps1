@@ -33,17 +33,19 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+# Windows PowerShell 5.1 (present in fresh Windows ISOs) can default to TLS 1.0.
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-# 1. Verify Administrator inside an x64 Windows guest.
+# 1. Verify Administrator inside an x64 Windows guest (works in PowerShell 5.1 and 7+).
 $currentPrincipal = [Security.Principal.WindowsPrincipal]::new(
     [Security.Principal.WindowsIdentity]::GetCurrent()
 )
 if (!$currentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Run Prepare-Guest.ps1 from an elevated (Administrator) PowerShell prompt inside the guest VM.'
 }
-$arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
-if ($arch -ne 'X64') {
-    throw "Prepare-Guest.ps1 requires a Windows x64 guest (detected '$arch')."
+if (![Environment]::Is64BitOperatingSystem -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
+    throw "Prepare-Guest.ps1 requires a Windows x64 guest (detected '$env:PROCESSOR_ARCHITECTURE')."
 }
 
 function Get-LocalGroupNameBySid([string]$Sid) {
@@ -110,7 +112,9 @@ $releaseUrl = if ([string]::IsNullOrWhiteSpace($RunnerVersion)) {
 }
 
 Write-Host "Looking up official GitHub Actions runner release ($releaseUrl)..."
-$release = Invoke-RestMethod -Uri $releaseUrl -Headers $headers
+$restParams = @{ Uri = $releaseUrl; Headers = $headers }
+if ($PSVersionTable.PSVersion.Major -lt 6) { $restParams.UseBasicParsing = $true }
+$release = Invoke-RestMethod @restParams
 $asset = @($release.assets) | Where-Object { $_.name -like 'actions-runner-win-x64-*.zip' } | Select-Object -First 1
 if (!$asset) {
     throw "Could not find an actions-runner-win-x64-*.zip asset in release '$($release.tag_name)'."
@@ -119,7 +123,9 @@ if (!$asset) {
 $zipPath = Join-Path $env:TEMP $asset.name
 try {
     Write-Host "Downloading $($asset.name)..."
-    Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath -Headers $headers
+    $dlParams = @{ Uri = $asset.browser_download_url; OutFile = $zipPath; Headers = $headers }
+    if ($PSVersionTable.PSVersion.Major -lt 6) { $dlParams.UseBasicParsing = $true }
+    Invoke-WebRequest @dlParams
 
     # Verify SHA-256 digest when published by GitHub in the release notes or asset metadata.
     $expectedSha = $null

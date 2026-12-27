@@ -15,36 +15,39 @@ Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V -All
 winget install --id Microsoft.PowerShell --exact
 ```
 
-Confirm the host has at least **4 cores**, **8 GiB RAM**, **40 GiB+ free NTFS space**, the Hyper-V **Default Switch**, and network access to your GitterUp manager (LAN or VPN; UDP `45974` for LAN discovery).
+Confirm the host has at least **4 cores**, **8 GiB RAM**, **40 GiB+ free NTFS space**, the Hyper-V **Default Switch**, a local Windows 11 x64 `.iso`, and network access to your GitterUp manager (LAN or VPN; UDP `45974` for LAN discovery).
 
 ---
 
-## Step 1 — Prepare `base.vhdx` (once inside a Gen-2 Windows x64 VM)
+## Step 1 — Build `base.vhdx` unattended (zero OOBE, zero Microsoft Account)
 
-Create one Generation 2 Windows x64 VM in Hyper-V Manager with a standalone Fixed or Dynamic `.vhdx`, complete first login, and run `windows\Prepare-Guest.ps1` inside the guest as Administrator:
+From an **elevated PowerShell 7 (`pwsh`)** prompt on the Windows x64 Hyper-V host, point `Build-BaseImage.ps1` at your Windows 11 x64 `.iso`:
 
 ```powershell
-.\Prepare-Guest.ps1
+pwsh -File .\windows\Build-BaseImage.ps1 -IsoPath C:\path\to\Win11_English_x64.iso
 ```
 
-`Prepare-Guest.ps1` creates the non-admin `job` user, downloads and verifies the official `actions-runner-win-x64` release into `C:\actions-runner`, grants `job` non-admin runner permissions, and checks for Git.
+`Build-BaseImage.ps1` runs completely headless and unattended:
+- Generates a strong random password for the non-admin guest `job` user and saves the DPAPI-protected credential to `C:\GitterUp\guest-credential.xml` (current-user NTFS ACL only).
+- Applies Windows 11 directly from `install.wim` or `install.esd` onto a fresh GPT Dynamic VHDX (`C:\GitterUp\base.vhdx`) with UEFI boot files and `Unattend.xml` (bypassing OOBE and Microsoft Account prompts across all editions).
+- Boots a temporary headless Gen-2 Hyper-V VM (`Secure Boot` + `vTPM` + `Default Switch`) to create the non-admin `job` user, download/verify the official `actions-runner-win-x64` release into `C:\actions-runner`, silently install 64-bit Git for Windows, scrub all temporary setup artifacts and the one-time setup admin account, and shut down cleanly.
+- Removes the temporary VM and verifies `Invoke-WorkerGuest.ps1 -Action Ready`.
 
-Install any additional build tools your workflows need machine-wide, then shut down cleanly (`Stop-Computer`), delete the temporary setup VM in Hyper-V Manager (keeping its `.vhdx`), and move the `.vhdx` to `C:\GitterUp\base.vhdx`.
+*(Use `-Edition "Windows 11 Pro"` or another edition name from the ISO if needed. If you prefer preparing a VM interactively instead, `windows\Prepare-Guest.ps1` can still be run directly inside a guest VM.)*
 
 ---
 
-## Step 2 — Install, pair, and start the worker (on the Hyper-V host)
+## Step 2 — Install, pair, and start the worker
 
-Open **Add computer** on your GitterUp manager dashboard, then run `windows\Install-Worker.ps1` from **PowerShell 7 (`pwsh`)** under the Windows account that will run the worker (must be in `Hyper-V Administrators` or elevated):
+Open **Add computer** on your GitterUp manager dashboard, then run `Install-Worker.ps1` from **PowerShell 7 (`pwsh`)** under the same Windows account that built `base.vhdx` (must be in `Hyper-V Administrators` or elevated):
 
 ```powershell
 pwsh -File .\windows\Install-Worker.ps1
 ```
 
 `Install-Worker.ps1`:
-- Verifies Hyper-V, `Default Switch`, `C:\GitterUp\base.vhdx`, and free space.
-- Prompts once for the guest `job` password and stores it with Windows DPAPI (`C:\GitterUp\guest-credential.xml`, current-user ACL only).
-- Installs `gitterup.exe` (building with `cargo build --release` from a repo checkout, or pass `-BinaryPath <path-to-gitterup.exe>`) and `Invoke-WorkerGuest.ps1` into `C:\GitterUp\`.
+- Verifies Hyper-V, `Default Switch`, `C:\GitterUp\base.vhdx`, `C:\GitterUp\guest-credential.xml`, and free space.
+- Installs `gitterup.exe` (building with `cargo build --release --locked` from a repo checkout, or pass `-BinaryPath <path-to-gitterup.exe>`) and `Invoke-WorkerGuest.ps1` into `C:\GitterUp\`.
 - Discovers your manager on the LAN, prompts for the 8-digit pairing code, and enrolls.
 - Optionally registers and starts the `GitterUpWorker` Scheduled Task (or pass `-RegisterTask` to enable automatically).
 
