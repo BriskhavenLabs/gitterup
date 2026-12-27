@@ -522,11 +522,13 @@ mod windows_hyperv {
     }
 
     /// Build a PowerShell 7 (`pwsh`) command invoking `Invoke-WorkerGuest.ps1`
-    /// with GitHub tokens stripped from the environment.
+    /// with GitHub tokens stripped and `CREATE_NO_WINDOW` so background worker calls never flash a console.
     pub(super) fn pwsh(action: &str, image: &str, guest: Option<&str>) -> Result<Command> {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let script = script_path()?;
         let mut cmd = Command::new("pwsh");
-        cmd.kill_on_drop(true)
+        cmd.creation_flags(CREATE_NO_WINDOW)
+            .kill_on_drop(true)
             .env_remove("GH_TOKEN")
             .env_remove("GITHUB_TOKEN")
             .stdin(Stdio::null())

@@ -1,11 +1,24 @@
 //! Open the existing dashboard, or guide the owner through a first installation.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+#[cfg(target_os = "macos")]
 mod github_links;
+#[cfg(target_os = "macos")]
 mod login;
+#[cfg(target_os = "macos")]
 mod resume;
+#[cfg(target_os = "macos")]
 mod ubuntu;
+#[cfg(target_os = "macos")]
 mod update;
+#[cfg(target_os = "windows")]
+mod windows;
+
+#[cfg(target_os = "macos")]
 use anyhow::{Context, Result, bail, ensure};
+#[cfg(target_os = "macos")]
 use serde_json::{Value, json};
+#[cfg(target_os = "macos")]
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
@@ -14,13 +27,23 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+#[cfg(target_os = "macos")]
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
-const LABEL: &str = "app.gitterup.manager";
-const WORKER: &str = "app.gitterup.worker";
+#[cfg(target_os = "macos")]
+use macos_app::{LABEL, Role, WORKER, dashboard, manager, root, same_service, service};
+#[cfg(all(target_os = "macos", test))]
+use macos_app::install_binary;
+
+#[cfg(target_os = "macos")]
+mod macos_app {
+    use super::*;
+
+pub(crate) const LABEL: &str = "app.gitterup.manager";
+pub(crate) const WORKER: &str = "app.gitterup.worker";
 const PATH: &str = "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
-fn root() -> Result<PathBuf> {
+pub(crate) fn root() -> Result<PathBuf> {
     Ok(dirs::data_local_dir()
         .context("Cannot open Application Support")?
         .join("gitterup"))
@@ -50,7 +73,7 @@ fn local(address: &str, setup: bool) -> Result<tauri::Url> {
     );
     Ok(url)
 }
-fn dashboard(root: &Path) -> Result<tauri::Url> {
+pub(crate) fn dashboard(root: &Path) -> Result<tauri::Url> {
     let url = local(&fs::read_to_string(root.join("dashboard.url"))?, false)?;
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], url.port().unwrap()));
     std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300))?;
@@ -106,7 +129,7 @@ fn show(app: &tauri::AppHandle, mut url: tauri::Url) -> Result<()> {
     });
     Ok(())
 }
-fn manager(file: &Path, dir: &Path) -> Command {
+pub(crate) fn manager(file: &Path, dir: &Path) -> Command {
     let mut cmd = Command::new(file);
     cmd.env("PATH", PATH)
         .env_remove("GH_TOKEN")
@@ -157,7 +180,7 @@ fn prepare_mac(cmd: &mut Command, mut notify: impl FnMut(&str)) -> Result<()> {
     Ok(())
 }
 
-fn install_binary(source: &Path, dir: &Path) -> Result<PathBuf> {
+pub(crate) fn install_binary(source: &Path, dir: &Path) -> Result<PathBuf> {
     use std::os::unix::fs::OpenOptionsExt;
     let folder = dir.join("bin");
     fs::create_dir_all(&folder)?;
@@ -180,13 +203,13 @@ fn install_binary(source: &Path, dir: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Role {
+pub(crate) enum Role {
     Worker,
     Manager,
     ManagerOnly,
 }
 
-fn service(dir: &Path, role: Role) -> Result<Vec<u8>> {
+pub(crate) fn service(dir: &Path, role: Role) -> Result<Vec<u8>> {
     let file = dir.join("bin/gitterup");
     let (label, arguments, log) = match role {
         Role::Worker => (WORKER, json!([file, "--data", dir, "agent"]), "worker.log"),
@@ -233,7 +256,7 @@ fn start(dir: &Path, role: Role) -> Result<tauri::Url> {
     bail!("The manager hasn’t started yet. Check Login Items in System Settings and retry.")
 }
 
-fn same_service(path: &Path, expected: &[u8]) -> Result<bool> {
+pub(crate) fn same_service(path: &Path, expected: &[u8]) -> Result<bool> {
     let saved: Value = plist::from_file(path)?;
     let required: Value = plist::from_bytes(expected)?;
     Ok(saved == required)
@@ -675,7 +698,7 @@ async fn first_run(
     .map_err(|e| e.to_string())
 }
 
-fn main() {
+pub(super) fn run() {
     tauri::Builder::default()
         .manage(Shared::default())
         .invoke_handler(tauri::generate_handler![first_run, login::manage_login])
@@ -1179,4 +1202,14 @@ mod service_test {
         drop(agent);
         fs::remove_dir_all(dir).unwrap();
     }
+}
+} // mod macos_app
+
+fn main() {
+    #[cfg(target_os = "windows")]
+    windows::run();
+    #[cfg(target_os = "macos")]
+    macos_app::run();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    panic!("GitterUp desktop currently supports macOS and Windows.");
 }

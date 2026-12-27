@@ -5,17 +5,34 @@
   import SetupLink from './SetupLink.svelte'
   import Machine from './Machine.svelte'
 
-  type Report={cleanupPending?:boolean;system:string;cores:number;memory:number;free:number;virtualization:boolean;lima:boolean;template:boolean;issue:string|null}
+  const isWindows=typeof navigator!=='undefined'&&/win/i.test(navigator.platform||navigator.userAgent)
+  const device=isWindows?'PC':'Mac'
+
+  type Report={
+    cleanupPending?:boolean
+    system:string
+    cores:number
+    memory:number
+    free:number
+    virtualization:boolean
+    lima:boolean
+    template:boolean
+    pwsh?:boolean
+    defaultSwitch?:boolean
+    credentialReady?:boolean
+    issue:string|null
+  }
   type Step='update'|'enroll'|'approval'|'worker'|'joined'|'welcome'|'inspect'|'connect'|'waiting'|'start'
   let disconnecting=$state(false)
   const query=new URLSearchParams(location.search)
   let managerOnly=$state(false)
-  let joining=$state(query.has('worker'))
-  let step=$state<Step>(query.has('update')?'update':query.has('worker')?'worker':'welcome')
-  let name=$state('Build Mac')
+  let joining=$state(query.has('worker')||isWindows)
+  let step=$state<Step>(query.has('update')?'update':query.has('worker')?(isWindows?'joined':'worker'):'welcome')
+  let name=$state(isWindows?'Windows PC':'Build Mac')
   let code=$state('')
   let address=$state('')
   let manager=$state('')
+  let hostName=$state('')
   type DiscoveredManager={name:string;address:string}
   let discovered=$state<DiscoveredManager[]>([])
   let selectedManager=$state('')
@@ -23,21 +40,40 @@
   let scannedOnce=$state(false)
   let ghOrgs=$state<string[]>([])
   let loadedOrgs=$state(false)
-  type WorkerStatus={connected:boolean;assigned:boolean;running:boolean}
+  type WorkerStatus={
+    connected:boolean
+    assigned:boolean
+    running:boolean
+    manager?:string|null
+    address?:string|null
+    hostName?:string
+    baseReady?:boolean
+  }
   let workerStatus=$state<WorkerStatus|null>(null)
-  let workerTitle=$derived(!workerStatus?'Checking connection':workerStatus.connected?'Worker connected':workerStatus.running?'Waiting for the manager':'Checking worker startup')
+  let workerTitle=$derived(
+    !workerStatus?'Checking connection'
+    :workerStatus.assigned?'Working on a build'
+    :workerStatus.connected?'Worker connected'
+    :workerStatus.running?'Waiting for the manager'
+    :isWindows?'Worker stopped':'Checking worker startup'
+  )
+  async function refreshWorkerStatus(){
+    let status:WorkerStatus|null
+    try{status=await send<WorkerStatus>('worker_connection')}catch{status=null}
+    workerStatus=status
+    if(status?.manager && !manager)manager=status.manager
+    if(status?.hostName)hostName=status.hostName
+  }
   $effect(()=>{
     if(step!=='joined')return
     let closed=false
     let next:number
-    async function refresh(){
-      let status:WorkerStatus|null
-      try{status=await send<WorkerStatus>('worker_connection')}catch{status=null}
+    async function pollWorker(){
+      await refreshWorkerStatus()
       if(closed)return
-      workerStatus=status
-      next=window.setTimeout(refresh,4000)
+      next=window.setTimeout(pollWorker,3000)
     }
-    refresh()
+    pollWorker()
     return ()=>{closed=true;clearTimeout(next);workerStatus=null}
   })
   let advanced=$state(false)
@@ -58,13 +94,24 @@
   let timer:number
   let session=0
   let setupLink=$state('')
-  const stages=$derived(['This Mac',joining?'Pair':'GitHub','Finish'])
+  const stages=$derived(['This '+device,joining?'Pair':'GitHub','Finish'])
   const index=$derived(['start','worker','joined'].includes(step)?2:['connect','waiting','enroll','approval'].includes(step)?1:0)
-  const title=$derived(step==='update'?'Update this Mac?':step==='enroll'?'Connect to your dashboard':step==='approval'?'Check your dashboard':step==='worker'?'Start this worker':step==='joined'?workerTitle:step==='welcome'?'Welcome to GitterUp':step==='inspect'?report?.cleanupPending?'Finish interrupted setup':report?.issue?'One thing to fix':'Prepare this Mac':step==='connect'?'Connect GitHub':step==='waiting'?'Choose your project':'Ready to open')
+  const title=$derived(
+    step==='update'?'Update this '+device+'?'
+    :step==='enroll'?'Connect to your dashboard'
+    :step==='approval'?'Check your dashboard'
+    :step==='worker'?'Start this worker'
+    :step==='joined'?workerTitle
+    :step==='welcome'?'Welcome to GitterUp'
+    :step==='inspect'?report?.cleanupPending?'Finish interrupted setup':report?.issue?'One thing to fix':'Prepare this '+device
+    :step==='connect'?'Connect GitHub'
+    :step==='waiting'?'Choose your project'
+    :'Ready to open'
+  )
   const send=<T,>(action:string,org:string|null=null)=>invoke<T>('first_run',{action,org})
   function failure(e:unknown){error=String(e);busy=''}
   async function inspect(){
-    busy='Checking this Mac';error='';offerRepair=false
+    busy='Checking this '+device;error='';offerRepair=false
     try{report=await send<Report>('inspect');step='inspect';busy=''}catch(e){failure(e)}
   }
   async function cleanupSetup(){
@@ -92,7 +139,7 @@
   ])
   let elapsed=$state<number|null>(null)
   async function prepare(repair=false){
-    busy='Checking this Mac'
+    busy='Checking this '+device
     error='';offerRepair=false
     const started=performance.now()
     elapsed=0
@@ -109,12 +156,12 @@
       if(result.registered || result.connected)joining=false
       step=result.worker?'worker':result.connected?'start':joining?'enroll':'connect';busy=''
     }catch(e){
-      active=false;busy="Checking this Mac"
+      active=false;busy='Checking this '+device
       // Preparation can leave a newly saved image or unfinished cleanup.
       // Only offer a replacement after checking what is actually on disk.
       try{
         report=await send<Report>('inspect')
-        offerRepair=report.template && !report.cleanupPending && !report.issue
+        offerRepair=!isWindows && report.template && !report.cleanupPending && !report.issue
       }catch{offerRepair=false}
       failure(e)
     }finally{
@@ -139,7 +186,7 @@
     try{
       const result=await send<{managers:DiscoveredManager[];hostname?:string}>('discover_managers')
       discovered=result?.managers??[]
-      if(result?.hostname && name==='Build Mac')name=result.hostname
+      if(result?.hostname && (name==='Build Mac' || name==='Windows PC'))name=result.hostname
       if(discovered.length===1){
         selectedManager=discovered[0].address
       }else if(discovered.length>1 && !discovered.some(m=>m.address===selectedManager)){
@@ -198,12 +245,25 @@
     busy='Disconnecting';error=''
     try{
       await send('forget_worker')
-      step='welcome';joining=false;disconnecting=false;manager='';address='';busy=''
+      step='welcome';joining=isWindows;disconnecting=false;manager='';address='';busy=''
     }catch(e){failure(e)}
   }
   async function startWorker(){
     busy='Starting the worker';error=''
-    try{await send('start_worker');busy='';step='joined'}catch(e){failure(e)}
+    try{
+      await send('start_worker')
+      busy=''
+      step='joined'
+      await refreshWorkerStatus()
+    }catch(e){failure(e)}
+  }
+  async function stopWorker(){
+    busy='Stopping the worker';error=''
+    try{
+      await send('stop_worker')
+      busy=''
+      await refreshWorkerStatus()
+    }catch(e){failure(e)}
   }
   async function retryConnection(){
     session++
@@ -254,55 +314,66 @@
 <div class="wrap welcome">
   <header class="flex items-center justify-between">
     <div class="flex items-center gap-2 brand"><span class="mark"><ArrowUp strokeWidth={3.4} size={21}/></span>GitterUp</div>
-    <span class="connection flex items-center gap-2"><Monitor size={16}/>{step==='update'?'Mac update':step==='joined'?'Mac worker':'Mac setup'}</span>
+    <span class="connection flex items-center gap-2"><Monitor size={16}/>{step==='update'?`${device} update`:step==='joined'?`${device} worker`:`${device} setup`}</span>
   </header>
   <section class="hero">
     <div class="content">
       {#if step!=='welcome' && step!=='update'}
         <ol class="trail" aria-label="Setup progress">
-          {#each stages as name,i}
-            <li class={{done:i<index}} aria-current={i===index?'step':undefined}>{name}</li>
+          {#each stages as stageName,i}
+            <li class={{done:i<index}} aria-current={i===index?'step':undefined}>{stageName}</li>
           {/each}
         </ol>
       {/if}
       <h1>{title}</h1>
-      {#if verified && (step==='connect'||step==='enroll'||step==='worker'||step==='start')}
+      {#if verified && !isWindows && (step==='connect'||step==='enroll'||step==='worker'||step==='start')}
         <p class="hint">Sample build passed. Temporary computer removed.</p>
       {/if}
       {#if error}<p class="alert" role="alert"><CircleAlert size={18}/>{error}</p>{/if}
       {#if step==='update'}
         <p>The app you opened contains a different {joining?'worker':'manager'}. Update to use the version in this app. Your projects, history and paired computer stay in place.</p>
         <p class="hint">This restarts the background service only when checks and cleanup are finished. If the new service fails to start, GitterUp will try to restore the previous version.</p>
-        <button disabled={!!busy} onclick={update}>Update this Mac</button>
+        <button disabled={!!busy} onclick={update}>Update this {device}</button>
         <button class="quiet" disabled={!!busy} onclick={keep}>Keep current version</button>
       {:else if step==='welcome'}
-        {#if query.has('resume')}
-          <p>Your GitHub setup is saved on this Mac. Continue where you left off.</p>
-          <button disabled={!!busy} onclick={()=>managerSetup(true)}>Continue setup</button>
+        {#if isWindows}
+          <p>Pair this Windows PC with your GitterUp manager to run GitHub Actions Windows x64 jobs in disposable Hyper-V virtual machines.</p>
+          <button disabled={!!busy} onclick={()=>{joining=true;inspect()}}>Set up Windows worker <ArrowUp size={19}/></button>
+          <p class="hint">Closing this window hides GitterUp to the System Tray so the worker keeps running in the background.</p>
         {:else}
-          <p>Start here to run checks and see results on this Mac. The app includes the dashboard. You don’t need Docker.</p>
+          {#if query.has('resume')}
+            <p>Your GitHub setup is saved on this Mac. Continue where you left off.</p>
+            <button disabled={!!busy} onclick={()=>managerSetup(true)}>Continue setup</button>
+          {:else}
+            <p>Start here to run checks and see results on this Mac. The app includes the dashboard. You don’t need Docker.</p>
+          {/if}
+          <button class={{quiet:query.has('resume')}} disabled={!!busy} onclick={()=>{joining=false;inspect()}}>Get started <ArrowUp size={19}/></button>
+          {#if !query.has('resume')}
+            <p class="hint">Already have a dashboard on another Mac or in Docker? Join it to run checks here.</p>
+            <button class="quiet" disabled={!!busy} onclick={()=>{joining=true;inspect()}}>Join an existing installation</button>
+            <button class="quiet" disabled={!!busy} onclick={()=>open('reopen')}>Already set up? Reconnect</button>
+          {/if}
+          <details>
+            <summary>Advanced setup</summary>
+            <p class="hint">Keep the dashboard here and run checks on another computer. This skips the Linux download. You’ll need to pair a computer after setup.</p>
+            <button class="quiet" disabled={!!busy} onclick={()=>managerSetup()}>Manage other computers only</button>
+          </details>
         {/if}
-        <button class={{quiet:query.has('resume')}} disabled={!!busy} onclick={()=>{joining=false;inspect()}}>Get started <ArrowUp size={19}/></button>
-        {#if !query.has('resume')}
-          <p class="hint">Already have a dashboard on another Mac or in Docker? Join it to run checks here.</p>
-          <button class="quiet" disabled={!!busy} onclick={()=>{joining=true;inspect()}}>Join an existing installation</button>
-          <button class="quiet" disabled={!!busy} onclick={()=>open('reopen')}>Already set up? Reconnect</button>
-        {/if}
-        <details>
-          <summary>Advanced setup</summary>
-          <p class="hint">Keep the dashboard here and run checks on another computer. This skips the Linux download. You’ll need to pair a computer after setup.</p>
-          <button class="quiet" disabled={!!busy} onclick={()=>managerSetup()}>Manage other computers only</button>
-        </details>
       {:else if step==='inspect' && elapsed!==null}
         <p class="waiting" role="status"><LoaderCircle class="motion-safe:animate-spin" size={18}/>{busy}…</p>
         <p class="hint">Time elapsed · {Math.floor(elapsed/60)}:{String(elapsed%60).padStart(2,'0')}</p>
         <p>Keep this window open. Setup can take several minutes. You won’t need a GitHub account for this test.</p>
       {:else if step==='inspect' && report}
-        <p class="hint">{joining?'Join your existing dashboard. This Mac will run checks without a GitHub sign-in.':'Set up the dashboard and run checks on this Mac.'}</p>
+        <p class="hint">{isWindows?'Verify Hyper-V, PowerShell 7, and your sealed Windows base image before pairing with your manager.':joining?'Join your existing dashboard. This Mac will run checks without a GitHub sign-in.':'Set up the dashboard and run checks on this Mac.'}</p>
         <div class="specs">
           <div><b>{report.system}</b> · {report.cores} cores</div>
           <div>{report.memory} GiB memory · {report.free} GiB free</div>
-          <div>Virtualization {report.virtualization?'available':'unavailable'}</div>
+          {#if isWindows}
+            <div>Hyper-V {report.virtualization?'ready':'missing'} · PowerShell 7 {report.pwsh?'ready':'missing'}</div>
+            <div>Default Switch {report.defaultSwitch?'ready':'missing'} · Base VHDX &amp; credential {report.template?'ready':'missing'}</div>
+          {:else}
+            <div>Virtualization {report.virtualization?'available':'unavailable'}</div>
+          {/if}
         </div>
         {#if report.cleanupPending}
           <p>Setup stopped before it could finish cleanup. Remove the temporary setup computer and check free space again? Your saved images stay in place. This won’t start a download.</p>
@@ -315,12 +386,15 @@
         {:else if report.issue}
           <p>{report.issue}</p>
           <button disabled={!!busy} onclick={inspect}>Check again</button>
-          {#if !joining}
+          {#if !joining && !isWindows}
             <p class="hint">Have another computer for checks? You can keep just the dashboard here.</p>
             <button class="quiet" disabled={!!busy} onclick={()=>managerSetup()}>Manage other computers only</button>
           {/if}
         {:else}
-          {#if offerRepair}
+          {#if isWindows}
+            <p>This Windows PC passed all Hyper-V and base image checks and is ready to join your GitterUp manager.</p>
+            <button disabled={!!busy} onclick={()=>prepare()}>Continue to pairing</button>
+          {:else if offerRepair}
             <button disabled={!!busy} onclick={()=>prepare()}>Try again</button>
             <p>Still failing? Download a fresh copy of Linux. We’ll keep your saved image and switch only if the new copy passes.</p>
             {#if report.free>=24}
@@ -336,7 +410,7 @@
           {/if}
         {/if}
         {#if !report.cleanupPending}
-          <button class="quiet" disabled={!!busy} onclick={()=>{joining=false;error='';step='welcome'}}>Back to setup options</button>
+          <button class="quiet" disabled={!!busy} onclick={()=>{joining=isWindows;error='';step='welcome'}}>Back to setup options</button>
         {/if}
       {:else if step==='enroll'}
         <p>In your GitterUp dashboard, choose <b>Add computer</b>, then <b>Create code</b>.</p>
@@ -361,7 +435,7 @@
             <p class="hint">No managers found yet. Open <b>Add computer → Create code</b> on your manager, then choose <b>Rescan</b>.</p>
           {/if}
         </div>
-        <label>This Mac’s name<input bind:value={name} maxlength="48"/></label>
+        <label>This {device}’s name<input bind:value={name} maxlength="48"/></label>
         <label>Pairing code<input inputmode="numeric" autocomplete="off" placeholder="0000 0000" maxlength="9" bind:value={code}/></label>
         <details bind:open={advanced}>
           <summary>Enter manager address manually</summary>
@@ -372,11 +446,24 @@
         <p>In your dashboard, check the name is <b>{name}</b>, then choose <b>Confirm computer</b>.</p>
         <button class="quiet" onclick={cancelPair}>Cancel pairing</button>
       {:else if step==='worker'}
-        <p>{manager?'Paired with '+manager+'. ':''}This Mac can run checks for the paired manager in isolated Linux computers. The worker starts at login. It doesn’t need a GitHub sign-in.</p>
-        <button disabled={!!busy} onclick={startWorker}>Start worker at login</button>
+        <p>{manager?'Paired with '+manager+'. ':''}This {device} can run checks for the paired manager in isolated {isWindows?'Windows Hyper-V':'Linux'} virtual machines. It doesn’t need a GitHub sign-in.</p>
+        <button disabled={!!busy} onclick={startWorker}>{isWindows?'Start Windows worker':'Start worker at login'}</button>
       {:else if step==='joined'}
         <div role="status">
-          {#if workerStatus?.connected}
+          {#if isWindows}
+            <div class="specs">
+              <div><b>{hostName||name}</b> · Windows · X64</div>
+              <div>Paired manager · <b>{workerStatus?.manager||manager||'Configured manager'}</b>{#if workerStatus?.address && workerStatus.address!==workerStatus.manager} ({workerStatus.address}){/if}</div>
+              <div>Status · {workerStatus?.assigned?'Working on a build':workerStatus?.connected?'Connected (Idle)':workerStatus?.running?'Connecting…':'Stopped'}</div>
+              <div>Base VHDX &amp; credential · {workerStatus?.baseReady===false?'Check C:\\GitterUp':'Ready'}</div>
+            </div>
+            {#if workerStatus?.running}
+              <button class="quiet" disabled={!!busy||!!workerStatus?.assigned} onclick={stopWorker}>Stop worker</button>
+            {:else}
+              <button disabled={!!busy} onclick={startWorker}>Start worker</button>
+            {/if}
+            <p class="hint">Closing this window hides GitterUp to the System Tray so builds keep running in the background.</p>
+          {:else if workerStatus?.connected}
             <p>This Mac is connected to {manager||'your manager'}. You can close this window.</p>
             {#if !workerStatus.assigned}
               <p class="hint">To run a check, allow this Mac for a trusted project in your dashboard and select it under <b>Run on</b>.</p>
@@ -388,7 +475,7 @@
             <p>Checking this Mac again shortly. If it stays here, check Login Items in System Settings.</p>
           {/if}
           {#if workerStatus?.assigned}
-            <p class="hint">A check or cleanup is in progress. Wait for it to finish before disconnecting.</p>
+            <p class="hint">A check or cleanup is in progress. Wait for it to finish before stopping or disconnecting.</p>
           {/if}
         </div>
       {:else if step==='connect'}
@@ -439,16 +526,16 @@
       {/if}
       {#if step==='worker'||step==='joined'}
         {#if disconnecting}
-          <p class="hint">First remove this computer on the manager. Disconnecting stops the worker, removes its login service and deletes this pairing. The Linux image stays here.</p>
+          <p class="hint">First remove this computer on the manager. Disconnecting stops the worker and deletes this pairing. The {isWindows?'Windows base VHDX':'Linux image'} stays here.</p>
           <button class="quiet" disabled={!!busy||!!workerStatus?.assigned} onclick={forgetWorker}>Confirm disconnection</button>
           <button class="quiet" onclick={()=>disconnecting=false}>Stay connected</button>
         {:else}
-          <button class="quiet" disabled={!!busy||!!workerStatus?.assigned} onclick={()=>disconnecting=true}>Disconnect this Mac</button>
+          <button class="quiet" disabled={!!busy||!!workerStatus?.assigned} onclick={()=>disconnecting=true}>Disconnect this {device}</button>
         {/if}
       {/if}
       {#if busy && elapsed===null}<p class="waiting" role="status"><LoaderCircle class="motion-safe:animate-spin" size={18}/>{busy}…</p>{/if}
     </div>
-    <div class="art"><Machine running={!!busy||step==='waiting'||step==='approval'} passed={step==='start'||(step==='joined'&&!!workerStatus?.connected)}/></div>
+    <div class="art"><Machine running={!!busy||step==='waiting'||step==='approval'||!!workerStatus?.assigned} passed={step==='start'||(step==='joined'&&!!workerStatus?.connected)}/></div>
   </section>
 </div>
 

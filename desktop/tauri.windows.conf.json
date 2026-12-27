@@ -1,0 +1,30 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "GitterUp",
+  "version": "0.1.0",
+  "identifier": "app.gitterup.desktop",
+  "build": {
+    "frontendDist": "../ui/dist"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; connect-src 'self' ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "resources": {
+      "../target/release/gitterup": null,
+      "../target/release/gitterup.exe": "gitterup.exe",
+      "../windows/Invoke-WorkerGuest.ps1": "Invoke-WorkerGuest.ps1"
+    }
+  }
+}

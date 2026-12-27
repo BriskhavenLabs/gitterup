@@ -113,7 +113,9 @@ async fn available(tool: &str) -> bool {
 
 #[cfg(target_os = "windows")]
 async fn windows_memory() -> Result<u64> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let out = Command::new("pwsh")
+        .creation_flags(CREATE_NO_WINDOW)
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -133,7 +135,9 @@ async fn windows_memory() -> Result<u64> {
 
 #[cfg(target_os = "windows")]
 async fn windows_hyperv_available() -> bool {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     Command::new("pwsh")
+        .creation_flags(CREATE_NO_WINDOW)
         .args([
             "-NoProfile",
             "-NonInteractive",

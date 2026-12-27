@@ -61,12 +61,18 @@ pub(crate) fn local_hostname() -> String {
         }
     }
     #[cfg(target_os = "windows")]
-    if let Ok(output) = std::process::Command::new("hostname").output()
-        && output.status.success()
     {
-        let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        if name_ok(&value) {
-            return value;
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if let Ok(output) = std::process::Command::new("hostname")
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            && output.status.success()
+        {
+            let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            if name_ok(&value) {
+                return value;
+            }
         }
     }
     #[cfg(not(target_os = "windows"))]
