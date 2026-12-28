@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 236" width="1200" height="236" role="img" aria-labelledby="life-title life-desc">
+  <title id="life-title">GitterUp Disposable VM Build Lifecycle</title>
+  <desc id="life-desc">Four-stage disposable build lifecycle: job queued on GitHub, instant clone from clean base image, single-use JIT token streamed over stdin, and full VM and runner cleanup with zero leftovers.</desc>
+
+  <!-- Self-contained studio container -->
+  <rect x="2" y="2" width="1196" height="232" rx="22" fill="#f8f8f5" stroke="#dfe2da" stroke-width="2" />
+
+  <!-- Header row -->
+  <text x="38" y="42" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="800" letter-spacing="1.1" fill="#5a6861">DISPOSABLE BUILD LIFECYCLE</text>
+  <g transform="translate(918, 20)">
+    <rect x="0" y="0" width="244" height="28" rx="14" fill="#deefe6" stroke="#b9decb" stroke-width="1" />
+    <circle cx="16" cy="14" r="4" fill="#19865e" />
+    <text x="28" y="18" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#10794e">0 leftover VMs · 0 stale runners</text>
+  </g>
+
+  <!-- Step 1 -->
+  <g transform="translate(36, 64)">
+    <rect x="0" y="0" width="256" height="142" rx="14" fill="#ffffff" stroke="#dfe2da" stroke-width="1.5" />
+    <rect x="16" y="16" width="32" height="26" rx="8" fill="#feefe9" />
+    <text x="24" y="33.5" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="800" fill="#fa5828">01</text>
+    <text x="58" y="34" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="800" fill="#1d2824">Job Queued</text>
+    <text x="16" y="66" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="500" fill="#4f5d56">GitHub queues a matching</text>
+    <text x="16" y="86" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="500" fill="#4f5d56">runs-on job in your repo.</text>
+    <rect x="16" y="104" width="144" height="24" rx="8" fill="#f2f3ee" />
+    <text x="26" y="120" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700" fill="#2d3b34">gitterup / deploy</text>
+  </g>
+
+  <!-- Arrow 1 -> 2 -->
+  <path d="M298 135H322M316 129L322 135L316 141" fill="none" stroke="#fa5828" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+
+  <!-- Step 2 -->
+  <g transform="translate(328, 64)">
+    <rect x="0" y="0" width="256" height="142" rx="14" fill="#ffffff" stroke="#dfe2da" stroke-width="1.5" />
+    <rect x="16" y="16" width="32" height="26" rx="8" fill="#feefe9" />
+    <text x="24" y="33.5" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="800" fill="#fa5828">02</text>
+    <text x="58" y="34" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="800" fill="#1d2824">Instant Clone</text>
+    <text x="16" y="66" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="500" fill="#4f5d56">Clones sealed base image</text>
+    <text x="16" y="86" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="500" fill="#4f5d56">via Lima, Tart, or Hyper-V.</text>
+    <rect x="16" y="104" width="126" height="24" rx="8" fill="#f2f3ee" />
+    <text x="26" y="120" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#2d3b34">Fresh isolated VM</text>
+  </g>
+
+  <!-- Arrow 2 -> 3 -->
+  <path d="M590 135H614M608 129L614 135L608 141" fill="none" stroke="#fa5828" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+
+  <!-- Step 3 -->
+  <g transform="translate(620, 64)">
+    <rect x="0" y="0" width="256" height="142" rx="14" fill="#ffffff" stroke="#dfe2da" stroke-width="1.5" />
+    <rect x="16" y="16" width="32" height="26" rx="8" fill="#feefe9" />
+    <text x="24" y="33.5" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="800" fill="#fa5828">03</text>
+    <text x="58" y="34" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="800" fill="#1d2824">Single-Use JIT</text>
+    <text x="16" y="66" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="500" fill="#4f5d56">Streams one-time runner</text>
+    <text x="16" y="86" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="500" fill="#4f5d56">token over stdin in memory.</text>
+    <rect x="16" y="104" width="146" height="24" rx="8" fill="#f2f3ee" />
+    <text x="26" y="120" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#2d3b34">Never written to disk</text>
+  </g>
+
+  <!-- Arrow 3 -> 4 -->
+  <path d="M882 135H906M900 129L906 135L900 141" fill="none" stroke="#fa5828" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+
+  <!-- Step 4 -->
+  <g transform="translate(912, 64)">
+    <rect x="0" y="0" width="252" height="142" rx="14" fill="#1d2824" stroke="#1d2824" stroke-width="1.5" />
+    <rect x="16" y="16" width="32" height="26" rx="8" fill="#2f4a3f" />
+    <text x="24" y="33.5" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="800" fill="#7be0b5">04</text>
+    <text x="58" y="34" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="800" fill="#ffffff">Destroy &amp; Clean</text>
+    <text x="16" y="66" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="500" fill="#d4ded8">Deletes VM, child disk,</text>
+    <text x="16" y="86" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="500" fill="#d4ded8">and GitHub registration.</text>
+    <rect x="16" y="104" width="94" height="24" rx="8" fill="#19865e" />
+    <text x="28" y="120" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#ffffff">0 leftovers</text>
+  </g>
+</svg>

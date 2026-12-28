@@ -1,58 +1,96 @@
-# GitterUp
+<p align="center">
+  <img src="docs/assets/readme-hero.svg" alt="GitterUp: GitHub Actions in disposable VMs on your own computers" width="100%" />
+</p>
 
-Self-hosted GitHub Actions runners on your own hardware, with zero manual runner management.
+<p align="center">
+  <strong>Self-hosted GitHub Actions on the Macs and PCs you already own.</strong><br />
+  Fresh disposable virtual machine per job. Automatic cleanup. Zero runner scripts.
+</p>
 
-GitterUp watches your connected GitHub repositories, spins up a fresh disposable Ubuntu virtual machine for each queued job (via Apple Virtualization + Lima on Apple Silicon Macs—no Docker required), registers a single-use GitHub Actions runner, and deletes both the virtual machine and the runner registration as soon as the job finishes.
+<p align="center">
+  <a href="https://gitterup.com">GitterUp.com</a> &nbsp;·&nbsp;
+  <a href="#quick-start">Quick Start</a> &nbsp;·&nbsp;
+  <a href="#supported-platforms">Platforms</a> &nbsp;·&nbsp;
+  <a href="#how-every-build-runs">How It Works</a> &nbsp;·&nbsp;
+  <a href="#security--current-limits">Security</a> &nbsp;·&nbsp;
+  <a href="docs/OPERATOR.md">Operator Guide</a>
+</p>
 
----
-
-## Quick start (Apple Silicon Mac)
-
-Requirements: Apple Silicon Mac with virtualization enabled, at least 4 CPU cores, 8 GiB RAM, and 24 GiB free disk space.
-
-1. **Install GitterUp**
-   - Open the preview `.dmg` (or [build from source](#build-and-package-from-source)), drag **GitterUp** to **Applications**, and launch it.
-2. **Prepare this Mac**
-   - Choose **Get started** → **Prepare this Mac**.
-   - GitterUp downloads Ubuntu 24.04 and standard runner tools (including `git`, `curl`, `jq`, `zip`, `unzip`, `gh`, and the GitHub Actions runner), verifies isolation with a quick sample build, and saves a clean base template. Personal folders and SSH agents are never mounted into build guests.
-3. **Connect GitHub**
-   - Choose a personal account or an organization. If the GitHub CLI (`gh`) is installed and signed in, GitterUp preloads your organizations into a selector; before opening a browser, GitterUp checks that the organization exists so typos are caught inline.
-   - Confirm creating the private GitHub App and install it on the private repositories you want to share. The app’s private key stays in macOS Keychain.
-4. **Start the fleet dashboard**
-   - Choose **Start at login and open**. The manager runs in the background even after you close the desktop window.
-   - All connected repositories automatically join one shared **FIFO queue pool**—no per-repo "Turn on" setup needed.
-5. **Route existing workflows (`runs-on` only)**
-   - In **Connected repositories**, click **Review `runs-on`** next to any repository (for example `acme/web-app`).
-   - GitterUp inspects `.github/workflows/*.yml` read-only and generates a minimal unified diff (plus an exact rollback patch) that changes **only `runs-on`** while preserving all triggers, steps, permissions, environments, and check names:
-     - Normal / pull-request jobs → `[self-hosted, Linux, gitterup]`
-     - Deployment / OIDC (`id-token`) / protected environment jobs → `[self-hosted, Linux, gitterup-deploy]`
-   - Review and apply the diff in your normal pull-request flow. When GitHub queues a matching job, GitterUp claims it automatically, runs it in a fresh VM, and cleans up.
+<p align="center">
+  <img src="docs/assets/readme-fleet.png" alt="GitterUp Fleet Dashboard running concurrent Linux, macOS, and Windows builds" width="820" />
+</p>
 
 ---
 
-## Add a second Mac (shared FIFO pool)
+## Why GitterUp
 
-You can pair additional Macs so queued jobs automatically run on whichever computer is free:
-
-1. On your **manager dashboard**, open **Computers** → **Add computer** → **Create code** to display an 8-digit pairing code.
-2. On the **second Mac**, open GitterUp and choose **Join an existing installation** → **Prepare this Mac**.
-3. GitterUp scans your local network automatically, lists responding managers by name, and pre-fills the second Mac’s hostname. Select your manager, enter the 8-digit pairing code, and confirm on the manager dashboard.
-4. Choose **Start worker at login**. The second Mac needs no GitHub sign-in and automatically joins the shared FIFO pool for your connected repositories.
+- **True VM isolation, zero Docker required:** Every build runs inside a fresh throwaway Linux, macOS, or Windows virtual machine cloned from a sealed base image, then deleted on completion.
+- **Zero-script desktop apps:** Up-front hardware qualification checks and automated, idempotent base-image setup run right inside the macOS (`GitterUp.app`) and Windows (`GitterUp.exe`) desktop apps.
+- **Shared FIFO fleet across your hardware:** Pair extra Macs, Linux machines, and Windows PCs in seconds with automatic LAN discovery and an 8-digit pairing code. Jobs route by OS and architecture automatically.
+- **Keep your existing workflows intact:** GitterUp inspects `.github/workflows/*.yml` read-only and generates a minimal `runs-on`-only diff (plus an exact rollback patch) without touching your triggers, secrets, environments, or check names.
 
 ---
 
-## Optional deployment modes
+## Supported Platforms
 
-- **Dedicated dashboard Mac (manager-only):** On first launch, open **Advanced setup** → **Manage other computers only** to skip the local Linux image and dispatch all jobs to paired workers.
-- **Ubuntu Linux workers (ARM64 or x64):** See [LINUX.md](LINUX.md).
-- **Docker Compose manager:** See [COMPOSE.md](COMPOSE.md) to run the manager in a container alongside paired workers.
+| Platform | Architectures | Virtualization Backend | Status | Setup Guide |
+| --- | --- | --- | --- | --- |
+| **Linux** | ARM64, x64 | Apple Virtualization + Lima (macOS) / KVM + QEMU (Linux) | Supported today | [LINUX.md](LINUX.md) |
+| **macOS** | ARM64 | Apple Virtualization + Tart (APFS copy-on-write clones) | Supported today | [macos/README.md](macos/README.md) |
+| **Windows 11** | x64 | Generation 2 Hyper-V differencing VMs + native System Tray app | Supported today | [windows/README.md](windows/README.md) |
+| **Docker Compose Manager** | ARM64, x64 | Optional containerized manager for paired workers | Supported today | [COMPOSE.md](COMPOSE.md) |
 
 ---
 
-## Build and package from source
+## How Every Build Runs
 
-Prerequisites: Rust toolchain, Node.js with npm, and Xcode Command Line Tools on Apple Silicon.
+<p align="center">
+  <img src="docs/assets/readme-lifecycle.svg" alt="Four-stage disposable build lifecycle: Job Queued, Instant Clone, Single-Use JIT, Destroy and Clean" width="100%" />
+</p>
 
+In **Connected repositories**, click **Review `runs-on`** next to any repository to generate a minimal unified diff that changes only `runs-on` while keeping triggers, permissions, environments, `secrets`, `id-token` OIDC, and check names untouched:
+
+```yaml
+# Normal / pull-request builds
+runs-on: [self-hosted, Linux, gitterup]        # or [self-hosted, macOS, ARM64, gitterup]
+                                               # or [self-hosted, Windows, X64, gitterup]
+
+# Deploy / OIDC / protected environment builds (separate isolated runner pool)
+runs-on: [self-hosted, Linux, gitterup-deploy]
+```
+
+---
+
+## Quick Start
+
+### 1. Set up your first Mac (Manager + Worker)
+
+1. **Install GitterUp:** Open the macOS `.dmg` (or build from source below), drag **GitterUp** to **Applications**, and launch it.
+2. **Automatic hardware check & setup:** GitterUp checks virtualization, CPU, RAM, and disk space up front, then sets up the sealed Ubuntu 24.04 base image automatically. On Macs with enough disk space, keep **Also set up macOS builds** checked to build the sealed macOS ARM64 base image in the same flow.
+3. **Connect GitHub:** Pick a personal account or organization (with automatic `gh` org preloading and inline typo checking), approve the private GitHub App, and pick the repositories to connect. All connected repositories automatically join the shared FIFO queue pool.
+4. **Start the fleet dashboard:** Choose **Start at login and open**. Closing the window keeps the manager running quietly in the background.
+
+### 2. Add a Windows 11 PC or a second Mac
+
+1. On your **manager dashboard**, open **Computers** -> **Add computer** -> **Create code** to display a short 8-digit pairing code.
+2. On the **second computer**, launch **GitterUp** (`GitterUp.app` on macOS or `GitterUp.exe` on Windows) and choose **Join an existing installation**:
+   - **Up-front qualification & guided setup:** GitterUp verifies prerequisites up front (on Windows: 64-bit Pro/Enterprise/Education, virtualization, Hyper-V, `Default Switch`, and sealed `base.vhdx`) and completes preparation directly inside the app.
+   - **Live LAN discovery:** GitterUp scans your local network, lists responding managers by name, and pre-fills the local hostname. Pick your manager, enter the 8-digit code, and confirm on the manager dashboard.
+3. Start the worker. Paired workers need no GitHub sign-in, show live build activity in their window (and in the Windows System Tray tooltip), and join the shared FIFO pool immediately.
+
+> **Optional manager-only Mac:** During first launch, open **Advanced setup** -> **Manage other computers only** to run the dashboard without storing local build images.
+
+---
+
+## Build from Source
+
+<details>
+<summary><strong>Expand build and packaging commands (macOS & Windows)</strong></summary>
+
+### Prerequisites
+- Rust toolchain (`cargo`), Node.js with `npm`, and platform build tools (Xcode Command Line Tools on Apple Silicon; MSVC build tools on Windows x64).
+
+### Build UI and CLI
 ```sh
 cd ui
 npm ci
@@ -62,26 +100,31 @@ cd ..
 cargo build --locked --release
 ```
 
-To build and verify the Apple Silicon macOS preview `.app` and `.dmg`:
-
+### Package macOS `.app` and `.dmg`
 ```sh
 bash desktop/package-macos.sh
 ```
 
-See [docs/OPERATOR.md](docs/OPERATOR.md) for CLI monitoring, computer maintenance/draining, base image refreshes, uninstall/archive steps, and test suites.
+### Package Windows desktop & System Tray app
+```powershell
+pwsh -File desktop/package-windows.ps1
+```
+
+For CLI monitoring, computer draining/maintenance, base-image refreshes, and test suites, see [docs/OPERATOR.md](docs/OPERATOR.md).
+
+</details>
 
 ---
 
-## Current support & limits
+## Security & Current Limits
 
-- **Supported today:**
-  - Apple Silicon macOS managers and workers running disposable Ubuntu 24.04 ARM64 VMs.
-  - Paired Ubuntu Linux workers (ARM64 and x64).
-  - Existing GitHub Actions workflows (including `push`, `pull_request`, `workflow_dispatch`, multi-job workflows, `secrets`, `id-token` OIDC, and `environment` jobs) routed via `[self-hosted, Linux, gitterup]` or `[self-hosted, Linux, gitterup-deploy]`.
-  - Fork pull requests are rejected automatically; `gitterup` and `gitterup-deploy` jobs never share a runner registration or VM.
-- **In progress / deferred:**
-  - Windows x64 disposable workers (see [windows/README.md](windows/README.md) for the Hyper-V guest lab).
-  - Native macOS build guests (see [macos/README.md](macos/README.md)).
-  - Container/service jobs (`container:` / `services:` in workflow YAML).
-  - Local macOS preview builds currently use an ad-hoc signature and are not notarized.
-- **Trust model:** Single-tenant—intended for one administrative owner and trusted private repositories. Anyone with access to the local dashboard session can manage connected repositories and pause or resume computers.
+### Security model
+- **Disposable by default:** No build reuses a previous VM, disk, or GitHub Actions runner registration. Personal folders and SSH agents are never mounted into build guests.
+- **In-memory JIT tokens:** Single-use GitHub Actions just-in-time runner credentials are streamed over `stdin` directly to the guest and never written to disk.
+- **Isolated deploy pool & fork protection:** Fork pull requests are rejected automatically, and `gitterup` vs. `gitterup-deploy` jobs never share a VM or runner registration.
+- **Encrypted fleet pairing:** Manager-to-worker pairing uses SPAKE2 verification followed by pinned mutual TLS certificates. GitHub App keys stay in macOS Keychain (or your configured local volume).
+
+### Current limits
+- **Container & service jobs:** Workflow jobs declaring `container:` or `services:` blocks are not routed yet.
+- **macOS preview signing:** Local macOS preview builds currently use an ad-hoc signature and are not notarized.
+- **Administrative scope:** Intended for one administrative owner and trusted private repositories. Anyone with access to the local dashboard session can manage connected repositories and pause or resume computers.
