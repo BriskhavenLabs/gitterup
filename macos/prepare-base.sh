@@ -314,10 +314,19 @@ if [[ ! "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
   exit 1
 fi
 echo "Installed GitHub Actions runner v$VER at $TARGET_DIR"
+sync
 GUEST_EOF
 
-echo "Shutting down '$STAGING' cleanly..."
-"$TART" stop "$STAGING" --timeout 60
+echo "Flushing disk and shutting down '$STAGING' cleanly..."
+"$TART" exec "$STAGING" /bin/sh -lc 'sync && (sudo -n shutdown -h now || true)' >/dev/null 2>&1 || true
+SHUTDOWN_DEADLINE=$(( $(date +%s) + 60 ))
+while kill -0 "$VM_PID" 2>/dev/null && (( $(date +%s) < SHUTDOWN_DEADLINE )); do
+  sleep 2
+done
+if kill -0 "$VM_PID" 2>/dev/null; then
+  echo "Guest did not power off within 60s; sending Tart stop..."
+  "$TART" stop "$STAGING" --timeout 30 || true
+fi
 wait "$VM_PID" 2>/dev/null || true
 VM_PID=""
 
