@@ -9,6 +9,9 @@
   import BuildImage from './BuildImage.svelte'
   import ProjectAccess from './ProjectAccess.svelte'
   import Workflows from './Workflows.svelte'
+  import Splash from './Splash.svelte'
+  import AboutModal from './AboutModal.svelte'
+  import briskhavenLogo from './assets/briskhaven-logo.png'
 
   type Job = {
     manager_build?:Build
@@ -88,6 +91,7 @@
   let reviewingRepo=$state<string|null>(null)
   let manageRepo=$state<string|null>(null)
   let confirmPause=$state<{id:string;name:string;resume:boolean}|null>(null)
+  let aboutOpen=$state(false)
 
   const phaseNames=['Prepare', 'Connect', 'Run', 'Clean up']
   const phaseIndex:Record<string,number>={checking:0,preparing:0,dispatching:1,connecting:1,queued:1,running:2,confirming:2,cleaning:3,releasing:3}
@@ -234,9 +238,18 @@
   })
 </script>
 
+<Splash />
+<AboutModal open={aboutOpen} onclose={()=>{aboutOpen=false}} />
+
 <div class="wrap">
-<header class="flex items-center justify-between">
-  <div class="flex items-center gap-2 brand"><span class="mark"><ArrowUp strokeWidth={3.4} size={21}/></span>GitterUp</div>
+<header class="flex items-center justify-between gap-2">
+  <div class="brand-group">
+    <div class="flex items-center gap-2 brand"><span class="mark"><ArrowUp strokeWidth={3.4} size={21}/></span>GitterUp</div>
+    <button type="button" class="by-pill" onclick={()=>{aboutOpen=true}} title="About GitterUp and Briskhaven Labs" data-about-trigger>
+      <img src={briskhavenLogo} alt="" width="15" height="15" />
+      <span><span class="by-prefix">by </span>Briskhaven Labs</span>
+    </button>
+  </div>
   <div class="flex items-center gap-2 connection"><span class={['dot',{online}]}></span>{online?'Manager connected':'Connecting…'}</div>
 </header>
 
@@ -373,7 +386,7 @@
         {/each}
       </div>
     {:else}
-      <p class="idle-banner"><ShieldCheck size={17}/>All computers idle — automatically watching {enabledCount} enabled {enabledCount===1?'repository':'repositories'} for queued GitHub Actions jobs.</p>
+      <p class="idle-banner"><ShieldCheck size={17}/>All computers idle. Automatically watching {enabledCount} enabled {enabledCount===1?'repository':'repositories'} for queued GitHub Actions jobs.</p>
     {/if}
   </section>
 
@@ -496,9 +509,26 @@
     </div>
   </section>
 {/if}
+
+<footer class="studio-footer">
+  <button type="button" class="footer-about" onclick={()=>{aboutOpen=true}}>
+    <img src={briskhavenLogo} alt="" width="16" height="16" />
+    <span>Maintained by <b>Briskhaven Labs</b> · About</span>
+  </button>
+</footer>
 </div>
 
 <style>
+  .brand-group{display:flex;align-items:center;gap:10px;min-width:0}
+  .by-pill{display:inline-flex;align-items:center;gap:6px;margin:0;width:auto;padding:4px 10px 4px 7px;border-radius:999px;background:#ffffff;border:1px solid #d5dcd4;color:#2e443b;font-size:12px;font-weight:700;box-shadow:none;white-space:nowrap}
+  .by-pill:hover{background:#eff3ef;border-color:#19865e;color:#142720}
+  .by-pill img{width:15px;height:15px;object-fit:contain;flex:none}
+  .studio-footer{display:flex;justify-content:center;margin-top:28px;padding-top:16px;border-top:1px solid #dfe2da}
+  .footer-about{display:inline-flex;align-items:center;gap:7px;margin:0;width:auto;padding:6px 12px;border-radius:999px;background:transparent;color:#4f5e57;font-size:13px;font-weight:600;box-shadow:none}
+  .footer-about:hover{background:#edeee8;color:#1d2824}
+  .footer-about img{width:16px;height:16px;object-fit:contain;flex:none}
+  .footer-about b{color:#1d2824;font-weight:750}
+  @media(max-width:660px){.by-prefix{display:none}.by-pill{font-size:11px;padding:3px 8px 3px 6px}}
   .panel{margin-top:24px;background:white;border:1px solid #dfe2da;border-radius:16px;padding:20px}
   .section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px}
   .section-head h2{margin:0}

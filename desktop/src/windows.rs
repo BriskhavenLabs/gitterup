@@ -22,6 +22,14 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const TRAY_ID: &str = "gitterup-tray";
 const DEFAULT_ROOT: &str = r"C:\GitterUp";
 const WINDOWS_ISO_DOWNLOAD_URL: &str = "https://www.microsoft.com/software-download/windows11";
+const ALLOWED_EXTERNAL_URLS: &[&str] = &[
+    WINDOWS_ISO_DOWNLOAD_URL,
+    "https://briskhavenlabs.com",
+    "https://lovelyauth.com",
+    "https://agendabell.com",
+    "https://gitterup.com",
+    "https://github.com/BriskhavenLabs/gitterup",
+];
 const EMBEDDED_BUILD_BASE_PS1: &str = include_str!("../../windows/Build-BaseImage.ps1");
 const EMBEDDED_PREPARE_GUEST_PS1: &str = include_str!("../../windows/Prepare-Guest.ps1");
 const EMBEDDED_INVOKE_GUEST_PS1: &str = include_str!("../../windows/Invoke-WorkerGuest.ps1");
@@ -1079,13 +1087,17 @@ pub(crate) async fn first_run(
                 let url = options
                     .as_ref()
                     .and_then(|v| v["url"].as_str())
-                    .unwrap_or("");
-                ensure!(
-                    url == WINDOWS_ISO_DOWNLOAD_URL,
-                    "Unsupported external link."
-                );
+                    .unwrap_or("")
+                    .trim_end_matches('/');
+                let allowed = ALLOWED_EXTERNAL_URLS
+                    .iter()
+                    .copied()
+                    .find(|candidate| *candidate == url);
+                let Some(safe_url) = allowed else {
+                    bail!("Unsupported external link.");
+                };
                 let _ = hidden_cmd("cmd.exe")
-                    .args(["/C", "start", "", WINDOWS_ISO_DOWNLOAD_URL])
+                    .args(["/C", "start", "", safe_url])
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .status();

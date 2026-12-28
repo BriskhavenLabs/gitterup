@@ -4,6 +4,9 @@
   import {ArrowUp, ArrowUpRight, Check, LoaderCircle, CircleAlert, Monitor} from '@lucide/svelte'
   import SetupLink from './SetupLink.svelte'
   import Machine from './Machine.svelte'
+  import Splash from './Splash.svelte'
+  import AboutModal from './AboutModal.svelte'
+  import briskhavenLogo from './assets/briskhaven-logo.png'
 
   const isWindows=typeof navigator!=='undefined'&&/win/i.test(navigator.platform||navigator.userAgent)
   const device=isWindows?'PC':'Mac'
@@ -36,6 +39,7 @@
   }
   type Step='update'|'enroll'|'approval'|'worker'|'joined'|'welcome'|'inspect'|'connect'|'waiting'|'start'
   let disconnecting=$state(false)
+  let aboutOpen=$state(false)
   const query=new URLSearchParams(location.search)
   let managerOnly=$state(false)
   let joining=$state(query.has('worker')||isWindows)
@@ -454,6 +458,9 @@
   })
 </script>
 
+<Splash />
+<AboutModal open={aboutOpen} onclose={()=>{aboutOpen=false}} />
+
 <div class="wrap welcome">
   <header class="flex items-center justify-between">
     <div class="flex items-center gap-2 brand"><span class="mark"><ArrowUp strokeWidth={3.4} size={21}/></span>GitterUp</div>
@@ -526,7 +533,7 @@
           {:else if rebootRequired || report.reboot_required}
             <div class="notice-card">
               <b>Restart your PC to finish enabling Hyper-V</b>
-              <p>Hyper-V has been enabled. Restart Windows, then reopen GitterUp — setup will pick up right where it left off automatically.</p>
+              <p>Hyper-V has been enabled. Restart Windows, then reopen GitterUp. Setup will pick up right where it left off automatically.</p>
             </div>
             <button disabled={!!busy} onclick={inspect}>Check again</button>
           {:else if report.base_ready && report.hyperv_enabled && report.pwsh_installed}
@@ -534,9 +541,9 @@
             <button disabled={!!busy} onclick={()=>prepare()}>Continue to pairing</button>
           {:else}
             <div class="checklist">
-              <div><b>Hyper-V</b> — {report.hyperv_enabled?'Ready':'Will enable automatically'}</div>
-              <div><b>PowerShell 7</b> — {report.pwsh_installed?'Ready':'Will install automatically'}</div>
-              <div><b>Windows build image</b> — {report.base_ready?'Ready':'Will build unattended from Windows 11 ISO'}</div>
+              <div><b>Hyper-V</b> · {report.hyperv_enabled?'Ready':'Will enable automatically'}</div>
+              <div><b>PowerShell 7</b> · {report.pwsh_installed?'Ready':'Will install automatically'}</div>
+              <div><b>Windows build image</b> · {report.base_ready?'Ready':'Will build unattended from Windows 11 ISO'}</div>
             </div>
             {#if !report.base_ready}
               <div class="iso-box">
@@ -760,9 +767,20 @@
     </div>
     <div class="art"><Machine running={!!busy||step==='waiting'||step==='approval'||!!workerStatus?.assigned} passed={step==='start'||(step==='joined'&&!!workerStatus?.connected)}/></div>
   </section>
+  <footer class="studio-footer">
+    <button type="button" class="footer-about" onclick={()=>{aboutOpen=true}} data-about-trigger>
+      <img src={briskhavenLogo} alt="" width="16" height="16" />
+      <span>Maintained by <b>Briskhaven Labs</b> · About</span>
+    </button>
+  </footer>
 </div>
 
 <style>
+  .studio-footer{display:flex;justify-content:center;margin-top:16px;padding-top:14px;border-top:1px solid #dfe2da}
+  .footer-about{display:inline-flex;align-items:center;gap:7px;margin:0;width:auto;padding:6px 12px;border-radius:999px;background:transparent;color:#4f5e57;font-size:13px;font-weight:600;box-shadow:none}
+  .footer-about:hover{background:#edeee8;color:#1d2824}
+  .footer-about img{width:16px;height:16px;object-fit:contain;flex:none}
+  .footer-about b{color:#1d2824;font-weight:750}
   .welcome .hero{min-height:530px}
   .hint{font-size:14px;margin-top:15px}
   .specs{padding:14px 18px;background:#edeee8;border-radius:14px;margin:18px 0;font-size:15px;line-height:1.8}

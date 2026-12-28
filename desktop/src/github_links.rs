@@ -18,7 +18,33 @@ fn workflow(file: &str) -> bool {
     matches!(file, "gitterup-check.yml" | "gitterup-project.yml")
 }
 
-fn approved(url: &Url) -> bool {
+/// Exact studio and sister-product URLs allowed to open in the user's browser.
+const BRAND_URLS: &[&str] = &[
+    "https://briskhavenlabs.com",
+    "https://lovelyauth.com",
+    "https://agendabell.com",
+    "https://gitterup.com",
+    "https://github.com/BriskhavenLabs/gitterup",
+];
+
+fn is_brand_url(url: &Url) -> bool {
+    if url.scheme() != "https"
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return false;
+    }
+    let normalized = url.as_str().trim_end_matches('/');
+    BRAND_URLS.contains(&normalized)
+}
+
+pub(super) fn approved(url: &Url) -> bool {
+    if is_brand_url(url) {
+        return true;
+    }
     if url.scheme() != "https"
         || url.host_str() != Some("github.com")
         || url.port().is_some()
@@ -138,9 +164,21 @@ mod tests {
             "https://github.com/example/site/new/main?filename=other&value=one",
             "https://github.com/example/site/new/main?filename=.gitterup/check.sh&value=one&extra=a",
             "https://github.com/login",
+            "https://briskhavenlabs.com/unlisted",
+            "http://lovelyauth.com",
             "file:///tmp/other",
         ] {
             assert!(!route(false, &Url::parse(link).unwrap(), |_| panic!()));
         }
+    }
+
+    #[test]
+    fn brand_and_product_links_open_externally() {
+        let mut opened = Vec::new();
+        for link in BRAND_URLS {
+            let url = Url::parse(link).unwrap();
+            assert!(!route(false, &url, |u| opened.push(u.to_string())));
+        }
+        assert_eq!(opened.len(), BRAND_URLS.len());
     }
 }

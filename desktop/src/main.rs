@@ -690,11 +690,23 @@ async fn first_run(
     action: String,
     org: Option<String>,
     enrollment: Option<Value>,
-    #[allow(unused_variables)] options: Option<Value>,
+    options: Option<Value>,
     progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<Value, String> {
     if window.label() != "welcome" {
         return Err("Open the setup window first".into());
+    }
+    if action == "open_url" {
+        let raw = options
+            .as_ref()
+            .and_then(|v| v["url"].as_str())
+            .unwrap_or("");
+        let parsed = tauri::Url::parse(raw).map_err(|_| "Unsupported external link.".to_string())?;
+        if !github_links::approved(&parsed) {
+            return Err("Unsupported external link.".into());
+        }
+        github_links::navigate(false, &parsed);
+        return Ok(Value::Null);
     }
     let setup = state.inner().clone();
     let progress = progress.map(|id| id.channel_on::<_, String>(window.as_ref().clone()));
@@ -778,7 +790,8 @@ pub(super) fn run() {
                 .inner_size(940., 740.)
                 .min_inner_size(380., 560.)
                 .on_navigation(|target| {
-                    target.scheme() == "tauri" && target.host_str() == Some("localhost")
+                    let local = target.scheme() == "tauri" && target.host_str() == Some("localhost");
+                    github_links::navigate(local, target)
                 })
                 .build()?;
             }
