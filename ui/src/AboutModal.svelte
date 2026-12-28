@@ -3,7 +3,7 @@
   import {ArrowUp, ArrowUpRight, X} from '@lucide/svelte'
   import briskhavenLogo from './assets/briskhaven-logo.png'
   import lovelyauthIcon from './assets/lovelyauth-icon.png'
-  import agendabellMark from './assets/agendabell-mark.svg'
+  import agendabellIcon from './assets/agendabell-icon.png'
 
   let {
     open = false,
@@ -63,8 +63,8 @@
         'Free calendar agenda and meeting alert app for macOS, Windows, iPhone, iPad, and Android that brings all your calendars into one clear view.',
       href: 'https://agendabell.com',
       cta: 'Visit agendabell.com',
-      icon: agendabellMark,
-      iconBg: '#eef2ff',
+      icon: agendabellIcon,
+      iconBg: '#1e1b66',
     },
   ] as const
 
@@ -156,7 +156,7 @@
                   style:background={product.iconBg}
                   aria-hidden="true"
                 >
-                  <img src={product.icon} alt="" width="34" height="34" />
+                  <img src={product.icon} alt="" width="44" height="44" />
                 </span>
                 <div class="product-head">
                   <h3>{product.name}</h3>
@@ -391,9 +391,9 @@
     border: 1px solid rgba(29, 40, 36, 0.08);
   }
   .product-icon img {
-    width: 34px;
-    height: 34px;
-    object-fit: contain;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
   }
   .product-head {
     min-width: 0;
