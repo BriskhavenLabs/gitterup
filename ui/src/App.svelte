@@ -54,6 +54,7 @@
     overview?:Summary[]
     localCapacity?:Hosts['localCapacity']
     image?:import('svelte').ComponentProps<typeof BuildImage>['image']|null
+    macosImage?:{qualified:boolean;ready:boolean;reason?:string|null;task?:{busy:boolean;stage?:string|null;error?:string|null}}|null
     waiting?:{extras?:string[];id:string;worker:string|null;local:boolean;sha:string;scenario:string}|null
     revision?:number
     checksDisabled?:boolean
@@ -156,6 +157,14 @@
   async function refresh(){
     update(await (await api('status')).json())
   }
+  async function enableLocalMacos(){
+    if(pending||!online)return
+    pending=true;error=''
+    try{
+      await api('macos-image/prepare','POST',undefined,'')
+      await refresh()
+    }catch(e){error=(e as Error).message}finally{pending=false}
+  }
   async function toggleHostPause(){
     if(pending||!online||!confirmPause)return
     pending=true;error=''
@@ -255,10 +264,22 @@
             {:else if data.localCapacity}{data.localCapacity.cores} cores · {data.localCapacity.free_gib} GiB free
             {:else}Ready{/if}
           </p>
-          <button class="chip-btn" disabled={pending||!online}
-            onclick={()=>confirmPause={id:'local',name:localHostName,resume:!!data?.paused?.includes('local')}}>
-            {data.paused?.includes('local')?'Resume':'Pause'}
-          </button>
+          <div class="card-actions">
+            <button class="chip-btn" disabled={pending||!online}
+              onclick={()=>confirmPause={id:'local',name:localHostName,resume:!!data?.paused?.includes('local')}}>
+              {data.paused?.includes('local')?'Resume':'Pause'}
+            </button>
+            {#if data.macosImage && !data.macosImage.ready}
+              {#if data.macosImage.task?.busy}
+                <span class="meta">{data.macosImage.task.stage||'Setting up macOS builds…'}</span>
+              {:else if data.macosImage.qualified}
+                <button class="chip-btn" disabled={pending||!online} onclick={enableLocalMacos}>Enable macOS builds</button>
+              {/if}
+            {/if}
+          </div>
+          {#if data.macosImage?.task?.error}
+            <p class="card-meta">{data.macosImage.task.error}</p>
+          {/if}
         </div>
       {/if}
       {#each data.workers??[] as w (w.id)}
@@ -485,6 +506,7 @@
   .computer-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
   .computer-card{background:#f7f8f4;border:1px solid #dfe2da;border-radius:12px;padding:14px;display:grid;gap:8px}
   .card-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .card-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
   .host-name{display:inline-flex;align-items:center;gap:6px;font-weight:750;font-size:15px}
   .card-meta{font-size:13px;color:#55635b;margin:0}
   .pill{font-size:12px;font-weight:750;padding:3px 9px;border-radius:99px}

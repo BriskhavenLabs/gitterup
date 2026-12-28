@@ -36,6 +36,7 @@ struct App {
     connections: Option<PathBuf>,
     pending: PendingSetup,
     image_task: Arc<std::sync::Mutex<ImageTask>>,
+    macos_task: Arc<std::sync::Mutex<ImageTask>>,
     revision: Arc<AtomicU64>,
     desktop: bool,
     host: String,
@@ -83,6 +84,7 @@ async fn protect(
     } else if app.projects.read().unwrap().len() > 1
         && req.method() != axum::http::Method::GET
         && req.uri().path() != "/api/computers"
+        && req.uri().path() != "/api/macos-image/prepare"
     {
         return StatusCode::BAD_REQUEST.into_response();
     }
@@ -588,10 +590,111 @@ async fn begin_organization(
 #[derive(Default, serde::Serialize)]
 struct ImageTask {
     busy: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stage: Option<String>,
     error: Option<String>,
 }
 fn local_image(app: &App) -> bool {
     app.desktop && !app.manager.manager_only && app.manager.image == "gitterup-base"
+}
+
+fn local_macos_host(app: &App) -> bool {
+    cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        && app.desktop
+        && !app.manager.manager_only
+}
+
+async fn prepare_macos_image(axum::Extension(app): axum::Extension<App>) -> Result<StatusCode, Error> {
+    if !local_macos_host(&app) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Enable macOS builds on an Apple Silicon Mac.".into(),
+        ));
+    }
+    let (qualified, ready, reason) = crate::preflight::macos_qualification_fast();
+    if !qualified {
+        return Err((
+            StatusCode::CONFLICT,
+            reason.unwrap_or_else(|| "This Mac does not qualify for macOS builds.".into()),
+        ));
+    }
+    if ready {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    {
+        let mut task = app.macos_task.lock().unwrap();
+        if task.busy {
+            return Err((
+                StatusCode::CONFLICT,
+                "macOS build setup is already running.".into(),
+            ));
+        }
+        task.busy = true;
+        task.stage = Some("Starting macOS build setup…".into());
+        task.error = None;
+    }
+    app.revision.fetch_add(1, Ordering::Release);
+    tokio::spawn(async move {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let result: anyhow::Result<()> = async {
+            let exe = std::env::current_exe()?;
+            let mut child = tokio::process::Command::new(exe)
+                .args(["--data"])
+                .arg(&app.manager.computers.root)
+                .arg("prepare-macos")
+                .env_remove("GH_TOKEN")
+                .env_remove("GITHUB_TOKEN")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .spawn()?;
+            let mut reason: Option<String> = None;
+            if let Some(stderr) = child.stderr.take() {
+                let mut lines = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let trimmed = line.trim();
+                    let label = match trimmed {
+                        "Downloading Tart…" => Some("Downloading Tart…"),
+                        "Downloading macOS base image…" => Some("Downloading macOS base image…"),
+                        "Booting temporary macOS computer…" => {
+                            Some("Booting temporary macOS computer…")
+                        }
+                        "Installing GitHub Actions runner…" => {
+                            Some("Installing GitHub Actions runner…")
+                        }
+                        "Sealing macOS base image…" => Some("Sealing macOS base image…"),
+                        "macOS build computer is ready."
+                        | "macOS build computer is already ready." => {
+                            Some("macOS build computer is ready.")
+                        }
+                        _ => None,
+                    };
+                    if let Some(stage) = label {
+                        app.macos_task.lock().unwrap().stage = Some(stage.into());
+                        app.revision.fetch_add(1, Ordering::Release);
+                    } else if reason.is_none() {
+                        reason = trimmed.strip_prefix("Error: ").map(str::to_owned);
+                    }
+                }
+            }
+            let status = child.wait().await?;
+            anyhow::ensure!(
+                status.success(),
+                "{}",
+                reason.as_deref().unwrap_or(
+                    "macOS build setup did not finish. Check disk space and your internet connection, then retry."
+                )
+            );
+            Ok(())
+        }
+        .await;
+        let mut task = app.macos_task.lock().unwrap();
+        task.busy = false;
+        task.stage = None;
+        task.error = result.err().map(|e| e.to_string());
+        app.revision.fetch_add(1, Ordering::Release);
+    });
+    Ok(StatusCode::ACCEPTED)
 }
 
 #[derive(serde::Deserialize)]
@@ -681,6 +784,13 @@ fn snapshot(app: &App) -> anyhow::Result<serde_json::Value> {
     } else {
         serde_json::Value::Null
     };
+    let macos_image = if local_macos_host(app) {
+        let (qualified, ready, reason) = crate::preflight::macos_qualification_fast();
+        let task = app.macos_task.lock().unwrap();
+        json!({"qualified":qualified,"ready":ready,"reason":reason,"task":&*task})
+    } else {
+        serde_json::Value::Null
+    };
     let catalog = app.projects.read().unwrap();
     let projects = catalog.iter().map(|m| &m.project).collect::<Vec<_>>();
     let catalog_keys = catalog.iter().map(Manager::storage_key).collect::<Vec<_>>();
@@ -729,7 +839,7 @@ fn snapshot(app: &App) -> anyhow::Result<serde_json::Value> {
         None => workers.first(),
     };
     Ok(
-        json!({"hostName":host_name,"allJobs":all_jobs,"additional":additional,"ubuntuWorker":ubuntu_worker(m),"workers":workers,"allowed":allowed,"image":image,"revision":revision,"checksDisabled":m.checks_disabled()?,"managerOnly":m.manager_only,"container":m.computers.published.is_some(),"recovering":recovering,"addProject":app.connections.is_some(),"addOrganization":app.connections.is_some() && m.computers.published.is_none(),"desktop":app.desktop,"paused":paused,"reserved":reserved,"projects":projects,"overview":overview,"localCapacity":local_capacity,"waiting":waiting,"occupancy":occupancy,"watch":watch,"lastScan":last_scan,"pairing":m.computers.status(),"worker":worker,"project":m.project,"jobs":jobs,"platform":"Ubuntu"}),
+        json!({"hostName":host_name,"allJobs":all_jobs,"additional":additional,"ubuntuWorker":ubuntu_worker(m),"workers":workers,"allowed":allowed,"image":image,"macosImage":macos_image,"revision":revision,"checksDisabled":m.checks_disabled()?,"managerOnly":m.manager_only,"container":m.computers.published.is_some(),"recovering":recovering,"addProject":app.connections.is_some(),"addOrganization":app.connections.is_some() && m.computers.published.is_none(),"desktop":app.desktop,"paused":paused,"reserved":reserved,"projects":projects,"overview":overview,"localCapacity":local_capacity,"waiting":waiting,"occupancy":occupancy,"watch":watch,"lastScan":last_scan,"pairing":m.computers.status(),"worker":worker,"project":m.project,"jobs":jobs,"platform":"Ubuntu"}),
     )
 }
 async fn state(
@@ -774,6 +884,7 @@ fn routes(app: App) -> Router {
         .route("/api/watch/workers", post(watch_workers))
         .route("/api/watch/{target}", post(watch))
         .route("/api/image/{action}", post(change_image))
+        .route("/api/macos-image/prepare", post(prepare_macos_image))
         .route("/api/report/{days}", get(report))
         .route("/api/status", get(state))
         .route("/api/events", get(events))
@@ -818,6 +929,7 @@ pub(crate) async fn serve(
         connections,
         pending: Default::default(),
         image_task: Default::default(),
+        macos_task: Default::default(),
         revision: Default::default(),
         host: format!("127.0.0.1:{}", listener.local_addr()?.port()),
         secret: uuid::Uuid::new_v4().simple().to_string(),
@@ -871,6 +983,7 @@ mod tests {
             connections: Some(root.clone()),
             pending: Default::default(),
             image_task: Default::default(),
+            macos_task: Default::default(),
             revision: Default::default(),
             desktop: false,
             host: "localhost".into(),

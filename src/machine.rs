@@ -12,8 +12,13 @@ use tokio::{
 pub(crate) const RUN_GIB: u64 = 15;
 /// Minimum whole GiB available to install a new template.
 pub(crate) const IMAGE_GIB: u64 = 24;
+/// Minimum whole GiB available to download and seal the macOS base VM.
+pub(crate) const MACOS_SETUP_GIB: u64 = 50;
 /// Default local Tart base VM name for Apple Silicon macOS guests.
 pub(crate) const MACOS_BASE_IMAGE: &str = "gitterup-macos-base";
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const EMBEDDED_MACOS_PREPARE_SH: &str = include_str!("../macos/prepare-base.sh");
 
 /// Fast filesystem check for whether this host has Tart and `gitterup-macos-base` ready.
 /// Used for synchronous capacity heartbeats and dashboard snapshots without spawning a subprocess.
@@ -25,6 +30,66 @@ pub(crate) fn has_macos_base_fast() -> bool {
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
     {
         false
+    }
+}
+
+/// Verify via Tart CLI that the sealed macOS base image exists and is stopped.
+/// Returns `false` cleanly on non-Apple-Silicon hosts or when Tart is not installed.
+pub(crate) async fn macos_base_ready() -> bool {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        macos_tart::base_stopped().await
+    }
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    {
+        false
+    }
+}
+
+/// Run the embedded idempotent macOS base image builder on Apple Silicon Macs,
+/// streaming progress lines to stderr so desktop UIs can display live status
+/// without requiring a repository checkout or separate script.
+pub(crate) async fn prepare_macos(force: bool) -> Result<()> {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = std::env::temp_dir().join(format!("gitterup-prepare-macos-{}.sh", uuid::Uuid::new_v4()));
+        {
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o700)
+                .open(&path)
+                .context("Could not stage macOS setup script")?;
+            use std::io::Write;
+            file.write_all(EMBEDDED_MACOS_PREPARE_SH.as_bytes())?;
+            file.sync_all()?;
+        }
+        let mut cmd = Command::new("/usr/bin/env");
+        cmd.arg("bash")
+            .arg(&path)
+            .kill_on_drop(true)
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit());
+        if force {
+            cmd.arg("--force");
+        }
+        let status = cmd.status().await;
+        let _ = std::fs::remove_file(&path);
+        let status = status.context("Could not start macOS base image setup")?;
+        ensure!(
+            status.success(),
+            "macOS base image setup did not finish. Check disk space and your internet connection, then retry."
+        );
+        Ok(())
+    }
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    {
+        let _ = force;
+        anyhow::bail!("macOS base image setup requires an Apple Silicon Mac.")
     }
 }
 
@@ -531,6 +596,42 @@ mod macos_tart {
             return Ok(false);
         }
         Ok(list_local().await?.iter().any(|row| row == name))
+    }
+
+    /// Verify via `tart list --source local --format json` that `gitterup-macos-base` exists and is stopped.
+    pub(super) async fn base_stopped() -> bool {
+        if tart_binary().is_none() {
+            return false;
+        }
+        let image = std::env::var("GITTERUP_MACOS_IMAGE")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| MACOS_BASE_IMAGE.to_owned());
+        let Ok(mut cmd) = tart() else {
+            return false;
+        };
+        let Ok(Ok(out)) = timeout(
+            Duration::from_secs(15),
+            cmd.args(["list", "--source", "local", "--format", "json"])
+                .stdout(Stdio::piped())
+                .output(),
+        )
+        .await
+        else {
+            return false;
+        };
+        if !out.status.success() {
+            return false;
+        }
+        let Ok(vms) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
+            return false;
+        };
+        vms.as_array().is_some_and(|items| {
+            items.iter().any(|vm| {
+                vm["Name"].as_str() == Some(image.as_str())
+                    && !vm["Running"].as_bool().unwrap_or(false)
+            })
+        })
     }
 
     /// Verify Tart, the prepared macOS base VM, and free disk space before cloning a guest.

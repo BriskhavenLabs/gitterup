@@ -11,15 +11,27 @@
   type Report={
     cleanupPending?:boolean
     system:string
+    edition?:string
     cores:number
     memory:number
     free:number
     virtualization:boolean
     lima:boolean
     template:boolean
+    macos_qualified?:boolean
+    macos_ready?:boolean
+    macos_reason?:string|null
+    qualified?:boolean
+    qualification_issues?:string[]
+    is_elevated?:boolean
+    hyperv_enabled?:boolean
+    reboot_required?:boolean
+    pwsh_installed?:boolean
     pwsh?:boolean
     defaultSwitch?:boolean
     credentialReady?:boolean
+    base_ready?:boolean
+    detected_iso?:string|null
     issue:string|null
   }
   type Step='update'|'enroll'|'approval'|'worker'|'joined'|'welcome'|'inspect'|'connect'|'waiting'|'start'
@@ -54,6 +66,9 @@
     address?:string|null
     hostName?:string
     baseReady?:boolean
+    macosQualified?:boolean
+    macosReady?:boolean
+    macosReason?:string|null
     activity?:WorkerActivity|null
   }
   let workerStatus=$state<WorkerStatus|null>(null)
@@ -97,6 +112,11 @@
   })
   let advanced=$state(false)
   let report=$state<Report|null>(null)
+  let includeMacos=$state(true)
+  let selectedIso=$state('')
+  let rebootRequired=$state(false)
+  let enablingMacos=$state(false)
+  let qualificationIssues=$derived(report?.qualification_issues?.length?report.qualification_issues:report?.issue?[report.issue]:[])
   let org=$state('')
   let organization=$state(false)
   type Progress={registered:boolean;owner?:string|null;connected:boolean;running:boolean}
@@ -122,16 +142,26 @@
     :step==='worker'?'Start this worker'
     :step==='joined'?workerTitle
     :step==='welcome'?'Welcome to GitterUp'
-    :step==='inspect'?report?.cleanupPending?'Finish interrupted setup':report?.issue?'One thing to fix':'Prepare this '+device
+    :step==='inspect'?report?.cleanupPending?'Finish interrupted setup':(isWindows&&(rebootRequired||report?.reboot_required))?'Restart required':(isWindows&&report?.qualified===false)?'This PC doesn’t qualify yet':report?.issue?'One thing to fix':'Prepare this '+device
     :step==='connect'?'Connect GitHub'
     :step==='waiting'?'Choose your project'
     :'Ready to open'
   )
-  const send=<T,>(action:string,org:string|null=null)=>invoke<T>('first_run',{action,org})
+  const send=<T,>(action:string,org:string|null=null,options:Record<string,unknown>|null=null)=>invoke<T>('first_run',{action,org,options})
   function failure(e:unknown){error=String(e);busy=''}
   async function inspect(){
     busy='Checking this '+device;error='';offerRepair=false
-    try{report=await send<Report>('inspect');step='inspect';busy=''}catch(e){failure(e)}
+    try{
+      const next=await send<Report>('inspect')
+      report=next
+      if(isWindows){
+        rebootRequired=!!next.reboot_required
+        if(next.detected_iso && !selectedIso)selectedIso=next.detected_iso
+      }else{
+        includeMacos=!!(next.macos_qualified && !next.macos_ready)
+      }
+      step='inspect';busy=''
+    }catch(e){failure(e)}
   }
   async function cleanupSetup(){
     busy='Removing the temporary setup computer';error=''
@@ -154,7 +184,22 @@
     ['tools','Installing build tools'],
     ['verify','Starting a temporary computer'],
     ['sample','Running the sample build'],
-    ['cleanup','Removing the temporary computer']
+    ['cleanup','Removing the temporary computer'],
+    ['tart','Downloading Tart'],
+    ['macos_download','Downloading macOS base image (~27 GB)'],
+    ['macos_boot','Booting temporary macOS computer'],
+    ['macos_runner','Installing GitHub Actions runner'],
+    ['macos_seal','Sealing macOS base image'],
+    ['macos_done','macOS build computer is ready'],
+    ['win_hyperv','Enabling Hyper-V'],
+    ['win_pwsh','Installing PowerShell 7'],
+    ['win_iso','Mounting Windows 11 ISO'],
+    ['win_apply','Applying Windows 11 image'],
+    ['win_unattend','Writing unattended configuration'],
+    ['win_boot','Booting temporary Windows VM'],
+    ['win_runner','Installing Git and GitHub Actions runner'],
+    ['win_seal','Sealing Windows base image'],
+    ['win_done','Windows base image ready']
   ])
   let elapsed=$state<number|null>(null)
   async function prepare(repair=false){
@@ -170,6 +215,10 @@
         if(active && text)busy=text
       })
       const result=await invoke<Progress & {worker:boolean}>('first_run',{action:repair?'repair_image':'prepare',progress})
+      if(!isWindows && !repair && includeMacos && report?.macos_qualified && !report?.macos_ready){
+        busy='Setting up macOS builds'
+        await invoke('first_run',{action:'prepare_macos',progress})
+      }
       verified=true
       account(result)
       if(result.registered || result.connected)joining=false
@@ -182,6 +231,81 @@
         report=await send<Report>('inspect')
         offerRepair=!isWindows && report.template && !report.cleanupPending && !report.issue
       }catch{offerRepair=false}
+      failure(e)
+    }finally{
+      active=false
+      window.clearInterval(clock)
+      elapsed=null
+    }
+  }
+  async function enableMacosBuilds(){
+    if(enablingMacos||busy)return
+    enablingMacos=true;error='';busy='Setting up macOS builds'
+    const started=performance.now()
+    elapsed=0
+    const clock=window.setInterval(()=>elapsed=Math.floor((performance.now()-started)/1000),1000)
+    try{
+      const progress=new Channel<string>(stage=>{
+        const text=preparation.get(stage)
+        if(text)busy=text
+      })
+      await invoke('first_run',{action:'prepare_macos',progress})
+      busy=''
+      await refreshWorkerStatus()
+    }catch(e){failure(e)}finally{
+      enablingMacos=false
+      window.clearInterval(clock)
+      elapsed=null
+    }
+  }
+  async function pickWindowsIso(){
+    error=''
+    try{
+      const result=await send<{path:string|null}>('pick_windows_iso')
+      if(result?.path)selectedIso=result.path
+    }catch(e){failure(e)}
+  }
+  async function openWindowsIsoDownload(){
+    error=''
+    try{
+      await send('open_url',null,{url:'https://www.microsoft.com/software-download/windows11'})
+    }catch(e){failure(e)}
+  }
+  async function relaunchElevated(){
+    busy='Requesting Administrator permission';error=''
+    try{await send('relaunch_elevated')}catch(e){failure(e)}
+  }
+  async function runWindowsSetup(){
+    busy='Setting up this Windows PC';error=''
+    const started=performance.now()
+    elapsed=0
+    const clock=window.setInterval(()=>elapsed=Math.floor((performance.now()-started)/1000),1000)
+    let active=true
+    try{
+      const progress=new Channel<string>(stage=>{
+        const text=preparation.get(stage)
+        if(active && text)busy=text
+      })
+      const result=await invoke<{ready:boolean;reboot_required:boolean;worker:boolean}>('first_run',{
+        action:'setup_windows',
+        options:{isoPath:selectedIso||null},
+        progress
+      })
+      if(result.reboot_required){
+        rebootRequired=true
+        report=await send<Report>('inspect')
+        busy=''
+        return
+      }
+      verified=true
+      step=result.worker?'worker':'enroll'
+      busy=''
+    }catch(e){
+      active=false
+      try{
+        report=await send<Report>('inspect')
+        rebootRequired=!!report.reboot_required
+      }catch{}
       failure(e)
     }finally{
       active=false
@@ -381,38 +505,83 @@
       {:else if step==='inspect' && elapsed!==null}
         <p class="waiting" role="status"><LoaderCircle class="motion-safe:animate-spin" size={18}/>{busy}…</p>
         <p class="hint">Time elapsed · {Math.floor(elapsed/60)}:{String(elapsed%60).padStart(2,'0')}</p>
-        <p>Keep this window open. Setup can take several minutes. You won’t need a GitHub account for this test.</p>
+        <p>Keep this window open. Setup runs automatically and can take several minutes.</p>
       {:else if step==='inspect' && report}
-        <p class="hint">{isWindows?'Verify Hyper-V, PowerShell 7, and your sealed Windows base image before pairing with your manager.':joining?'Join your existing dashboard. This Mac will run checks without a GitHub sign-in.':'Set up the dashboard and run checks on this Mac.'}</p>
-        <div class="specs">
-          <div><b>{report.system}</b> · {report.cores} cores</div>
-          <div>{report.memory} GiB memory · {report.free} GiB free</div>
-          {#if isWindows}
-            <div>Hyper-V {report.virtualization?'ready':'missing'} · PowerShell 7 {report.pwsh?'ready':'missing'}</div>
-            <div>Default Switch {report.defaultSwitch?'ready':'missing'} · Base VHDX &amp; credential {report.template?'ready':'missing'}</div>
-          {:else}
-            <div>Virtualization {report.virtualization?'available':'unavailable'}</div>
-          {/if}
-        </div>
-        {#if report.cleanupPending}
-          <p>Setup stopped before it could finish cleanup. Remove the temporary setup computer and check free space again? Your saved images stay in place. This won’t start a download.</p>
-          {#if report.lima}
-            <button disabled={!!busy} onclick={cleanupSetup}>Finish cleanup</button>
-          {:else}
-            <p>Restore Lima so GitterUp can remove the temporary computer.</p>
+        {#if isWindows}
+          <p class="hint">GitterUp checks your Windows edition, virtualization, and free space up front, then handles every setup step automatically.</p>
+          <div class="specs">
+            <div><b>{report.edition||report.system}</b> · {report.cores} cores</div>
+            <div>{report.memory} GiB memory · {report.free} GiB free</div>
+          </div>
+          {#if report.qualified===false}
+            <div class="notice-card">
+              <b>This Windows PC cannot run GitterUp builds yet</b>
+              <ul>
+                {#each qualificationIssues as item}
+                  <li>{item}</li>
+                {/each}
+              </ul>
+            </div>
             <button disabled={!!busy} onclick={inspect}>Check again</button>
-          {/if}
-        {:else if report.issue}
-          <p>{report.issue}</p>
-          <button disabled={!!busy} onclick={inspect}>Check again</button>
-          {#if !joining && !isWindows}
-            <p class="hint">Have another computer for checks? You can keep just the dashboard here.</p>
-            <button class="quiet" disabled={!!busy} onclick={()=>managerSetup()}>Manage other computers only</button>
+          {:else if rebootRequired || report.reboot_required}
+            <div class="notice-card">
+              <b>Restart your PC to finish enabling Hyper-V</b>
+              <p>Hyper-V has been enabled. Restart Windows, then reopen GitterUp — setup will pick up right where it left off automatically.</p>
+            </div>
+            <button disabled={!!busy} onclick={inspect}>Check again</button>
+          {:else if report.base_ready && report.hyperv_enabled && report.pwsh_installed}
+            <p>Hyper-V, PowerShell 7, and your sealed Windows build image are ready. Continue to pair this PC with your GitterUp manager.</p>
+            <button disabled={!!busy} onclick={()=>prepare()}>Continue to pairing</button>
+          {:else}
+            <div class="checklist">
+              <div><b>Hyper-V</b> — {report.hyperv_enabled?'Ready':'Will enable automatically'}</div>
+              <div><b>PowerShell 7</b> — {report.pwsh_installed?'Ready':'Will install automatically'}</div>
+              <div><b>Windows build image</b> — {report.base_ready?'Ready':'Will build unattended from Windows 11 ISO'}</div>
+            </div>
+            {#if !report.base_ready}
+              <div class="iso-box">
+                <div class="iso-head">
+                  <b>Windows 11 x64 ISO</b>
+                  <button type="button" class="quiet" disabled={!!busy} onclick={pickWindowsIso}>{selectedIso?'Change ISO…':'Choose Windows 11 ISO…'}</button>
+                </div>
+                {#if selectedIso}
+                  <p class="iso-file">Selected: <b>{selectedIso.split(/[\\/]/).pop()}</b></p>
+                  <p class="iso-path">{selectedIso}</p>
+                {:else}
+                  <p class="hint">Choose a local Windows 11 x64 ISO file (Downloads is scanned automatically), or download one from Microsoft.</p>
+                  <button type="button" class="quiet" disabled={!!busy} onclick={openWindowsIsoDownload}>Download Windows 11 ISO from Microsoft <ArrowUpRight size={15}/></button>
+                {/if}
+              </div>
+            {/if}
+            {#if !report.is_elevated}
+              <p class="hint">Administrator approval is needed once so GitterUp can configure Hyper-V and build the sealed Windows image automatically.</p>
+              <button disabled={!!busy} onclick={relaunchElevated}>Continue as Administrator</button>
+            {:else}
+              <button disabled={!!busy || (!!report.hyperv_enabled && !report.base_ready && !selectedIso)} onclick={runWindowsSetup}>Set up this Windows PC</button>
+            {/if}
           {/if}
         {:else}
-          {#if isWindows}
-            <p>This Windows PC passed all Hyper-V and base image checks and is ready to join your GitterUp manager.</p>
-            <button disabled={!!busy} onclick={()=>prepare()}>Continue to pairing</button>
+          <p class="hint">{joining?'Join your existing dashboard. This Mac will run checks without a GitHub sign-in.':'Set up the dashboard and run checks on this Mac.'}</p>
+          <div class="specs">
+            <div><b>{report.system}</b> · {report.cores} cores</div>
+            <div>{report.memory} GiB memory · {report.free} GiB free</div>
+            <div>Virtualization {report.virtualization?'available':'unavailable'} · Linux image {report.template?'ready':'will set up'} · macOS builds {report.macos_ready?'ready':report.macos_qualified?'qualified':'unavailable'}</div>
+          </div>
+          {#if report.cleanupPending}
+            <p>Setup stopped before it could finish cleanup. Remove the temporary setup computer and check free space again? Your saved images stay in place. This won’t start a download.</p>
+            {#if report.lima}
+              <button disabled={!!busy} onclick={cleanupSetup}>Finish cleanup</button>
+            {:else}
+              <p>Restore Lima so GitterUp can remove the temporary computer.</p>
+              <button disabled={!!busy} onclick={inspect}>Check again</button>
+            {/if}
+          {:else if report.issue}
+            <p>{report.issue}</p>
+            <button disabled={!!busy} onclick={inspect}>Check again</button>
+            {#if !joining}
+              <p class="hint">Have another computer for checks? You can keep just the dashboard here.</p>
+              <button class="quiet" disabled={!!busy} onclick={()=>managerSetup()}>Manage other computers only</button>
+            {/if}
           {:else if offerRepair}
             <button disabled={!!busy} onclick={()=>prepare()}>Try again</button>
             <p>Still failing? Download a fresh copy of Linux. We’ll keep your saved image and switch only if the new copy passes.</p>
@@ -423,9 +592,22 @@
               <button class="quiet" disabled={!!busy} onclick={inspect}>Check again</button>
             {/if}
           {:else}
-            <p>{report.template?'We’ll use a temporary copy of your saved Linux image.':(report.lima?'':'We’ll download and verify a private copy of Lima (50 MB) for GitterUp. ')+'We’ll download Ubuntu and the tools for GitHub checks. Allow 24 GiB of free space and several minutes.'}</p>
-            <p class="hint">We’ll run a small sample program and remove the temporary computer. It uses 3 cores and 5 GiB of memory. Your personal folders stay outside.</p>
-            <button disabled={!!busy} onclick={()=>prepare()}>{report.template?'Verify this Mac':'Prepare this Mac'}</button>
+            <p>{report.template?'We’ll verify your saved Linux image.':(report.lima?'':'We’ll download and verify a private copy of Lima (50 MB) for GitterUp. ')+'We’ll set up Ubuntu and the tools for GitHub checks automatically.'}</p>
+            {#if report.macos_ready}
+              <p class="hint">macOS builds are already ready on this Mac.</p>
+            {:else if report.macos_qualified}
+              <label class="macos-opt">
+                <input type="checkbox" bind:checked={includeMacos}/>
+                <span><b>Also set up macOS builds</b><small>Downloads ~27 GB macOS base image and prepares disposable macOS ARM64 VMs automatically.</small></span>
+              </label>
+            {:else if report.macos_reason}
+              <div class="notice-card">
+                <b>Linux builds only on this Mac</b>
+                <p>{report.macos_reason} Continuing with Linux builds.</p>
+              </div>
+            {/if}
+            <p class="hint">Your personal folders stay outside every temporary build computer.</p>
+            <button disabled={!!busy} onclick={()=>prepare()}>{report.template && !includeMacos?'Verify this Mac':'Prepare this Mac'}</button>
           {/if}
         {/if}
         {#if !report.cleanupPending}
@@ -495,6 +677,17 @@
             <p class="hint">Closing this window hides GitterUp to the System Tray so builds keep running in the background.</p>
           {:else if workerStatus?.connected}
             <p>This Mac is connected to {manager||'your manager'}. You can close this window.</p>
+            {#if workerStatus.macosQualified && !workerStatus.macosReady}
+              <div class="notice-card">
+                <b>Enable macOS builds on this Mac</b>
+                <p>This Mac qualifies for disposable macOS ARM64 builds in addition to Linux (~27 GB download).</p>
+                {#if enablingMacos && elapsed!==null}
+                  <p class="waiting" role="status"><LoaderCircle class="motion-safe:animate-spin" size={16}/>{busy}… ({Math.floor(elapsed/60)}:{String(elapsed%60).padStart(2,'0')})</p>
+                {:else}
+                  <button disabled={!!busy||!!workerStatus.assigned} onclick={enableMacosBuilds}>Enable macOS builds</button>
+                {/if}
+              </div>
+            {/if}
             {#if !workerStatus.assigned}
               <p class="hint">To run a check, allow this Mac for a trusted project in your dashboard and select it under <b>Run on</b>.</p>
             {/if}
@@ -573,6 +766,17 @@
   .welcome .hero{min-height:530px}
   .hint{font-size:14px;margin-top:15px}
   .specs{padding:14px 18px;background:#edeee8;border-radius:14px;margin:18px 0;font-size:15px;line-height:1.8}
+  .checklist,.iso-box,.notice-card{padding:14px 16px;background:#f4f5f0;border:1px solid #d5dcd4;border-radius:14px;margin:14px 0;font-size:14px;line-height:1.6}
+  .notice-card{background:#fff8f3;border-color:#efc2ad}
+  .notice-card ul{margin:8px 0 0 18px;padding:0}
+  .notice-card p{margin:6px 0 0}
+  .iso-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+  .iso-head button{margin:0}
+  .iso-file{margin:8px 0 2px;font-size:14px}
+  .iso-path{margin:0;font-size:12px;color:#5c6862;overflow-wrap:anywhere}
+  .macos-opt{display:flex;align-items:flex-start;gap:10px;padding:12px 14px;background:#f4f5f0;border:1px solid #cfd8cf;border-radius:12px;cursor:pointer;font-weight:500}
+  .macos-opt input{width:auto;margin:3px 0 0}
+  .macos-opt small{display:block;font-size:13px;color:#55635b;margin-top:2px}
   .activity-card{padding:14px 18px;background:#fff6f2;border:1px solid #f4b79f;border-radius:14px;margin:16px 0}
   .activity-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px}
   .activity-eyebrow{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:#b24722}

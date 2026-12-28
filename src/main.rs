@@ -95,6 +95,12 @@ enum Action {
         #[command(subcommand)]
         action: images::Action,
     },
+    /// Idempotently prepare the sealed macOS ARM64 Tart base image on Apple Silicon Macs.
+    PrepareMacos {
+        /// Rebuild and replace an existing macOS base image.
+        #[arg(long)]
+        force: bool,
+    },
     /// Prepare a clean Linux image for this Mac.
     Init,
     /// Accept one registration over a trusted pipe. No management credential required.
@@ -1437,6 +1443,9 @@ async fn main() -> Result<()> {
     if matches!(opts.command, Action::Worker) {
         return machine::one_job(&images::selected(&root, &opts.image)?).await;
     }
+    if let Action::PrepareMacos { force } = opts.command {
+        return preflight::prepare_macos(force).await;
+    }
     if matches!(
         opts.command,
         Action::Preflight {
@@ -1598,6 +1607,7 @@ async fn main() -> Result<()> {
         | Action::Agent
         | Action::Connect { .. }
         | Action::Image { .. }
+        | Action::PrepareMacos { .. }
         | Action::Init
         | Action::Report { .. }
         | Action::Alerts { .. }

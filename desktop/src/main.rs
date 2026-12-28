@@ -160,6 +160,14 @@ fn prepare_mac(cmd: &mut Command, mut notify: impl FnMut(&str)) -> Result<()> {
                 "Starting a temporary computer…" => notify("verify"),
                 "Running the sample build…" => notify("sample"),
                 "Removing the temporary computer…" => notify("cleanup"),
+                "Downloading Tart…" => notify("tart"),
+                "Downloading macOS base image…" => notify("macos_download"),
+                "Booting temporary macOS computer…" => notify("macos_boot"),
+                "Installing GitHub Actions runner…" => notify("macos_runner"),
+                "Sealing macOS base image…" => notify("macos_seal"),
+                "macOS build computer is ready." | "macOS build computer is already ready." => {
+                    notify("macos_done")
+                }
                 other if reason.is_none() => {
                     reason = other.strip_prefix("Error: ").map(str::to_owned)
                 }
@@ -496,7 +504,18 @@ impl Setup {
                 forget_worker(dir)?;
                 Ok(Value::Null)
             }
-            "worker_connection" => worker_connection(dir, &update::target(true)?),
+            "worker_connection" => {
+                let mut status = worker_connection(dir, &update::target(true)?)?;
+                if let Ok(out) = manager(source, dir).arg("preflight").output()
+                    && out.status.success()
+                    && let Ok(preflight) = serde_json::from_slice::<Value>(&out.stdout)
+                {
+                    status["macosQualified"] = preflight["macos_qualified"].clone();
+                    status["macosReady"] = preflight["macos_ready"].clone();
+                    status["macosReason"] = preflight["macos_reason"].clone();
+                }
+                Ok(status)
+            }
             "worker_state" => Ok(Value::Bool(worker_running(dir)?)),
             "start_worker" => {
                 ensure!(
@@ -583,6 +602,10 @@ impl Setup {
                 result["worker"] = json!(dir.join("worker-link.json").is_file());
                 Ok(result)
             }
+            "prepare_macos" => {
+                prepare_mac(manager(source, dir).arg("prepare-macos"), notify)?;
+                Ok(json!({"macosReady": true}))
+            }
             "cancel_connect" => {
                 self.stop();
                 Ok(resume::progress(dir, false))
@@ -667,6 +690,7 @@ async fn first_run(
     action: String,
     org: Option<String>,
     enrollment: Option<Value>,
+    #[allow(unused_variables)] options: Option<Value>,
     progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<Value, String> {
     if window.label() != "welcome" {

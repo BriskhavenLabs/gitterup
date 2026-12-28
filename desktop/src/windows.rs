@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
     fs::{self, OpenOptions},
-    io::Write,
+    io::{BufRead, BufReader, Read, Write},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -21,6 +21,10 @@ use tauri::{
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const TRAY_ID: &str = "gitterup-tray";
 const DEFAULT_ROOT: &str = r"C:\GitterUp";
+const WINDOWS_ISO_DOWNLOAD_URL: &str = "https://www.microsoft.com/software-download/windows11";
+const EMBEDDED_BUILD_BASE_PS1: &str = include_str!("../../windows/Build-BaseImage.ps1");
+const EMBEDDED_PREPARE_GUEST_PS1: &str = include_str!("../../windows/Prepare-Guest.ps1");
+const EMBEDDED_INVOKE_GUEST_PS1: &str = include_str!("../../windows/Invoke-WorkerGuest.ps1");
 
 /// Resolve the active GitterUp data directory on Windows.
 /// Honors `GITTERUP_DATA`, then prefers whichever location already holds a saved
@@ -126,29 +130,6 @@ fn worker_binary(app: &AppHandle) -> Result<PathBuf> {
         }
     }
     bail!("Could not find bin\\gitterup.exe next to GitterUp or in C:\\GitterUp\\bin.")
-}
-
-/// Locate `Invoke-WorkerGuest.ps1` via env override, next to the desktop binary,
-/// in Tauri resources, or in `C:\GitterUp`.
-fn guest_script_path(app: &AppHandle) -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("GITTERUP_WINDOWS_SCRIPT").filter(|v| !v.is_empty()) {
-        let path = PathBuf::from(p);
-        if path.is_file() {
-            return Some(path);
-        }
-    }
-    let mut candidates = Vec::new();
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        candidates.push(dir.join("Invoke-WorkerGuest.ps1"));
-        candidates.push(dir.join("windows").join("Invoke-WorkerGuest.ps1"));
-    }
-    if let Ok(res) = app.path().resource_dir() {
-        candidates.push(res.join("Invoke-WorkerGuest.ps1"));
-    }
-    candidates.push(PathBuf::from(DEFAULT_ROOT).join("Invoke-WorkerGuest.ps1"));
-    candidates.into_iter().find(|p| p.is_file())
 }
 
 fn local_computer_name() -> String {
@@ -475,70 +456,190 @@ impl Drop for WinState {
 
 type SharedWin = Arc<Mutex<WinState>>;
 
-/// Inspect Windows host prerequisites (PowerShell 7, Hyper-V, Default Switch, base.vhdx,
-/// DPAPI guest credential, cores, memory, free disk space) without mutating host state.
-fn inspect_windows_host(app: &AppHandle, dir: &Path) -> Result<Value> {
-    let binary = worker_binary(app)?;
-    let out = hidden_cmd(&binary)
-        .args(["--data"])
-        .arg(dir)
-        .arg("preflight")
+/// Extract embedded Windows setup and worker helper scripts into `<data_dir>\scripts\`
+/// so `GitterUp.exe` works standalone on a fresh PC without any repository checkout.
+fn ensure_embedded_scripts(dir: &Path) -> Result<PathBuf> {
+    let scripts_dir = dir.join("scripts");
+    fs::create_dir_all(&scripts_dir)?;
+    for (name, body) in [
+        ("Build-BaseImage.ps1", EMBEDDED_BUILD_BASE_PS1),
+        ("Prepare-Guest.ps1", EMBEDDED_PREPARE_GUEST_PS1),
+        ("Invoke-WorkerGuest.ps1", EMBEDDED_INVOKE_GUEST_PS1),
+    ] {
+        let dest = scripts_dir.join(name);
+        let needs_write = fs::read_to_string(&dest)
+            .map(|existing| existing != body)
+            .unwrap_or(true);
+        if needs_write {
+            fs::write(&dest, body)?;
+        }
+    }
+    Ok(scripts_dir)
+}
+
+/// Locate PowerShell 7 (`pwsh.exe`), checking standard installation paths first so a
+/// freshly installed PowerShell 7 is detected immediately without restarting GitterUp.
+fn find_pwsh() -> Option<PathBuf> {
+    for candidate in [
+        PathBuf::from(r"C:\Program Files\PowerShell\7\pwsh.exe"),
+        PathBuf::from(r"C:\Program Files (x86)\PowerShell\7\pwsh.exe"),
+    ] {
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let candidate = dir.join("pwsh.exe");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Scan `%USERPROFILE%\Downloads` for the newest Windows 11 ISO (`Win11*.iso` / `Windows11*.iso`)
+/// so users who already downloaded the ISO get an automatic one-click selection.
+fn detect_windows_iso() -> Option<String> {
+    let downloads = std::env::var_os("USERPROFILE")
+        .filter(|v| !v.is_empty())
+        .map(|home| PathBuf::from(home).join("Downloads"))
+        .or_else(dirs::download_dir)?;
+    let entries = fs::read_dir(&downloads).ok()?;
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        if !lower.ends_with(".iso") {
+            continue;
+        }
+        if !(lower.contains("win11") || lower.contains("windows11") || lower.contains("windows_11"))
+        {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        if best.as_ref().is_none_or(|(prev, _)| modified > *prev) {
+            best = Some((modified, path));
+        }
+    }
+    best.map(|(_, path)| path.to_string_lossy().into_owned())
+}
+
+fn reboot_marker_path(dir: &Path) -> PathBuf {
+    dir.join("hyperv-reboot-pending")
+}
+
+/// Inspect Windows host qualification and idempotent setup step flags using built-in
+/// Windows PowerShell 5.1 so checks work cleanly even before PowerShell 7 or Hyper-V is installed.
+fn inspect_windows_host(_app: &AppHandle, dir: &Path) -> Result<Value> {
+    let base_disk = base_vhdx_path();
+    let drive_letter = base_disk
+        .to_string_lossy()
+        .chars()
+        .next()
+        .filter(|c| c.is_ascii_alphabetic())
+        .unwrap_or('C');
+    let escaped_switch = switch_name().replace('\'', "''");
+    let probe_script = format!(
+        r#"$ErrorActionPreference = 'SilentlyContinue'
+$os = Get-CimInstance Win32_OperatingSystem
+$cs = Get-CimInstance Win32_ComputerSystem
+$procs = @(Get-CimInstance Win32_Processor)
+$ed = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').EditionID
+$principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+$elevated = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+$hvPresent = [bool]$cs.HypervisorPresent
+$vtEnabled = @($procs | Where-Object {{ $_.VirtualizationFirmwareEnabled -eq $true }}).Count -gt 0
+$freeGiB = [Math]::Floor(((Get-PSDrive -Name '{drive_letter}' -PSProvider FileSystem).Free) / 1GB)
+$memGiB = [Math]::Floor($cs.TotalPhysicalMemory / 1GB)
+$hvEnabled = $false
+$rebootPending = $false
+if ($elevated) {{
+  try {{
+    $feat = Get-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All -ErrorAction Stop
+    if ($feat.State -eq 'Enabled') {{ $hvEnabled = $true }}
+    elseif ($feat.State -eq 'EnablePending') {{ $rebootPending = $true }}
+  }} catch {{}}
+}}
+if (!$hvEnabled -and !$rebootPending) {{
+  if ((Get-Command Get-VM -ErrorAction SilentlyContinue) -and (Get-Service vmms -ErrorAction SilentlyContinue)) {{
+    $hvEnabled = $true
+  }}
+}}
+$switchOk = $false
+if ($hvEnabled -and (Get-Command Get-VMSwitch -ErrorAction SilentlyContinue)) {{
+  $switchOk = [bool](Get-VMSwitch -Name '{escaped_switch}' -ErrorAction SilentlyContinue)
+}}
+[pscustomobject]@{{
+  caption = [string]$os.Caption
+  edition_id = [string]$ed
+  arch = [string]$env:PROCESSOR_ARCHITECTURE
+  cores = [int][Environment]::ProcessorCount
+  memory = [int]$memGiB
+  free = [int]$freeGiB
+  hypervisor_present = $hvPresent
+  vt_enabled = $vtEnabled
+  is_elevated = $elevated
+  hyperv_enabled = $hvEnabled
+  reboot_pending = $rebootPending
+  default_switch = $switchOk
+}} | ConvertTo-Json -Compress"#
+    );
+
+    let out = hidden_cmd("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &probe_script])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .output()?;
+        .output()
+        .context("Could not inspect this Windows PC.")?;
     ensure!(
         out.status.success(),
-        "Could not inspect this Windows PC. Confirm PowerShell 7 (pwsh) is installed and retry."
+        "Could not inspect this Windows PC's hardware and Windows edition."
     );
-    let mut report: Value = serde_json::from_slice(&out.stdout)?;
+    let probe: Value = serde_json::from_slice(&out.stdout)
+        .context("Could not parse Windows host inspection output.")?;
 
-    let pwsh_ok = hidden_cmd("pwsh")
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
-    let default_switch_ok = pwsh_ok
-        && hidden_cmd("pwsh")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                &format!(
-                    "if (Get-VMSwitch -Name '{}' -ErrorAction SilentlyContinue) {{ exit 0 }} else {{ exit 1 }}",
-                    switch_name().replace('\'', "''")
-                ),
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
-    let base_exists = base_vhdx_path().is_file();
+    let caption = probe["caption"].as_str().unwrap_or("Windows").trim().to_owned();
+    let edition_id = probe["edition_id"].as_str().unwrap_or("").trim().to_owned();
+    let arch = probe["arch"].as_str().unwrap_or("").trim().to_ascii_uppercase();
+    let cores = probe["cores"].as_u64().unwrap_or(0);
+    let memory = probe["memory"].as_u64().unwrap_or(0);
+    let free = probe["free"].as_u64().unwrap_or(0);
+    let hypervisor_present = probe["hypervisor_present"].as_bool().unwrap_or(false);
+    let vt_enabled = probe["vt_enabled"].as_bool().unwrap_or(false);
+    let is_elevated = probe["is_elevated"].as_bool().unwrap_or(false);
+    let hyperv_enabled = probe["hyperv_enabled"].as_bool().unwrap_or(false);
+    let default_switch = probe["default_switch"].as_bool().unwrap_or(false);
+
+    let reboot_marker = reboot_marker_path(dir);
+    if hyperv_enabled && reboot_marker.is_file() {
+        let _ = fs::remove_file(&reboot_marker);
+    }
+    let reboot_required =
+        !hyperv_enabled && (probe["reboot_pending"].as_bool().unwrap_or(false) || reboot_marker.is_file());
+
+    let pwsh_path = find_pwsh();
+    let pwsh_installed = pwsh_path.is_some();
+
+    let base_exists = base_disk.is_file();
     let cred_exists = credential_path().is_file();
-
-    let mut ready_issue: Option<String> = None;
-    if !pwsh_ok {
-        ready_issue = Some(
-            "Install PowerShell 7 (winget install --id Microsoft.PowerShell --exact) and click Check again."
-                .into(),
-        );
-    } else if !report["virtualization"].as_bool().unwrap_or(false) {
-        ready_issue = Some(
-            "Enable Hyper-V (Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V -All), reboot, and click Check again."
-                .into(),
-        );
-    } else if !default_switch_ok {
-        ready_issue = Some(format!(
-            "Hyper-V switch '{}' was not found. Enable the Hyper-V Default Switch and click Check again.",
-            switch_name()
-        ));
-    } else if !base_exists || !cred_exists {
-        ready_issue = Some(
-            "Build the sealed Windows base image first: pwsh -File .\\windows\\Build-BaseImage.ps1 -IsoPath <Win11.iso>"
-                .into(),
-        );
-    } else if let Some(script) = guest_script_path(app) {
-        let ready = hidden_cmd("pwsh")
+    let mut base_ready = base_exists && cred_exists;
+    if base_ready
+        && hyperv_enabled
+        && let Some(pwsh) = &pwsh_path
+        && let Ok(scripts_dir) = ensure_embedded_scripts(dir)
+    {
+        let ready = hidden_cmd(pwsh)
             .args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -546,7 +647,348 @@ fn inspect_windows_host(app: &AppHandle, dir: &Path) -> Result<Value> {
                 "Bypass",
                 "-File",
             ])
-            .arg(script)
+            .arg(scripts_dir.join("Invoke-WorkerGuest.ps1"))
+            .args(["-Action", "Ready", "-BaseDisk"])
+            .arg(&base_disk)
+            .arg("-WorkRoot")
+            .arg(work_root_path())
+            .arg("-CredentialPath")
+            .arg(credential_path())
+            .args(["-SwitchName", &switch_name()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ready {
+            base_ready = false;
+        }
+    }
+
+    // Hard qualification checks: warn clearly up-front before setup starts.
+    let mut qualification_issues: Vec<String> = Vec::new();
+    if arch != "AMD64" && arch != "X64" {
+        qualification_issues.push(format!(
+            "Windows builds require a 64-bit x64 Windows PC (detected {arch})."
+        ));
+    }
+    let ed_lower = edition_id.to_ascii_lowercase();
+    let cap_lower = caption.to_ascii_lowercase();
+    let is_home = matches!(
+        ed_lower.as_str(),
+        "core" | "coresinglelanguage" | "coren" | "corecountryspecific"
+    ) || (cap_lower.contains("home")
+        && !cap_lower.contains("pro")
+        && !cap_lower.contains("enterprise")
+        && !cap_lower.contains("education"));
+    if is_home {
+        qualification_issues.push(
+            "Windows Home does not include Hyper-V. Upgrade to Windows 10/11 Pro, Enterprise, or Education to run Windows builds."
+                .into(),
+        );
+    }
+    if !hypervisor_present && !vt_enabled {
+        qualification_issues.push(
+            "Hardware virtualization (Intel VT-x / AMD-V) is disabled in BIOS/UEFI. Enable virtualization in your PC firmware settings and restart."
+                .into(),
+        );
+    }
+    if cores < 4 {
+        qualification_issues.push(format!(
+            "Needs at least 4 processor cores ({cores} available)."
+        ));
+    }
+    if memory < 8 {
+        qualification_issues.push(format!(
+            "Needs at least 8 GiB of memory ({memory} GiB available)."
+        ));
+    }
+    let min_disk = if base_ready { 15 } else { 45 };
+    if free < min_disk {
+        qualification_issues.push(if base_ready {
+            format!("Needs at least 15 GiB free disk space to run Windows builds ({free} GiB available).")
+        } else {
+            format!("Needs at least 45 GiB free disk space to set up the Windows build image ({free} GiB available).")
+        });
+    }
+
+    let qualified = qualification_issues.is_empty();
+    let detected_iso = if base_ready {
+        None
+    } else {
+        detect_windows_iso()
+    };
+
+    Ok(json!({
+        "system": "Windows x64",
+        "edition": caption,
+        "cores": cores,
+        "memory": memory,
+        "free": free,
+        "virtualization": hyperv_enabled,
+        "lima": false,
+        "template": base_ready,
+        "qualified": qualified,
+        "qualification_issues": qualification_issues,
+        "is_elevated": is_elevated,
+        "hyperv_enabled": hyperv_enabled,
+        "reboot_required": reboot_required,
+        "pwsh_installed": pwsh_installed,
+        "pwsh": pwsh_installed,
+        "defaultSwitch": default_switch,
+        "credentialReady": cred_exists,
+        "base_ready": base_ready,
+        "detected_iso": detected_iso,
+        "issue": qualification_issues.first().cloned(),
+    }))
+}
+
+/// Re-launch GitterUp.exe with UAC Administrator elevation so it can enable Hyper-V
+/// and build the sealed Windows base VHDX without asking the user to open a terminal.
+fn relaunch_elevated(app: &AppHandle) -> Result<Value> {
+    let exe = std::env::current_exe().context("Could not locate GitterUp.exe")?;
+    let escaped = exe.to_string_lossy().replace('\'', "''");
+    let status = hidden_cmd("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!("Start-Process -FilePath '{escaped}' -Verb RunAs"),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .context("Could not request Administrator permission.")?;
+    ensure!(
+        status.success(),
+        "Administrator approval was cancelled. Click Continue as Administrator to finish setup."
+    );
+    app.exit(0);
+    Ok(json!({"relaunched": true}))
+}
+
+/// Open a native Windows file dialog filtered to `*.iso` files using hidden PowerShell STA.
+fn pick_windows_iso() -> Result<Value> {
+    let script = r#"Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.OpenFileDialog
+$dlg.Title = 'Choose Windows 11 x64 ISO'
+$dlg.Filter = 'Windows ISO files (*.iso)|*.iso'
+$downloads = Join-Path $env:USERPROFILE 'Downloads'
+if (Test-Path -LiteralPath $downloads) { $dlg.InitialDirectory = $downloads }
+if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+  [Console]::Out.Write($dlg.FileName)
+}"#;
+    let out = hidden_cmd("powershell.exe")
+        .args(["-NoProfile", "-STA", "-Command", script])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .context("Could not open the Windows file picker.")?;
+    let chosen = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    Ok(json!({"path": if chosen.is_empty() { Value::Null } else { json!(chosen) }}))
+}
+
+/// Idempotently set up Hyper-V, PowerShell 7, and the sealed Windows 11 base VHDX
+/// entirely inside GitterUp.exe with live UI progress and zero terminal windows.
+fn setup_windows(
+    app: &AppHandle,
+    dir: &Path,
+    iso_path: Option<String>,
+    mut notify: impl FnMut(&str),
+) -> Result<Value> {
+    let report = inspect_windows_host(app, dir)?;
+    if !report["qualified"].as_bool().unwrap_or(false) {
+        let msg = report["qualification_issues"]
+            .as_array()
+            .and_then(|arr| arr.first())
+            .and_then(|v| v.as_str())
+            .unwrap_or("This Windows PC does not meet the requirements for Windows builds.");
+        bail!("{msg}");
+    }
+
+    let paired = dir.join("worker-link.json").is_file();
+    if report["base_ready"].as_bool().unwrap_or(false)
+        && report["hyperv_enabled"].as_bool().unwrap_or(false)
+        && report["pwsh_installed"].as_bool().unwrap_or(false)
+        && !report["reboot_required"].as_bool().unwrap_or(false)
+    {
+        notify("win_done");
+        return Ok(json!({"ready": true, "reboot_required": false, "worker": paired}));
+    }
+
+    if report["reboot_required"].as_bool().unwrap_or(false) {
+        return Ok(json!({"ready": false, "reboot_required": true, "worker": paired}));
+    }
+
+    ensure!(
+        report["is_elevated"].as_bool().unwrap_or(false),
+        "Administrator permission is required to enable Hyper-V and build the Windows image. Click Continue as Administrator."
+    );
+
+    // Step 1: Enable Hyper-V if needed.
+    if !report["hyperv_enabled"].as_bool().unwrap_or(false) {
+        notify("win_hyperv");
+        let dism = hidden_cmd("dism.exe")
+            .args([
+                "/Online",
+                "/Enable-Feature",
+                "/FeatureName:Microsoft-Hyper-V-All",
+                "/All",
+                "/NoRestart",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .context("Could not run Windows feature setup for Hyper-V.")?;
+        let code = dism.status.code().unwrap_or(-1);
+        if code == 3010 || code == 194 {
+            let _ = fs::create_dir_all(dir);
+            let _ = fs::write(reboot_marker_path(dir), b"pending");
+            return Ok(json!({"ready": false, "reboot_required": true, "worker": paired}));
+        }
+        if code != 0 {
+            let stdout_text = String::from_utf8_lossy(&dism.stdout);
+            let stderr_text = String::from_utf8_lossy(&dism.stderr);
+            let detail = stdout_text
+                .lines()
+                .chain(stderr_text.lines())
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("Could not enable Hyper-V.")
+                .trim()
+                .to_owned();
+            bail!("Could not enable Hyper-V (exit {code}): {detail}");
+        }
+        let after = inspect_windows_host(app, dir)?;
+        if !after["hyperv_enabled"].as_bool().unwrap_or(false) {
+            let _ = fs::create_dir_all(dir);
+            let _ = fs::write(reboot_marker_path(dir), b"pending");
+            return Ok(json!({"ready": false, "reboot_required": true, "worker": paired}));
+        }
+    }
+
+    // Step 2: Install PowerShell 7 automatically if missing.
+    let pwsh_exe = match find_pwsh() {
+        Some(path) => path,
+        None => {
+            notify("win_pwsh");
+            let winget = hidden_cmd("winget.exe")
+                .args([
+                    "install",
+                    "--id",
+                    "Microsoft.PowerShell",
+                    "--exact",
+                    "--silent",
+                    "--accept-package-agreements",
+                    "--accept-source-agreements",
+                ])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .output()
+                .context("Could not run winget to install PowerShell 7.")?;
+            ensure!(
+                winget.status.success() || find_pwsh().is_some(),
+                "Could not install PowerShell 7 automatically. Check your internet connection and retry."
+            );
+            find_pwsh().context(
+                "PowerShell 7 finished installing but pwsh.exe was not found yet. Close and reopen GitterUp to continue.",
+            )?
+        }
+    };
+
+    // Step 3: Build the sealed base VHDX + DPAPI credential using the embedded scripts.
+    let current = inspect_windows_host(app, dir)?;
+    if !current["base_ready"].as_bool().unwrap_or(false) {
+        let chosen_iso = iso_path
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .or_else(|| current["detected_iso"].as_str().map(str::to_owned))
+            .context("Choose a Windows 11 x64 ISO file first.")?;
+        ensure!(
+            Path::new(&chosen_iso).is_file(),
+            "The selected Windows 11 ISO file could not be found."
+        );
+        let scripts_dir = ensure_embedded_scripts(dir)?;
+        notify("win_iso");
+        let mut child = hidden_cmd(&pwsh_exe)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(scripts_dir.join("Build-BaseImage.ps1"))
+            .arg("-IsoPath")
+            .arg(&chosen_iso)
+            .arg("-OutputPath")
+            .arg(base_vhdx_path())
+            .arg("-CredentialPath")
+            .arg(credential_path())
+            .args(["-SwitchName", &switch_name()])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("Could not start the Windows base image builder.")?;
+
+        let stderr_pipe = child.stderr.take();
+        let stderr_reader = std::thread::spawn(move || -> String {
+            let mut text = String::new();
+            if let Some(mut pipe) = stderr_pipe {
+                let _ = pipe.read_to_string(&mut text);
+            }
+            text
+        });
+
+        let mut last_stdout_err: Option<String> = None;
+        if let Some(stdout) = child.stdout.take() {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines().map_while(Result::ok) {
+                let trimmed = line.trim();
+                if trimmed == "Mounting Windows 11 ISO…" {
+                    notify("win_iso");
+                } else if trimmed.starts_with("Applying ") && trimmed.ends_with("image…") {
+                    notify("win_apply");
+                } else if trimmed == "Writing unattended configuration…" {
+                    notify("win_unattend");
+                } else if trimmed == "Booting temporary Windows VM…" {
+                    notify("win_boot");
+                } else if trimmed == "Installing Git and GitHub Actions runner…" {
+                    notify("win_runner");
+                } else if trimmed == "Sealing Windows base image…" {
+                    notify("win_seal");
+                } else if trimmed == "Windows base image ready." {
+                    notify("win_done");
+                } else if !trimmed.is_empty() {
+                    last_stdout_err = Some(trimmed.to_owned());
+                }
+            }
+        }
+
+        let status = child.wait()?;
+        let stderr_text = stderr_reader.join().unwrap_or_default();
+        if !status.success() {
+            let detail = stderr_text
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .map(str::to_owned)
+                .or(last_stdout_err)
+                .unwrap_or_else(|| {
+                    "Could not finish building the Windows base image. Check disk space and retry."
+                        .into()
+                });
+            bail!("{detail}");
+        }
+
+        let verify = hidden_cmd(&pwsh_exe)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(scripts_dir.join("Invoke-WorkerGuest.ps1"))
             .args(["-Action", "Ready", "-BaseDisk"])
             .arg(base_vhdx_path())
             .arg("-WorkRoot")
@@ -557,26 +999,21 @@ fn inspect_windows_host(app: &AppHandle, dir: &Path) -> Result<Value> {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .output()?;
-        if !ready.status.success() {
-            let detail = String::from_utf8_lossy(&ready.stderr).trim().to_owned();
-            ready_issue = Some(if detail.is_empty() {
-                "Windows Hyper-V worker prerequisites are not ready. See windows/README.md.".into()
-            } else {
-                detail
-            });
+        if !verify.status.success() {
+            let detail = String::from_utf8_lossy(&verify.stderr).trim().to_owned();
+            bail!(
+                "{}",
+                if detail.is_empty() {
+                    "The sealed Windows base image did not pass readiness verification."
+                } else {
+                    &detail
+                }
+            );
         }
     }
 
-    report["pwsh"] = json!(pwsh_ok);
-    report["defaultSwitch"] = json!(default_switch_ok);
-    report["credentialReady"] = json!(cred_exists);
-    report["template"] = json!(base_exists && cred_exists && ready_issue.is_none());
-    if report["issue"].is_null()
-        && let Some(issue) = ready_issue
-    {
-        report["issue"] = json!(issue);
-    }
-    Ok(report)
+    notify("win_done");
+    Ok(json!({"ready": true, "reboot_required": false, "worker": paired}))
 }
 
 /// Show and focus the main GitterUp window, creating it if it does not exist yet.
@@ -623,10 +1060,12 @@ pub(crate) async fn first_run(
     action: String,
     #[allow(unused_variables)] org: Option<String>,
     enrollment: Option<Value>,
-    #[allow(unused_variables)] progress: Option<tauri::ipc::JavaScriptChannelId>,
+    options: Option<Value>,
+    progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<Value, String> {
     let shared = state.inner().clone();
     let app = window.app_handle().clone();
+    let progress = progress.map(|id| id.channel_on::<_, String>(window.as_ref().clone()));
     tauri::async_runtime::spawn_blocking(move || -> Result<Value> {
         let dir = data_dir()?;
         let mut guard = shared
@@ -634,11 +1073,53 @@ pub(crate) async fn first_run(
             .map_err(|_| anyhow::anyhow!("Reopen GitterUp and retry."))?;
         match action.as_str() {
             "inspect" => inspect_windows_host(&app, &dir),
+            "relaunch_elevated" => relaunch_elevated(&app),
+            "pick_windows_iso" => pick_windows_iso(),
+            "open_url" => {
+                let url = options
+                    .as_ref()
+                    .and_then(|v| v["url"].as_str())
+                    .unwrap_or("");
+                ensure!(
+                    url == WINDOWS_ISO_DOWNLOAD_URL,
+                    "Unsupported external link."
+                );
+                let _ = hidden_cmd("cmd.exe")
+                    .args(["/C", "start", "", WINDOWS_ISO_DOWNLOAD_URL])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+                Ok(Value::Null)
+            }
+            "setup_windows" => {
+                let iso_path = options
+                    .as_ref()
+                    .and_then(|v| v["isoPath"].as_str())
+                    .map(str::to_owned);
+                let result = setup_windows(&app, &dir, iso_path, |stage| {
+                    if let Some(channel) = &progress {
+                        let _ = channel.send(stage.to_owned());
+                    }
+                })?;
+                if result["ready"].as_bool().unwrap_or(false) {
+                    guard.prepared = true;
+                }
+                Ok(result)
+            }
             "prepare" => {
                 let report = inspect_windows_host(&app, &dir)?;
-                if let Some(issue) = report["issue"].as_str() {
-                    bail!("{issue}");
+                if !report["qualified"].as_bool().unwrap_or(false) {
+                    let msg = report["issue"]
+                        .as_str()
+                        .unwrap_or("This Windows PC does not meet the requirements for Windows builds.");
+                    bail!("{msg}");
                 }
+                ensure!(
+                    report["base_ready"].as_bool().unwrap_or(false)
+                        && report["hyperv_enabled"].as_bool().unwrap_or(false)
+                        && report["pwsh_installed"].as_bool().unwrap_or(false),
+                    "Finish setting up this Windows PC before pairing."
+                );
                 guard.prepared = true;
                 Ok(json!({
                     "registered": false,

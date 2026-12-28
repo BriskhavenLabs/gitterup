@@ -6,6 +6,9 @@ use std::path::Path;
 use tokio::process::Command;
 
 const GIB: u64 = 1024 * 1024 * 1024;
+const MACOS_MIN_RAM_GIB: u64 = 16;
+const MACOS_MIN_MAJOR: u64 = 15;
+
 #[derive(Serialize)]
 struct Report {
     system: String,
@@ -17,9 +20,54 @@ struct Report {
     qemu: bool,
     firmware: bool,
     template: bool,
+    macos_qualified: bool,
+    macos_ready: bool,
+    macos_reason: Option<String>,
     issue: Option<String>,
 }
 impl Report {
+    /// Evaluate whether this machine qualifies for disposable macOS ARM64 Tart VMs
+    /// and populate `macos_qualified`, `macos_ready`, and `macos_reason`. No I/O or errors.
+    fn apply_macos_qualification(&mut self, macos_major: u64, macos_ready: bool) {
+        self.macos_ready = macos_ready;
+        let reason = if self.system != "Apple Silicon Mac" {
+            Some("macOS builds require an Apple Silicon Mac.".into())
+        } else if !self.virtualization {
+            Some("Virtualization is unavailable on this Mac.".into())
+        } else if macos_major > 0 && macos_major < MACOS_MIN_MAJOR {
+            Some(format!(
+                "macOS builds require macOS {MACOS_MIN_MAJOR} or later (macOS {macos_major} detected)."
+            ))
+        } else if self.memory < MACOS_MIN_RAM_GIB {
+            Some(format!(
+                "Needs at least {MACOS_MIN_RAM_GIB} GiB of memory for macOS builds ({} GiB available).",
+                self.memory
+            ))
+        } else {
+            let required_gib = if macos_ready {
+                machine::RUN_GIB
+            } else {
+                machine::MACOS_SETUP_GIB
+            };
+            if self.free < required_gib {
+                Some(if macos_ready {
+                    format!(
+                        "Needs at least {required_gib} GiB free disk space to run macOS builds ({} GiB available).",
+                        self.free
+                    )
+                } else {
+                    format!(
+                        "Needs at least {required_gib} GiB free disk space to set up macOS builds ({} GiB available).",
+                        self.free
+                    )
+                })
+            } else {
+                None
+            }
+        };
+        self.macos_qualified = reason.is_none();
+        self.macos_reason = reason;
+    }
     fn issue(&self) -> Option<&str> {
         let linux = matches!(self.system.as_str(), "Linux ARM64" | "Linux x64");
         let windows = self.system == "Windows x64";
@@ -111,42 +159,137 @@ async fn available(tool: &str) -> bool {
         .is_ok_and(|out| out.status.success())
 }
 
+#[cfg(target_os = "macos")]
+async fn macos_major_version() -> u64 {
+    let Ok(out) = Command::new("/usr/bin/sw_vers")
+        .arg("-productVersion")
+        .output()
+        .await
+    else {
+        return 0;
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .split('.')
+        .next()
+        .and_then(|major| major.parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+#[cfg(not(target_os = "macos"))]
+async fn macos_major_version() -> u64 {
+    0
+}
+
+/// Fast, non-blocking macOS qualification snapshot for the live dashboard.
+/// Caches immutable host specs (RAM, virtualization, macOS major version) once
+/// and reads only live free disk space + `gitterup-macos-base` presence.
+pub(crate) fn macos_qualification_fast() -> (bool, bool, Option<String>) {
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        return (
+            false,
+            false,
+            Some("macOS builds require an Apple Silicon Mac.".into()),
+        );
+    }
+    static HOST_SPECS: std::sync::OnceLock<(u64, bool, u64)> = std::sync::OnceLock::new();
+    let &(mem_gib, hv, major) = HOST_SPECS.get_or_init(|| {
+        let sysctl_u64 = |name: &str| {
+            std::process::Command::new("/usr/sbin/sysctl")
+                .args(["-n", name])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().ok())
+                .unwrap_or(0)
+        };
+        let major = std::process::Command::new("/usr/bin/sw_vers")
+            .arg("-productVersion")
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .trim()
+                    .split('.')
+                    .next()
+                    .and_then(|v| v.parse::<u64>().ok())
+            })
+            .unwrap_or(0);
+        (
+            sysctl_u64("hw.memsize") / GIB,
+            sysctl_u64("kern.hv_support") == 1,
+            major,
+        )
+    });
+    let mut report = Report {
+        system: "Apple Silicon Mac".into(),
+        cores: std::thread::available_parallelism()
+            .map(|n| n.get() as u64)
+            .unwrap_or(0),
+        memory: mem_gib,
+        free: machine::free_gib().unwrap_or(0),
+        virtualization: hv,
+        lima: false,
+        qemu: false,
+        firmware: false,
+        template: false,
+        macos_qualified: false,
+        macos_ready: false,
+        macos_reason: None,
+        issue: None,
+    };
+    let ready = machine::has_macos_base_fast();
+    report.apply_macos_qualification(major, ready);
+    (report.macos_qualified, report.macos_ready, report.macos_reason)
+}
+
 #[cfg(target_os = "windows")]
 async fn windows_memory() -> Result<u64> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let out = Command::new("pwsh")
-        .creation_flags(CREATE_NO_WINDOW)
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory",
-        ])
-        .output()
-        .await
-        .context("Install PowerShell 7 (pwsh) to inspect Windows memory")?;
-    ensure!(out.status.success(), "Windows memory information is unavailable");
-    let bytes: u64 = String::from_utf8_lossy(&out.stdout)
-        .trim()
-        .parse()
-        .context("Windows memory information is unavailable")?;
-    Ok(bytes / GIB)
+    for shell in ["pwsh", "powershell.exe"] {
+        let Ok(out) = Command::new(shell)
+            .creation_flags(CREATE_NO_WINDOW)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory",
+            ])
+            .output()
+            .await
+        else {
+            continue;
+        };
+        if out.status.success()
+            && let Ok(bytes) = String::from_utf8_lossy(&out.stdout).trim().parse::<u64>()
+        {
+            return Ok(bytes / GIB);
+        }
+    }
+    anyhow::bail!("Windows memory information is unavailable")
 }
 
 #[cfg(target_os = "windows")]
 async fn windows_hyperv_available() -> bool {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    Command::new("pwsh")
-        .creation_flags(CREATE_NO_WINDOW)
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "if (Get-Command Get-VM -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }",
-        ])
-        .status()
-        .await
-        .is_ok_and(|status| status.success())
+    for shell in ["pwsh", "powershell.exe"] {
+        if Command::new(shell)
+            .creation_flags(CREATE_NO_WINDOW)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "if (Get-Command Get-VM -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }",
+            ])
+            .status()
+            .await
+            .is_ok_and(|status| status.success())
+        {
+            return true;
+        }
+    }
+    false
 }
 
 // Do not launch Lima or QEMU here. New users can check capacity before
@@ -195,6 +338,9 @@ async fn hardware() -> Result<Report> {
         qemu: false,
         lima: false,
         template: false,
+        macos_qualified: false,
+        macos_ready: false,
+        macos_reason: None,
         issue: None,
     })
 }
@@ -289,12 +435,31 @@ async fn inspect() -> Result<Report> {
     } else {
         lima && machine::has_base().await?
     };
+    let macos_major = macos_major_version().await;
+    let macos_ready = machine::macos_base_ready().await;
+    report.apply_macos_qualification(macos_major, macos_ready);
     let resolved = machine::storage_dir()?;
     report.issue = report.issue().map(String::from);
     if !windows && report.issue.is_none() && !fits_socket(&resolved) {
         report.issue=Some("The folder path for Lima is too long for a socket. Use a shorter home folder or Lima directory and retry.".into())
     }
     Ok(report)
+}
+
+/// Idempotently verify macOS qualification and prepare the sealed macOS ARM64 base VM
+/// using the embedded script so desktop apps never depend on a repository checkout.
+pub(crate) async fn prepare_macos(force: bool) -> Result<()> {
+    let report = inspect().await?;
+    if !force && report.macos_ready && report.macos_qualified {
+        eprintln!("macOS build computer is already ready.");
+        return Ok(());
+    }
+    if !report.macos_qualified
+        && let Some(reason) = report.macos_reason
+    {
+        anyhow::bail!("{reason}");
+    }
+    machine::prepare_macos(force).await
 }
 
 /// Report hardware and prerequisites as JSON. With consent, install a private copy of Lima on
@@ -416,6 +581,9 @@ mod tests {
             qemu: false,
             firmware: false,
             template: false,
+            macos_qualified: false,
+            macos_ready: false,
+            macos_reason: None,
             issue: None,
         };
         report.system = "Linux x64".into();
@@ -473,6 +641,9 @@ mod tests {
             qemu: false,
             firmware: false,
             template: false,
+            macos_qualified: false,
+            macos_ready: false,
+            macos_reason: None,
             issue: None,
         };
         assert!(report.issue().is_some());
@@ -488,6 +659,49 @@ mod tests {
     }
 
     #[test]
+    fn macos_qualification_checks_disk_ram_and_version() {
+        let mut report = Report {
+            system: "Apple Silicon Mac".into(),
+            cores: 10,
+            memory: 32,
+            free: 21,
+            virtualization: true,
+            lima: true,
+            qemu: false,
+            firmware: false,
+            template: true,
+            macos_qualified: false,
+            macos_ready: false,
+            macos_reason: None,
+            issue: None,
+        };
+        report.apply_macos_qualification(26, false);
+        assert!(!report.macos_qualified);
+        assert!(report.macos_reason.as_deref().unwrap().contains("50 GiB"));
+        assert!(report.macos_reason.as_deref().unwrap().contains("21 GiB"));
+
+        report.apply_macos_qualification(26, true);
+        assert!(report.macos_qualified);
+        assert!(report.macos_ready);
+        assert!(report.macos_reason.is_none());
+
+        report.free = 120;
+        report.memory = 8;
+        report.apply_macos_qualification(26, false);
+        assert!(!report.macos_qualified);
+        assert!(report.macos_reason.as_deref().unwrap().contains("16 GiB"));
+
+        report.memory = 16;
+        report.apply_macos_qualification(14, false);
+        assert!(!report.macos_qualified);
+        assert!(report.macos_reason.as_deref().unwrap().contains("macOS 15"));
+
+        report.apply_macos_qualification(15, false);
+        assert!(report.macos_qualified);
+        assert!(report.macos_reason.is_none());
+    }
+
+    #[test]
     fn windows_x64_requires_hyper_v_and_minimum_resources() {
         let mut report = Report {
             system: "Windows x64".into(),
@@ -499,6 +713,9 @@ mod tests {
             qemu: false,
             firmware: false,
             template: true,
+            macos_qualified: false,
+            macos_ready: false,
+            macos_reason: None,
             issue: None,
         };
         assert!(report.issue().unwrap().contains("Hyper-V"));

@@ -207,6 +207,7 @@ mod tests {
             connections: Some(root.clone()),
             pending: Default::default(),
             image_task: Default::default(),
+            macos_task: Default::default(),
             revision: Default::default(),
             desktop: false,
             host: "localhost".into(),

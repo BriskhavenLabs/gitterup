@@ -27,9 +27,13 @@ Options:
   --name <vm-name>          Local Tart base VM name (default: gitterup-macos-base)
   --runner-version <semver> Pin a specific GitHub Actions runner version (default: latest)
   --timeout <seconds>       Max seconds to wait for guest boot (default: 180)
-  --force                   Replace an existing local VM with the same name
+  --force                   Rebuild and replace an existing local base VM
   -h, --help                Show this help text
 EOF
+}
+
+progress() {
+  printf '%s\n' "$1" >&2
 }
 
 while [[ $# -gt 0 ]]; do
@@ -99,7 +103,7 @@ find_tart() {
 }
 
 install_tart() {
-  echo "Tart not found; downloading official signed Tart bundle..."
+  progress "Downloading Tart…"
   mkdir -p "$TART_TOOLS_DIR"
   local tmp_dir
   tmp_dir="$(mktemp -d)"
@@ -107,7 +111,7 @@ install_tart() {
   curl -fsSL --retry 3 "$TART_RELEASE_URL" -o "$tmp_dir/tart.tar.gz"
   tar -xzf "$tmp_dir/tart.tar.gz" -C "$tmp_dir"
   if [[ ! -x "$tmp_dir/tart.app/Contents/MacOS/tart" ]]; then
-    echo "Downloaded archive did not contain tart.app/Contents/MacOS/tart." >&2
+    echo "Error: Downloaded Tart archive did not contain tart.app/Contents/MacOS/tart." >&2
     exit 1
   fi
   rm -rf "$TART_TOOLS_DIR/tart.app"
@@ -120,13 +124,29 @@ echo "Using Tart: $TART ($("$TART" --version))"
 
 if "$TART" list --source local -q | grep -Fxq "$NAME"; then
   if [[ "$FORCE" -ne 1 ]]; then
-    echo "Base VM '$NAME' already exists. Pass --force to replace it." >&2
-    exit 1
+    if "$TART" list --source local --format json | python3 -c '
+import json, sys
+name = sys.argv[1]
+for vm in json.load(sys.stdin):
+    if vm.get("Name") == name:
+        sys.exit(0 if not vm.get("Running", False) else 1)
+sys.exit(2)
+' "$NAME"; then
+      progress "macOS build computer is already ready."
+      echo "macOS base image '$NAME' is already ready."
+      exit 0
+    fi
+    echo "Stopping running base VM '$NAME'..."
+    "$TART" stop "$NAME" --timeout 60 >/dev/null 2>&1 || true
+    progress "macOS build computer is already ready."
+    echo "macOS base image '$NAME' is already ready."
+    exit 0
   fi
 fi
 
 if ! "$TART" list --source oci -q | grep -Fxq "$SOURCE" && \
    ! "$TART" list --source local -q | grep -Fxq "$SOURCE"; then
+  progress "Downloading macOS base image…"
   echo "Pulling macOS base image '$SOURCE'..."
   "$TART" pull "$SOURCE"
 fi
@@ -223,6 +243,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
+progress "Booting temporary macOS computer…"
 echo "Booting '$STAGING' headlessly (${VM_CPUS} vCPU, ${VM_MEM_MB} MiB RAM)..."
 "$TART" run --no-graphics --no-audio "$STAGING" >"$RUN_LOG" 2>&1 &
 VM_PID=$!
@@ -231,7 +252,7 @@ DEADLINE=$(( $(date +%s) + TIMEOUT ))
 READY=0
 while (( $(date +%s) < DEADLINE )); do
   if ! kill -0 "$VM_PID" 2>/dev/null; then
-    echo "Tart VM process exited before guest agent became ready." >&2
+    echo "Error: Temporary macOS computer exited before guest agent became ready." >&2
     exit 1
   fi
   if "$TART" exec "$STAGING" /usr/bin/true >/dev/null 2>&1; then
@@ -242,10 +263,11 @@ while (( $(date +%s) < DEADLINE )); do
 done
 
 if [[ "$READY" -ne 1 ]]; then
-  echo "Timed out after ${TIMEOUT}s waiting for Tart guest agent in '$STAGING'." >&2
+  echo "Error: Timed out after ${TIMEOUT}s waiting for the temporary macOS computer to boot." >&2
   exit 1
 fi
 
+progress "Installing GitHub Actions runner…"
 echo "Guest agent ready; installing GitHub Actions runner inside '$STAGING'..."
 "$TART" exec -i "$STAGING" /bin/bash -s -- "$RUNNER_URL" "$RUNNER_SHA" <<'GUEST_EOF'
 set -euo pipefail
@@ -317,6 +339,7 @@ echo "Installed GitHub Actions runner v$VER at $TARGET_DIR"
 sync
 GUEST_EOF
 
+progress "Sealing macOS base image…"
 echo "Flushing disk and shutting down '$STAGING' cleanly..."
 "$TART" exec "$STAGING" /bin/sh -lc 'sync && (sudo -n shutdown -h now || true)' >/dev/null 2>&1 || true
 SHUTDOWN_DEADLINE=$(( $(date +%s) + 60 ))
@@ -346,8 +369,9 @@ for vm in vms:
         sys.exit(0 if not vm.get("Running", False) else 1)
 sys.exit(2)
 ' "$NAME"; then
+  progress "macOS build computer is ready."
   echo "macOS base image '$NAME' is sealed, stopped, and ready for GitterUp."
 else
-  echo "Could not verify that '$NAME' is stopped." >&2
+  echo "Error: Could not verify that '$NAME' is stopped." >&2
   exit 1
 fi

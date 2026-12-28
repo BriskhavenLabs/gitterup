@@ -57,11 +57,17 @@ param(
     [string]$Edition = 'Windows 11 Pro',
     [ValidateRange(30, 500)][int]$SizeGB = 60,
     [string]$SwitchName = 'Default Switch',
-    [ValidateRange(5, 120)][int]$TimeoutMinutes = 25
+    [ValidateRange(5, 120)][int]$TimeoutMinutes = 25,
+    [switch]$Force
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+function Write-ProgressMarker([string]$Message) {
+    Write-Output $Message
+    try { [Console]::Out.Flush() } catch {}
+}
 
 # 1. Verify host prerequisites (Admin, PowerShell 7, X64, Hyper-V, Default Switch, sibling scripts).
 if ($PSVersionTable.PSVersion.Major -lt 7) {
@@ -100,18 +106,39 @@ if ($isoItem.PSIsContainer -or $isoItem.Extension -ne '.iso' -or $isoItem.FullNa
 if ($OutputPath.StartsWith('\\') -or [IO.Path]::GetExtension($OutputPath) -ne '.vhdx') {
     throw "OutputPath '$OutputPath' must be a local .vhdx path."
 }
-if (Test-Path -LiteralPath $OutputPath) {
-    throw "Output VHDX '$OutputPath' already exists. Remove or rename it before rebuilding."
-}
-$buildVmName = 'GitterUp-Base-Build'
-if (Get-VM -Name $buildVmName -ErrorAction SilentlyContinue) {
-    throw "Temporary build VM '$buildVmName' already exists. Remove it in Hyper-V before retrying."
-}
 
 $outputDir = Split-Path -Path $OutputPath -Parent
 $credDir = Split-Path -Path $CredentialPath -Parent
 $workRoot = Join-Path $outputDir 'work'
 New-Item -ItemType Directory -Path $outputDir, $credDir, $workRoot -Force | Out-Null
+
+# Idempotency check: if both base.vhdx and guest credential already exist and Ready passes, succeed immediately.
+if (!$Force -and (Test-Path -LiteralPath $OutputPath) -and (Test-Path -LiteralPath $CredentialPath)) {
+    $null = & pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $invokeGuestScript `
+        -Action Ready `
+        -BaseDisk $OutputPath `
+        -WorkRoot $workRoot `
+        -CredentialPath $CredentialPath `
+        -SwitchName $SwitchName 2>&1
+    if ($LASTEXITCODE -eq 0) {
+        Write-ProgressMarker 'Windows base image ready.'
+        exit 0
+    }
+}
+
+# Clean up any leftover staging VM or partial VHDX from an interrupted prior run.
+$buildVmName = 'GitterUp-Base-Build'
+$staleVm = Get-VM -Name $buildVmName -ErrorAction SilentlyContinue
+if ($staleVm) {
+    if ($staleVm.State -ne 'Off') {
+        Stop-VM -VM $staleVm -TurnOff -Force -ErrorAction SilentlyContinue
+    }
+    Remove-VM -VM $staleVm -Force
+}
+if (Test-Path -LiteralPath $OutputPath) {
+    Dismount-VHD -Path $OutputPath -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $OutputPath -Force
+}
 
 # Check at least 20 GiB free on the output drive for the dynamic VHDX.
 $driveName = ([IO.Path]::GetPathRoot((Get-Item -LiteralPath $outputDir).FullName)).TrimEnd('\').TrimEnd(':')
@@ -204,7 +231,7 @@ $vhdMounted = $false
 $buildSucceeded = $false
 
 try {
-    Write-Host "Mounting Windows ISO '$($isoItem.FullName)'..."
+    Write-ProgressMarker 'Mounting Windows 11 ISO…'
     $null = Mount-DiskImage -ImagePath $isoItem.FullName -PassThru
     $isoMounted = $true
 
@@ -257,16 +284,16 @@ try {
     Format-Volume -Partition $winPart -FileSystem NTFS -NewFileSystemLabel 'Windows' -Confirm:$false | Out-Null
     $winDrive = Get-PartitionDriveLetter -DiskNumber $diskNumber -PartitionNumber $winPart.PartitionNumber
 
-    Write-Host "Applying Windows image to ${winDrive}:\ (this takes a few minutes)..."
-    & dism.exe /English /Apply-Image "/ImageFile:$imageFile" "/Index:$($selected.Index)" "/ApplyDir:${winDrive}:\"
+    Write-ProgressMarker "Applying $($selected.Name) image…"
+    $dismOut = & dism.exe /English /Apply-Image "/ImageFile:$imageFile" "/Index:$($selected.Index)" "/ApplyDir:${winDrive}:\" 2>&1
     if ($LASTEXITCODE -ne 0) {
-        throw "dism.exe /Apply-Image failed with exit code $LASTEXITCODE."
+        throw "dism.exe /Apply-Image failed with exit code $LASTEXITCODE`: $($dismOut | Select-Object -Last 5 | Out-String)"
     }
 
-    Write-Host "Writing UEFI boot files to ${efiDrive}:..."
-    & bcdboot.exe "${winDrive}:\Windows" /s "${efiDrive}:" /f UEFI
+    Write-ProgressMarker 'Writing unattended configuration…'
+    $bcdOut = & bcdboot.exe "${winDrive}:\Windows" /s "${efiDrive}:" /f UEFI 2>&1
     if ($LASTEXITCODE -ne 0) {
-        throw "bcdboot.exe failed with exit code $LASTEXITCODE."
+        throw "bcdboot.exe failed with exit code $LASTEXITCODE`: $($bcdOut -join ' ')"
     }
 
     # Mark the FAT32 boot partition as an EFI System Partition so Gen-2 UEFI firmware boots it.
@@ -507,7 +534,7 @@ try {
 
     # 4. Boot temporary Gen-2 Hyper-V VM headless until provisioning shuts it down cleanly.
     $vcpus = [Math]::Max(2, [Math]::Min(4, [Environment]::ProcessorCount))
-    Write-Host "Starting temporary headless VM '$buildVmName' ($vcpus vCPU, 6 GiB RAM, Secure Boot + vTPM)..."
+    Write-ProgressMarker 'Booting temporary Windows VM…'
     $vm = New-VM `
         -Name $buildVmName `
         -Generation 2 `
@@ -528,12 +555,16 @@ try {
         $timer = [Diagnostics.Stopwatch]::StartNew()
         $deadline = [TimeSpan]::FromMinutes($TimeoutMinutes)
         $nextReport = 30
-        Write-Host "Waiting up to $TimeoutMinutes minutes for unattended Windows setup + runner + Git provisioning..."
+        $runnerMarked = $false
         while ($true) {
             $state = (Get-VM -Id $vm.Id).State
             if ($state -eq 'Off') {
                 Write-Host ("Provisioning VM shut down cleanly after {0}m {1}s." -f [math]::Floor($timer.Elapsed.TotalMinutes), $timer.Elapsed.Seconds)
                 break
+            }
+            if (!$runnerMarked -and $timer.Elapsed.TotalSeconds -ge 45) {
+                Write-ProgressMarker 'Installing Git and GitHub Actions runner…'
+                $runnerMarked = $true
             }
             if ($timer.Elapsed -ge $deadline) {
                 throw "Timed out after $TimeoutMinutes minutes waiting for '$buildVmName' to finish provisioning and shut down."
@@ -555,7 +586,7 @@ try {
     }
 
     # 5. Mount read-only briefly to verify the guest sentinel file (surface exact guest error if anything failed).
-    Write-Host 'Verifying guest provisioning result...'
+    Write-ProgressMarker 'Sealing Windows base image…'
     $roVhd = Mount-VHD -Path $OutputPath -ReadOnly -Passthru
     $vhdMounted = $true
     Start-Sleep -Seconds 1
@@ -601,12 +632,7 @@ try {
     }
 
     $buildSucceeded = $true
-    Write-Host ''
-    Write-Host "Sealed Windows base image ready: $OutputPath" -ForegroundColor Green
-    Write-Host "Saved DPAPI guest credential:    $CredentialPath" -ForegroundColor Green
-    Write-Host ''
-    Write-Host 'Next step — install, pair, and start the GitterUp worker:'
-    Write-Host "  pwsh -File $PSScriptRoot\Install-Worker.ps1"
+    Write-ProgressMarker 'Windows base image ready.'
 } finally {
     if ($vhdMounted) {
         Dismount-VHD -Path $OutputPath -ErrorAction SilentlyContinue
