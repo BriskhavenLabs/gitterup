@@ -128,3 +128,11 @@ For CLI monitoring, computer draining/maintenance, base-image refreshes, and tes
 - **Container & service jobs:** Workflow jobs declaring `container:` or `services:` blocks are not routed yet.
 - **macOS preview signing:** Local macOS preview builds currently use an ad-hoc signature and are not notarized.
 - **Administrative scope:** Intended for one administrative owner and trusted private repositories. Anyone with access to the local dashboard session can manage connected repositories and pause or resume computers.
+
+---
+
+## Contributing & License
+
+Bug reports and pull requests are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md).
+
+Copyright © 2026 Briskhaven Labs LLC. GitterUp is free software under the [GNU Affero General Public License, version 3](LICENSE). You can use, change and share it. If you let other people use a changed version over a network, you must offer them its source code. Contributions are accepted under the MIT License.
