@@ -17,6 +17,11 @@
 </p>
 
 <p align="center">
+  <strong>Don't want to keep a manager running?</strong> Your own computers still run the builds.<br /><br />
+  <a href="https://gitterup.com/contact/"><img src="docs/assets/host-button.svg" alt="Let us host it for you" width="280" height="52" /></a>
+</p>
+
+<p align="center">
   <img src="docs/assets/readme-fleet.png" alt="GitterUp Fleet Dashboard running concurrent Linux, macOS, and Windows builds" width="820" />
 </p>
 
@@ -65,7 +70,7 @@ runs-on: [self-hosted, Linux, gitterup-deploy]
 
 ### 1. Set up your first Mac (Manager + Worker)
 
-1. **Install GitterUp:** Open the macOS `.dmg` (or build from source below), drag **GitterUp** to **Applications**, and launch it.
+1. **Install GitterUp:** There is no ready-made download yet, so first [build the app from source](#build-from-source). Open the `.dmg` it creates, drag **GitterUp** to **Applications**, and launch it.
 2. **Automatic hardware check & setup:** GitterUp checks virtualization, CPU, RAM, and disk space up front, then sets up the sealed Ubuntu 24.04 base image automatically. On Macs with enough disk space, keep **Also set up macOS builds** checked to build the sealed macOS ARM64 base image in the same flow.
 3. **Connect GitHub:** Pick a personal account or organization (with automatic `gh` org preloading and inline typo checking), approve the private GitHub App, and pick the repositories to connect. All connected repositories automatically join the shared FIFO queue pool.
 4. **Start the fleet dashboard:** Choose **Start at login and open**. Closing the window keeps the manager running quietly in the background.
